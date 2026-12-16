@@ -7,6 +7,7 @@ import { WaitHistory, WaitHistoryNote } from './WaitHistory';
 import { dateTime, relativeTime } from './domain';
 import { groupsOf } from './groups';
 import { lowUseDuration, setLocale, t } from './i18n';
+import { jobReason } from './jobFacts';
 import { JobDetail } from './pages/Details';
 import { PlanPage } from './pages/Plan';
 import type { Ctx } from './pages/shared';
@@ -55,7 +56,7 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     const planner = markup(<PlanPage ctx={ctx} />);
     expect(drawer.textContent).toContain(expected);
     expect(drawer.textContent).toContain(
-      locale === 'en' ? '38 m – 1 h 33 m' : '38 分钟 – 1 小时 33 分钟',
+      locale === 'en' ? '38 min – 1 h 33 min' : '38 分钟 – 1 小时 33 分钟',
     );
     expect(planner.textContent).toContain(expected);
     for (const text of [drawer.textContent, planner.textContent]) {
@@ -243,7 +244,10 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     job = ctx.data.jobs.find((j) => j.reason === 'Resources' && j.queue?.length)!;
     const drawer = markup(<JobDetail job={job} ctx={ctx} />);
     const callout = drawer.querySelector('.callout')!;
-    expect(callout.textContent).toContain(t('job.reason'));
+    // The scheduler's reason leads the callout as a sentence; there is no "Pending reason" heading.
+    const driver = ctx.data.sources.find((source) => source.id === job.source_id)!.driver;
+    expect(callout.querySelector('p.lead')!.textContent).toBe(jobReason(job, driver)!.summary);
+    expect(callout.textContent).not.toContain('Pending reason');
     expect(callout.textContent).toContain(t('job.queue.resources', { partition: 'gpu' }));
     expect(
       callout.compareDocumentPosition(drawer.querySelector('.wait-history')!) &
@@ -316,6 +320,50 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
       expect(markup(<JobDetail job={job} ctx={ctx} />).querySelector('.wait-history')).toBeNull();
     },
   );
+  /** The figures of the queued job's pane, each as [label, value and note]. */
+  function figures() {
+    const pane = markup(<JobDetail job={job} ctx={ctx} />);
+    return Object.fromEntries(
+      [...pane.querySelectorAll('.figures > div')].map((item) => [
+        item.querySelector('dt')!.textContent,
+        item.querySelector('dd')!,
+      ]),
+    );
+  }
+  it('rests the typical wait on its evidence and says when the job has waited longer', () => {
+    // The example job has waited 2 h; three in four similar jobs started within 1 h 33 min.
+    const range = t('wait.rangeShort', { low: lowUseDuration(38), high: lowUseDuration(93) });
+    const from = t('wait.from', { count: 12 });
+    expect(figures()[t('wait.label')].textContent).toBe(range + from);
+    expect(figures()[t('wait.label')].querySelector('.tag')!.textContent).toBe(from);
+    expect(figures()[t('job.waiting')].querySelector('.tag.amber')!.textContent).toBe(
+      t('wait.late'),
+    );
+    // Within the range there is nothing to add to the wait so far.
+    job.submitted_at = new Date(Date.parse(job.observed_at!) - 3600_000).toISOString();
+    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
+    expect(figures()[t('wait.label')].textContent).toBe(range + from);
+  });
+  it('says in a few words why there is no typical wait, never a bare dash', () => {
+    const note = () => figures()[t('wait.label')].textContent;
+    history().buckets[0].samples = 3;
+    expect(note()).toBe(t('wait.few', { count: 3 }));
+    history().buckets[0].samples = 1;
+    expect(note()).toBe(t('wait.few', { count: 1 }));
+    if (locale === 'en') expect(note()).toBe('Only 1 similar past job');
+    history().buckets = [];
+    expect(note()).toBe(t('wait.none'));
+    // Without usable accounting the number of similar jobs is unknown, not zero.
+    history().unknown_gpu_samples = 9;
+    expect(note()).toBe(t('wait.noHistory'));
+    history().unknown_gpu_samples = 0;
+    history().status = 'unavailable';
+    expect(note()).toBe(t('wait.noHistory'));
+    history().status = 'available';
+    ctx.data.sources.find((s) => s.id === job.source_id)!.username = 'bob';
+    expect(note()).toBe(t('wait.noHistory'));
+    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
+  });
 });
 
 it('history never changes planner ranking or verdicts', () => {

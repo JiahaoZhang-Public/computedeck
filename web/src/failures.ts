@@ -1,8 +1,9 @@
-import { relativeTime } from './domain';
+import { foldRepeats, relativeTime } from './domain';
+import { timeRange } from './events';
 import { t } from './i18n';
 import type { MessageKey } from './i18n';
 import { jobTime } from './jobFacts';
-import type { Job } from './types';
+import type { FailedJob, Job } from './types';
 
 const REPORTED: Record<string, MessageKey> = {
   OUT_OF_MEMORY: 'failure.memory',
@@ -46,16 +47,89 @@ export function failureExplanation(job: Job, driver: string) {
   return { summary: null, evidence: null };
 }
 
+/**
+ * Whether another place could help: the scheduler blames memory, the time limit, a node or
+ * preemption. A program that exits on its own would fail the same way anywhere.
+ */
+export function failedOnResources(job: Pick<Job, 'state'>) {
+  return Object.hasOwn(REPORTED, job.state.toUpperCase());
+}
+
+/**
+ * The exit in words ("signal 9", "exit 1"), from the driver's own split of the code. A code
+ * the driver did not split stays as written, and so does the code of a job the scheduler
+ * ended itself: its state names the cause, and "exit 0" beside "Timed out" would deny it.
+ * `title` is the raw code where the words replace it.
+ */
+export function exitCode(
+  job: Pick<Job, 'exit_code' | 'exit_status' | 'exit_signal'> & Partial<Pick<Job, 'state'>>,
+) {
+  const raw = job.exit_code ?? null;
+  const text =
+    job.state && failedOnResources({ state: job.state })
+      ? raw
+      : job.exit_signal
+        ? t('failure.signal', { signal: job.exit_signal })
+        : job.exit_status != null
+          ? t('failure.exit', { status: job.exit_status })
+          : raw;
+  return { text, title: text === raw ? undefined : (raw ?? undefined) };
+}
+
 export function failureEnd(job: Job) {
   const value = job.ended_at || job.end;
   return value && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? relativeTime(value) : jobTime(value);
 }
 
+/** Failures with one cause, the one that ended last first: it stands for the group's row. */
+export type FailureGroup = { id: string; jobs: FailedJob[] };
+
+function failureKey(job: FailedJob) {
+  return JSON.stringify([
+    job.cluster_id,
+    job.array_id ? [job.array_id] : job.name,
+    job.state,
+    job.exit_code,
+    job.exit_status ?? null,
+    job.exit_signal ?? null,
+  ]);
+}
+
+const ended = (job: FailedJob) => job.ended_at || job.end || null;
+
+/**
+ * One row per cause: failures that share a job name (or array), cluster, state and exit code
+ * fold into a group in the first one's place. A cause seen once stays an ordinary row.
+ */
+export function groupFailures(jobs: FailedJob[]): (FailedJob | FailureGroup)[] {
+  const at = (job: FailedJob) => Date.parse(ended(job) ?? '');
+  return foldRepeats(jobs, failureKey).map((same): FailedJob | FailureGroup => {
+    if (!Array.isArray(same)) return same;
+    // Ends that are not all dates keep the order given: the service lists the newest first.
+    const dated = same.every((job) => Number.isFinite(at(job)));
+    return {
+      id: failureKey(same[0]),
+      jobs: dated ? [...same].sort((a, b) => at(b) - at(a)) : same,
+    };
+  });
+}
+
+/** When a group's failures ended: one time, or "between 12:09 and 13:08" in full. */
+export function failurePeriod({ jobs }: FailureGroup) {
+  const first = ended(jobs.at(-1)!);
+  const last = ended(jobs[0]);
+  return first && last ? timeRange(first, last, jobTime) : jobTime(last);
+}
+
+/** The scheduler's own id of a job: its row id without the cluster. */
+export function schedulerId(job: Pick<Job, 'id' | 'cluster_id'>) {
+  const prefix = `${job.cluster_id}:`;
+  return job.id.startsWith(prefix) ? job.id.slice(prefix.length) : null;
+}
+
 /** IDs come from driver rows, not display names. Quote every shell argument. */
 export function inspectionCommand(job: Job, driver: string): string | null {
-  const prefix = `${job.cluster_id}:`;
-  if (!job.id.startsWith(prefix)) return null;
-  const id = job.id.slice(prefix.length);
+  const id = schedulerId(job);
   if (!id || id.startsWith('-')) return null;
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   switch (driver) {

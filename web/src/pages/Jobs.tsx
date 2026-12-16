@@ -1,10 +1,11 @@
+import type { ReactNode } from 'react';
 import { useRouteParam } from '../useRouteParam';
-import { ArrowRight } from 'lucide-react';
 import { groupLabel } from '../groups';
 import { t } from '../i18n';
-import { groupArrays, jobCount, jobsMissing, listedJobs, relativeTime } from '../domain';
-import { routeHash } from '../routes';
+import { groupArrays, jobCount, jobsMissing, listedJobs } from '../domain';
+import { jobSortValues } from '../jobFacts';
 import { Chips, Empty, Panel } from '../ui';
+import { useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
 import { ActivityPanel } from './Activity';
 import { FailuresTable, JobsMissingNote, JobsNotCollected, JobsTable, SearchBox } from './shared';
@@ -14,6 +15,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
   const { data, group, query, groups } = ctx;
   const [requestedTab, setTab] = useRouteParam('state', 'all');
   const tab = ['all', 'running', 'pending', 'failed'].includes(requestedTab) ? requestedTab : 'all';
+  const sort = useSort('sort', jobSortValues(groups));
   const clusters = groups.filter((item) => item.kind === 'cluster');
   const inView = (clusterId: string) => group === 'all' || clusterId === group;
   // Logins without a current job list: their jobs are unknown, so counts are lower bounds.
@@ -66,6 +68,16 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
     return jobCount(jobs.filter((job) => !stale.has(job.source_id)).length, missing.length);
   };
   const hasClusters = data.sources.some((source) => source.kind === 'cluster' && source.enabled);
+  // Failure records are an exception worth a line only when some logins do not provide them.
+  const partialCoverage =
+    covered.length > 0 &&
+    data.sources.some(
+      (source) =>
+        source.kind === 'cluster' &&
+        source.enabled &&
+        inView(source.cluster_id) &&
+        !covered.includes(source.id),
+    );
   const coverage = covered
     .map((id) => {
       const source = data.sources.find((item) => item.id === id);
@@ -74,42 +86,72 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
     .join(', ');
   return (
     <>
+      {/* Views of the list are page tabs under the title; filters sit in the toolbar. */}
+      <div className="page-tabs">
+        <Chips
+          label={t('jobs.tabs')}
+          value={tab}
+          onChange={setTab}
+          options={[
+            // "All" needs no count: the result count below the tabs says it.
+            { value: 'all', label: t('filter.all') },
+            { value: 'running', label: t('status.RUNNING'), count: count(running, 'running') },
+            { value: 'pending', label: t('status.PENDING'), count: count(pending, 'pending') },
+            {
+              value: 'failed',
+              label: t('jobs.failed24h'),
+              // Without a source of failure records, the number of failures is unknown.
+              count: covered.length ? failures.length : '—',
+            },
+          ]}
+        />
+      </div>
       <Panel>
         <div className="toolbar">
-          <Chips
-            label={t('jobs.tabs')}
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'all', label: t('filter.all'), count: count(scoped, 'all') },
-              { value: 'running', label: t('status.RUNNING'), count: count(running, 'running') },
-              { value: 'pending', label: t('status.PENDING'), count: count(pending, 'pending') },
-              {
-                value: 'failed',
-                label: t('jobs.failed24h'),
-                // Without a source of failure records, the number of failures is unknown.
-                count: covered.length ? failures.length : '—',
-              },
-            ]}
-          />
-          <div className="toolbar-end">
-            {clusters.length > 1 && (
-              <select
-                className="select"
-                value={group}
-                onChange={(event) => ctx.setGroup(event.target.value)}
-                aria-label={t('jobs.byCluster')}
-              >
-                <option value="all">{t('jobs.allClusters')}</option>
-                {clusters.map((item) => (
-                  <option key={item.key} value={item.key}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-            )}
-            <SearchBox ctx={ctx} placeholder={t('jobs.search')} />
-          </div>
+          <SearchBox ctx={ctx} placeholder={t('jobs.search')} />
+          {clusters.length > 1 && (
+            <select
+              className="chip"
+              value={group}
+              onChange={(event) => ctx.setGroup(event.target.value)}
+              aria-label={t('jobs.byCluster')}
+            >
+              <option value="all">{t('jobs.allClusters')}</option>
+              {clusters.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <span className="toolbar-end">
+            <ResultCount
+              value={
+                tab === 'failed'
+                  ? covered.length
+                    ? failures.length
+                    : '—'
+                  : count(
+                      shown,
+                      tab === 'pending' ? 'pending' : tab === 'running' ? 'running' : 'all',
+                    )
+              }
+              trigger={
+                // Only a partial count opens whose jobs it leaves out; an exact one is plain text.
+                tab !== 'failed' && missing.length > 0 && shown.length > 0
+                  ? (value) => (
+                      <JobsMissingNote
+                        ctx={ctx}
+                        missing={missing}
+                        staleRows={shown.some((job) => stale.has(job.source_id))}
+                        staleCount={shown.filter((job) => stale.has(job.source_id)).length}
+                        value={value}
+                      />
+                    )
+                  : undefined
+              }
+            />
+          </span>
         </div>
         {tab === 'failed' ? (
           <>
@@ -121,13 +163,9 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
                 text={covered.length ? undefined : t('jobs.failures.unavailableHint')}
               />
             )}
-            <p className="panel-note">
-              {covered.length
-                ? t('jobs.failures.coverage', { sources: coverage })
-                : t('jobs.failures.noCoverage')}
-              {data.failure_history_observed_at &&
-                ' ' + t('common.updated', { time: relativeTime(data.failure_history_observed_at) })}
-            </p>
+            {partialCoverage && (
+              <p className="panel-note">{t('jobs.failures.coverage', { sources: coverage })}</p>
+            )}
           </>
         ) : (
           <>
@@ -137,9 +175,10 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
               onOpen={ctx.openJob}
               onOpenArray={ctx.openArray}
               stale={stale}
+              sort={sort}
               empty={
                 query ? (
-                  <Empty title={t('jobs.empty.query')} text={t('common.tryAnother')} />
+                  <Empty title={t('jobs.empty.query')} />
                 ) : missing.length ? (
                   <JobsNotCollected groups={groups} missing={missing} partial={collected} />
                 ) : (
@@ -154,24 +193,18 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
                     }
                     action={
                       !hasClusters && !ctx.demo ? (
-                        <a className="button" href={routeHash('settings')}>
-                          {t('common.toSettings')} <ArrowRight size={13} />
-                        </a>
+                        <button
+                          className="button primary"
+                          onClick={() => ctx.configure(undefined, { kind: 'cluster' })}
+                        >
+                          {t('clusters.add')}
+                        </button>
                       ) : undefined
                     }
                   />
                 )
               }
             />
-            {missing.length > 0 && shown.length > 0 && (
-              <JobsMissingNote
-                groups={groups}
-                missing={missing}
-                staleRows={shown.some((job) => stale.has(job.source_id))}
-                staleCount={shown.filter((job) => stale.has(job.source_id)).length}
-              />
-            )}
-            <p className="panel-note">{t('jobs.note')}</p>
           </>
         )}
       </Panel>
@@ -182,7 +215,32 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
         demo={ctx.demo}
         token={data.token}
         onOpen={ctx.openEvent}
+        category="jobs"
+        cluster={group}
+        query={query}
       />
     </>
+  );
+}
+
+/** "≥ 36 jobs": the result count of the current view; a partial number is its own trigger. */
+function ResultCount({
+  value,
+  trigger,
+}: {
+  value: number | string;
+  trigger?: (value: number | string) => ReactNode;
+}) {
+  // The number is its own element (it may be a button); the words around it stay translated.
+  const marker = '\u0000';
+  const [before, after] = t(value === 1 ? 'jobs.resultCount.one' : 'jobs.resultCount', {
+    count: marker,
+  }).split(marker);
+  return (
+    <span className="result-count">
+      {before}
+      {trigger ? trigger(value) : value}
+      {after}
+    </span>
   );
 }

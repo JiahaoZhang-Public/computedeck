@@ -39,6 +39,21 @@ export function duration(hours: number) {
     : t('plan.hours', { count: Math.round(hours * 10) / 10 });
 }
 
+/** "login bob · QoS long": what an option submits with on its cluster, each part named. */
+export function optionIdentity(option: PlanOption) {
+  return [
+    option.source.username && t('plan.option.login', { name: option.source.username }),
+    option.qos && t('plan.option.qos', { name: option.qos }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** "Cluster A · login bob · QoS long". */
+export function optionName(option: PlanOption) {
+  return [option.source.name, optionIdentity(option)].filter(Boolean).join(' · ');
+}
+
 export function planFactors(option: PlanOption, request: PlanRequest): PlanFactor[] {
   const { evidence } = option;
   const all = [...evidence.nodes, ...evidence.limits, ...evidence.jobs, ...evidence.access];
@@ -160,9 +175,17 @@ export function planFactors(option: PlanOption, request: PlanRequest): PlanFacto
   ];
 }
 
-/** The explanation follows the comparator, including an honest tie. */
+/**
+ * One sentence on why the best option is listed above the next: the first factor on which
+ * they differ, with both values, or an honest tie.
+ */
 export function planComparison(best: PlanOption, next: PlanOption, request: PlanRequest) {
-  const { factor } = comparePlans(best, next, request);
+  // An option whose access was not checked is listed as "Unknown", below every estimate,
+  // whatever its other numbers say.
+  const factor =
+    next.access === 'unknown' && best.access !== 'unknown'
+      ? 'access'
+      : comparePlans(best, next, request).factor;
   const value = (option: PlanOption) => {
     switch (factor) {
       case 'verdict':
@@ -191,13 +214,9 @@ export function planComparison(best: PlanOption, next: PlanOption, request: Plan
         return '';
     }
   };
-  const other = `${next.source.name} · ${next.source.username}${next.qos ? ` · ${next.qos}` : ''}`;
-  return factor === 'tie'
-    ? t('plan.compare.tie', { other })
-    : t('plan.compare.reason', {
-        other,
-        factor: t(`plan.compare.${factor}`),
-        best: value(best),
-        next: value(next),
-      });
+  return t(`plan.compare.${factor}`, {
+    other: optionName(next),
+    best: value(best),
+    next: value(next),
+  });
 }

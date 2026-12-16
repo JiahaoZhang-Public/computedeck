@@ -1,4 +1,13 @@
-import { formatMessage, locale, t } from './i18n';
+import { formatMessage } from './i18n';
+export {
+  relativeTime,
+  dateTime,
+  calendarDate,
+  clockTime,
+  money,
+  runDuration,
+  percentage,
+} from './format';
 import type {
   ComputeNode,
   Dashboard,
@@ -104,13 +113,6 @@ export function historyAllocation(point: HistoryPoint): number | null {
     ? point.known_allocated_gpus
     : point.allocated_gpus;
 }
-/** A recorded allocation that leaves some sources out: a lower bound, not the total. */
-export function historyPartial(point: HistoryPoint) {
-  return (
-    historyAllocation(point) != null &&
-    (point.allocated_gpus == null || (point.unknown_allocation_sources ?? 0) > 0)
-  );
-}
 /**
  * GPUs an instance holds: those with processes or significant memory use over SSH, the
  * allocation a provider lists otherwise. A machine added by hand counts only what an SSH
@@ -120,31 +122,6 @@ export function instanceAllocation(instance: Instance): number | null {
   return instance.manual || instance.metrics_scope === 'host_visible'
     ? (instance.gpu_allocated ?? null)
     : instance.gpu_count;
-}
-export function percentage(value: number | null | undefined) {
-  return value == null ? '—' : `${Math.round(value)}%`;
-}
-export function relativeTime(value: string | null | undefined) {
-  if (!value) return t('time.never');
-  const minutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000));
-  if (!Number.isFinite(minutes)) return t('time.unknown');
-  if (minutes < 1) return t('time.justNow');
-  if (minutes < 60) return t('time.minutesAgo', { count: minutes });
-  if (minutes < 1440) return t('time.hoursAgo', { count: Math.floor(minutes / 60) });
-  return t('time.daysAgo', { count: Math.floor(minutes / 1440) });
-}
-export function dateTime(value: string | null | undefined) {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : date.toLocaleString(locale(), { hour12: false, dateStyle: 'short', timeStyle: 'short' });
-}
-export function calendarDate(value: Date) {
-  return value.toLocaleDateString(locale(), { dateStyle: 'short' });
-}
-export function clockTime(value: number) {
-  return new Date(value).toLocaleTimeString(locale(), { hour12: false, timeStyle: 'short' });
 }
 /** The hourly price applies while an instance runs; a stopped or terminated one is not billed at it. */
 export function runningPrice(item: Instance): number | null {
@@ -174,39 +151,6 @@ export function costThisRun(item: Instance, source?: Source, now = Date.now()) {
   const run = runningHours(item, source, now);
   const price = runningPrice(item);
   return run && price != null && item.currency ? price * run.hours : null;
-}
-/** Compact elapsed time, rounded down: minutes below an hour, otherwise days and hours. */
-export function runDuration(hours: number) {
-  const minutes = Math.floor(hours * 60);
-  if (minutes < 60) return t('cost.duration.minutes', { count: minutes });
-  const days = Math.floor(minutes / 1440);
-  const remainingHours = Math.floor(minutes / 60) % 24;
-  return [
-    days ? t('cost.duration.days', { count: days }) : '',
-    remainingHours ? t('cost.duration.hours', { count: remainingHours }) : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
-export function money(value: number | null, currency: string, lowerBound = false) {
-  if (value === null) return t('money.unknown');
-  if (lowerBound) value += 1e-9 * Math.max(1, Math.abs(value));
-  try {
-    return new Intl.NumberFormat(locale(), {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 2,
-      roundingMode: lowerBound ? 'floor' : 'halfExpand',
-    }).format(value);
-  } catch {
-    const amount = new Intl.NumberFormat(locale(), {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-      useGrouping: false,
-      roundingMode: lowerBound ? 'floor' : 'halfExpand',
-    }).format(value);
-    return `${currency} ${amount}`;
-  }
 }
 export function elapsedSeconds(value: string | null | undefined) {
   const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec((value ?? '').trim());
@@ -251,23 +195,37 @@ export function arrayField(jobs: Job[], field: 'user' | 'qos' | 'partition') {
   return { value: mixed ? null : value, mixed };
 }
 
+/**
+ * Fold an ordered list: items that share a key become one list in the first one's place.
+ * An item without a key, or the only one with its key, stays as it is.
+ */
+export function foldRepeats<T>(items: T[], keyOf: (item: T) => string | null): (T | T[])[] {
+  const members = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (key == null) continue;
+    const same = members.get(key) ?? [];
+    same.push(item);
+    members.set(key, same);
+  }
+  const shown = new Set<T[]>();
+  return items.flatMap((item): (T | T[])[] => {
+    const key = keyOf(item);
+    const same = key == null ? undefined : members.get(key);
+    if (!same || same.length < 2) return [item];
+    if (shown.has(same)) return [];
+    shown.add(same);
+    return [same];
+  });
+}
+
 /** Group the already filtered, ordered list; the first element determines each group's rank. */
 export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
-  const arrays = new Map<string, Job[]>();
-  for (const job of jobs) {
-    if (!job.array_id) continue;
-    const key = `${job.cluster_id}:${job.array_id}`;
-    const elements = arrays.get(key) ?? [];
-    elements.push(job);
-    arrays.set(key, elements);
-  }
-  const shown = new Set<string>();
-  return jobs.flatMap((job): (Job | JobArray)[] => {
-    const key = `${job.cluster_id}:${job.array_id}`;
-    const elements = job.array_id ? arrays.get(key)! : [];
-    if (elements.length < 2) return [job];
-    if (shown.has(key)) return [];
-    shown.add(key);
+  return foldRepeats(jobs, (job) =>
+    job.array_id ? `${job.cluster_id}:${job.array_id}` : null,
+  ).map((elements): Job | JobArray => {
+    if (!Array.isArray(elements)) return elements;
+    const [job] = elements;
     const held = elements.filter(holdsAllocation);
     const pending = elements.filter((item) => PENDING_STATES.includes(item.state.toUpperCase()));
     const known = held.reduce((sum, item) => sum + (item.gpu_count ?? 0), 0);
@@ -281,27 +239,25 @@ export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
     }
     const qos = arrayField(elements, 'qos');
     const partition = arrayField(elements, 'partition');
-    return [
-      {
-        id: key,
-        name: job.name,
-        cluster_id: job.cluster_id,
-        array_id: job.array_id!,
-        jobs: elements,
-        running: held.length,
-        pending: pending.length,
-        other: elements.length - held.length - pending.length,
-        heldGpus: partialCount(unknown ? null : known, known),
-        unknownGpus: unknown,
-        qos: qos.value,
-        qosMixed: qos.mixed,
-        partition: partition.value,
-        partitionMixed: partition.mixed,
-        pendingReasons: [...reasons.values()]
-          .sort((a, b) => b.length - a.length)
-          .map((items) => items[0]),
-      },
-    ];
+    return {
+      id: `${job.cluster_id}:${job.array_id}`,
+      name: job.name,
+      cluster_id: job.cluster_id,
+      array_id: job.array_id!,
+      jobs: elements,
+      running: held.length,
+      pending: pending.length,
+      other: elements.length - held.length - pending.length,
+      heldGpus: partialCount(unknown ? null : known, known),
+      unknownGpus: unknown,
+      qos: qos.value,
+      qosMixed: qos.mixed,
+      partition: partition.value,
+      partitionMixed: partition.mixed,
+      pendingReasons: [...reasons.values()]
+        .sort((a, b) => b.length - a.length)
+        .map((items) => items[0]),
+    };
   });
 }
 /** GPU entries in a Slurm TRES list; typed and total entries are distinct constraints. */

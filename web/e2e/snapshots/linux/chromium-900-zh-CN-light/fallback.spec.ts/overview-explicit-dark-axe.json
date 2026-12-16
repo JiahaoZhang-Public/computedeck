@@ -1,0 +1,8 @@
+[
+  {
+    "rule": "color-contrast",
+    "target": [
+      ".stale-row > td[data-label=\"状态\"] > .green.status"
+    ]
+  }
+]

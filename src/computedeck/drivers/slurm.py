@@ -577,8 +577,8 @@ class SlurmDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Slurm cluster", "zh-CN": "Slurm 集群"},
         description={
-            "en": "Your jobs, visible nodes and QoS limits, read through SSH.",
-            "zh-CN": "通过 SSH 读取你的作业、可见节点和 QoS 上限。",
+            "en": "Your jobs, nodes and QoS limits.",
+            "zh-CN": "你的作业、节点和 QoS 上限。",
         },
         details={
             "en": "Read-only Slurm queries through an SSH host alias on {where}. "

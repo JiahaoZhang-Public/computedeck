@@ -1,5 +1,15 @@
 import { afterEach, expect, it } from 'vitest';
-import { jobReason, jobTime, jobWaiting, reasonCode, reasonKind } from './jobFacts';
+import { duration } from './format';
+import {
+  arrayStates,
+  jobElapsed,
+  jobReason,
+  jobTime,
+  jobWaiting,
+  queueEstimate,
+  reasonCode,
+  reasonKind,
+} from './jobFacts';
 import { setLocale, t } from './i18n';
 import type { Job } from './types';
 
@@ -47,7 +57,11 @@ it('bounds waits by observation time and preserves unknown timestamps', () => {
     observed_at: '2026-01-05T08:30:00Z',
     started_at: null,
   } as Job;
-  expect(jobWaiting(job)).toBe(t('job.waitDuration', { hours: 2, minutes: 30 }));
+  expect(jobWaiting(job)).toBe(duration(2.5 * 3600));
+  expect(jobElapsed('1-06:12:04')).toBe(duration(30 * 3600 + 12 * 60 + 4));
+  expect(jobElapsed('00:42:00')).toBe(duration(42 * 60));
+  expect(jobElapsed('about an hour')).toBe('about an hour');
+  expect(jobElapsed(null)).toBe('—');
   expect(jobWaiting({ ...job, state: 'RUNNING' })).toBe('—');
   expect(jobWaiting({ ...job, submitted_at: '2026-01-05T10:00:00' })).toBe('—');
   expect(jobWaiting({ ...job, observed_at: '2025-01-01T00:00:00Z' })).toBe('—');
@@ -74,3 +88,35 @@ it.each(['AssocMaxGRESPerUser', 'AssocMaxCpuPerUserLimit'])(
     expect(jobReason({ state: 'PENDING', reason }, 'slurm')?.kind).toBe('unknown');
   },
 );
+
+it.each(['en', 'zh-CN'] as const)(
+  'counts array elements under the job list state words in %s',
+  (locale) => {
+    setLocale(locale);
+    const jobs = ['PENDING', 'RUNNING', 'PD', 'SUSPENDED', 'CONFIGURING', 'PENDING'].map(
+      (state) => ({ state }) as Job,
+    );
+    // Running leads, then queued, then any other state by name: never "pending" or "other".
+    expect(arrayStates(jobs)).toEqual([
+      { label: t('status.RUNNING'), value: 2 },
+      { label: t('status.PENDING'), value: 3 },
+      { label: t('status.SUSPENDED'), value: 1 },
+    ]);
+    // A state with no element is left out, rather than shown as zero.
+    expect(arrayStates([{ state: 'PENDING' } as Job])).toEqual([
+      { label: t('status.PENDING'), value: 1 },
+    ]);
+    if (locale === 'en') expect(arrayStates(jobs)[1].label).toBe('Queued');
+  },
+);
+
+it('words a queue estimate by how many jobs are ahead and tied', () => {
+  const line = (ahead: number, ties: number, kind = 'priority') =>
+    queueEstimate({ partition: 'gpu', ahead, ties }, kind);
+  expect(line(0, 0)).toBe(t('job.queue.front', { partition: 'gpu' }));
+  expect(line(0, 0, 'resources')).toBe(t('job.queue.resources', { partition: 'gpu' }));
+  expect(line(1, 0)).toContain('About 1 job ahead');
+  expect(line(3, 2)).toBe(t('job.queue.range', { partition: 'gpu', count: 3, max: 5 }));
+  expect(line(0, 1)).toContain('Up to 1 job ahead');
+  expect(line(0, 2)).toContain('Up to 2 jobs ahead');
+});

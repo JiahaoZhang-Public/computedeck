@@ -1,0 +1,31 @@
+/* A sortable header is its label as a button: 24px tall, without making the row taller. */
+.sort-button {
+  position: relative;
+  min-height: 24px;
+  margin: -4px -12px -4px -6px;
+  padding: 4px 12px 4px 6px;
+  border-radius: var(--r-chip);
+}
+.sort-button:hover {
+  background: color-mix(in oklch, var(--text) 8%, transparent);
+}
+/* The direction mark sits in the button's own padding, so sorting never moves a column. */
+th[aria-sort] .sort-button::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 3px);
+  right: 2px;
+  width: 7px;
+  height: 6px;
+  background: currentColor;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+th[aria-sort='descending'] .sort-button::after {
+  rotate: 180deg;
+}
+/* A 44px touch target fills a 44px header row instead of stretching it further. */
+@media (pointer: coarse) {
+  .sort-button {
+    margin-block: -10px;
+  }
+}

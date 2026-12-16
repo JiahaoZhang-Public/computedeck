@@ -374,8 +374,8 @@ class SSHHostDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "GPU machine (SSH)", "zh-CN": "GPU 机器（SSH）"},
         description={
-            "en": "GPUs, their processes, CPU and memory of one machine, read through SSH.",
-            "zh-CN": "通过 SSH 读取一台机器的 GPU、GPU 进程、CPU 和内存。",
+            "en": "GPU, CPU and memory of one machine.",
+            "zh-CN": "一台机器的 GPU、CPU 和内存。",
         },
         details={
             "en": "Runs a short read-only python3 script through an SSH host alias on {where}: "

@@ -80,8 +80,8 @@ class RunPodDriver(CloudDriver):
     name: ClassVar[str] = "runpod"
     label: ClassVar[dict[str, str]] = {"en": "RunPod", "zh-CN": "RunPod"}
     description: ClassVar[dict[str, str]] = {
-        "en": "Pods, prices and SSH endpoints from the RunPod API.",
-        "zh-CN": "通过 RunPod API 读取 Pod、单价和 SSH 端点。",
+        "en": "Pods and their prices.",
+        "zh-CN": "Pod 和单价。",
     }
     base_url: ClassVar[str] = "https://rest.runpod.io"
     key_env: ClassVar[str] = "RUNPOD_API_KEY"

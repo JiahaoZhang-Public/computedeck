@@ -1,0 +1,8 @@
+[
+  {
+    "rule": "scrollable-region-focusable",
+    "target": [
+      ".table-wrap:nth-child(2)"
+    ]
+  }
+]

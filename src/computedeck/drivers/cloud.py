@@ -169,8 +169,8 @@ class CloudDriver:
             label=cls.label,
             description=cls.description
             or {
-                "en": f"Instances, prices and SSH endpoints from the {label} API.",
-                "zh-CN": f"通过 {label} API 读取实例、单价和 SSH 端点。",
+                "en": "Instances and their prices.",
+                "zh-CN": "实例和单价。",
             },
             details={
                 "en": "Lists instances with an API key that the service on {where} can read. "

@@ -783,8 +783,8 @@ class KubernetesDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Kubernetes", "zh-CN": "Kubernetes"},
         description={
-            "en": "GPU pods, GPU nodes and GPU quotas of one namespace, read with kubectl.",
-            "zh-CN": "通过 kubectl 读取一个命名空间的 GPU Pod、GPU 节点和 GPU 配额。",
+            "en": "GPU pods, nodes and quotas of one namespace.",
+            "zh-CN": "一个命名空间的 GPU Pod、节点和配额。",
         },
         details={
             "en": "Read-only kubectl get … -o json with the kubeconfig on {where}, or on an "

@@ -5,10 +5,22 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
+from computedeck.app import create_app
 from computedeck.demo import dashboard, demo_history
-from computedeck.history import HOLD_SECONDS, group_history, rollup_history
-from computedeck.store import Store
+from computedeck.history import (
+    HOLD_SECONDS,
+    account_history,
+    account_points,
+    breakdown_history,
+    group_history,
+    login_history,
+    rollup_history,
+)
+from computedeck.store import Store, now
+
+from .conftest import AddSource
 
 END = datetime(2026, 1, 2, tzinfo=UTC)
 
@@ -181,3 +193,242 @@ def test_group_history_omits_paused_groups_even_with_retained_instances() -> Non
     resumed = next(source for source in data["sources"] if source["cluster_id"] == "example:runpod")
     resumed["enabled"] = True
     assert "example:runpod" in group_history(data)
+
+
+def job(source: dict[str, Any], number: int, gpus: int | None, account: str = "lab") -> dict:
+    return {
+        "id": f"{source['cluster_id']}:{number}",
+        "source_id": source["id"],
+        "cluster_id": source["cluster_id"],
+        "state": "RUNNING",
+        "gpu_count": gpus,
+        "account": account,
+        "observed_at": now(),
+    }
+
+
+def test_logins_add_up_to_their_group_and_twins_count_once(
+    store: Store, add_source: AddSource
+) -> None:
+    alice = add_source()
+    bob = add_source(username="bob")
+    twin = add_source(username="alice-via-gateway")
+    twin["username"] = "alice"
+    store.save_source(twin)
+    paused = add_source(username="carol", enabled=False)
+    cloud = add_source(name="Cloud A", driver="runpod")
+    store.save_snapshot(alice["id"], {"jobs": [job(alice, 1, 4), job(alice, 2, 1, "vision")]})
+    store.save_snapshot(twin["id"], {"jobs": [job(twin, 1, 4), job(twin, 2, 1, "vision")]})
+    store.save_snapshot(bob["id"], {"jobs": [job(bob, 3, 2)]})
+    store.save_snapshot(paused["id"], {"jobs": [job(paused, 4, 16)]})
+    pod = {"id": "cloud-a:pod", "state": "running", "gpu_count": 2, "observed_at": now()}
+    store.save_snapshot(cloud["id"], {"instances": [{**pod, "hourly_cost": 3, "currency": "USD"}]})
+    store.save_instance(
+        {
+            "id": "manual:dev-box",
+            "source_id": "manual",
+            "manual": True,
+            "name": "dev-box",
+            "platform": "Workstations",
+            "monitoring": True,
+            "state": "running",
+            "ssh_status": "reachable",
+            "observed_at": now(),
+            "gpu_count": 2,
+            "gpu_allocated": 1,
+        }
+    )
+    data = store.dashboard()
+    logins = login_history(data)
+    groups = group_history(data)
+    # One entry per enabled login, the twin under the first; the machine keeps its platform.
+    assert set(logins) == {alice["id"], bob["id"], cloud["id"], "platform:workstations"}
+    assert logins[alice["id"]]["allocated"] == 5
+    assert logins[bob["id"]]["allocated"] == 2
+    assert logins[cloud["id"]] == {**groups["cloud-a"]}
+    assert logins[cloud["id"]]["spend"] == {"USD": 3}
+    assert logins["platform:workstations"] == groups["platform:workstations"]
+    assert sum(sample["known_allocated"] for sample in logins.values()) == sum(
+        group["known_allocated"] for group in groups.values()
+    )
+    assert account_history(data) == {"cluster-a": {"lab": 6, "vision": 1}}
+
+
+def test_a_stale_twin_does_not_hide_the_current_one_and_unknowns_stay_unknown(
+    store: Store, add_source: AddSource
+) -> None:
+    stale = add_source(stale=True)
+    stale["last_success"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    store.save_source(stale)
+    twin = add_source(username="alice-via-gateway")
+    twin["username"] = "alice"
+    store.save_source(twin)
+    bob = add_source(username="bob")
+    store.save_snapshot(stale["id"], {"jobs": [job(stale, 1, 8)]})
+    store.save_snapshot(twin["id"], {"jobs": [job(twin, 1, 4)]})
+    store.save_snapshot(bob["id"], {"jobs": [job(bob, 2, None), job(bob, 3, 2, "")]})
+    data = store.dashboard()
+    logins = login_history(data)
+    assert logins[stale["id"]]["allocated"] == 4
+    # A job without a GPU count leaves its login a lower bound, never zero.
+    assert logins[bob["id"]]["allocated"] is None
+    assert logins[bob["id"]]["known_allocated"] == 2
+    assert logins[bob["id"]]["unknown_allocation_sources"] == 1
+    # Neither that job nor the job without an account is assigned to an account.
+    assert account_history(data) == {"cluster-a": {"lab": 4}}
+    bob["last_success"] = stale["last_success"]
+    store.save_source(bob)
+    assert login_history(store.dashboard())[bob["id"]]["known_allocated"] is None
+
+
+def account_point(
+    minutes: float, accounts: dict[str, int] | None, allocated: int | None, known: int | None
+) -> dict[str, Any]:
+    result = point(minutes, allocated, known)
+    if accounts is not None:
+        result["by_account"] = {"cluster-a": accounts}
+    return result
+
+
+def test_accounts_are_zero_while_absent_and_no_more_certain_than_their_cluster() -> None:
+    points = [
+        account_point(240, None, 99, 99),  # Recorded before accounts were.
+        account_point(210, None, 99, 99),
+        account_point(180, {"lab": 4, "vision": 2}, 6, 6),
+        account_point(150, {"lab": 4, "vision": 2}, 6, 6),
+        account_point(120, {"lab": 4}, 4, 4),
+        account_point(90, {"lab": 4}, 4, 4),
+        account_point(60, {"lab": 2}, None, 2),
+        account_point(30, {}, None, None),
+    ]
+    filled = account_points(points)
+    assert "by_account" not in filled[0]
+    assert filled[4]["by_account"]["cluster-a/vision"]["allocated"] == 0
+    result = breakdown_history(points, 4, end=END)["account"]
+    first, second, third, fourth = [bucket["groups"] for bucket in result["buckets"]]
+    assert first == {}
+    assert second["cluster-a/vision"]["gpu_hours"] == 2
+    # Listed without the account: a known zero, fully observed.
+    assert third["cluster-a/vision"]["gpu_hours"] == 0
+    assert third["cluster-a/vision"]["gpu_observed_seconds"] == 3600
+    assert not third["cluster-a/vision"]["gpu_partial"]
+    # The cluster was a lower bound, then unknown: so are its accounts.
+    lab = fourth["cluster-a/lab"]
+    assert lab["gpu_hours"] == 1
+    assert lab["gpu_partial"]
+    assert lab["gpu_observed_seconds"] == 1800
+    assert lab["observed_seconds"] == 3600
+    assert fourth["cluster-a/vision"]["gpu_hours"] == 0
+    assert fourth["cluster-a/vision"]["gpu_partial"]
+
+
+def test_login_breakdown_integrates_like_groups_and_is_not_recorded_before_upgrade() -> None:
+    sample = {
+        "allocated": 2,
+        "known_allocated": 2,
+        "unknown_allocation_sources": 0,
+        "spend": {"USD": 1},
+        "spend_unknown": 0,
+    }
+    points = [point(120), point(60) | {"by_login": {"cluster-a-alice": sample}}]
+    result = breakdown_history(points, 2, end=END)
+    first, second = result["login"]["buckets"]
+    assert first["groups"] == {} and first["observed_seconds"] == 0
+    assert second["observed_seconds"] == 1800
+    login = second["groups"]["cluster-a-alice"]
+    assert login["gpu_hours"] == 1 and login["spend"] == {"USD": 0.5}
+    assert login["gpu_partial"] and login["spend_partial"]
+    assert all(bucket["groups"] == {} for bucket in result["account"]["buckets"])
+    # The group rollup does not change with the breakdowns beside it.
+    plain = [{key: value for key, value in p.items() if key != "by_login"} for p in points]
+    assert rollup_history(points, 2, end=END) == rollup_history(plain, 2, end=END)
+
+
+def test_records_logins_and_accounts_without_changing_stored_or_served_history(
+    store: Store, add_source: AddSource
+) -> None:
+    alice = add_source()
+    store.save_snapshot(alice["id"], {"jobs": [job(alice, 1, 4)]})
+    old = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    with store.db:
+        store.db.execute(
+            "INSERT INTO history VALUES (?, ?)",
+            (old, json.dumps({"at": old, "by_group": point(0)["by_group"]})),
+        )
+    store.record_history()
+    raw = json.loads(store.db.execute("SELECT data FROM history ORDER BY at DESC").fetchone()[0])
+    assert raw["by_login"] == login_history(store.dashboard())
+    assert raw["by_account"] == {"cluster-a": {"lab": 4}}
+    served = store.history(24)
+    assert len(served) == 2
+    assert all(not key.startswith("by_") for row in served for key in row)
+    assert store.dashboard()["history"] == served
+    # The older row has groups only: read as before, and not recorded for logins.
+    end = datetime.now(UTC)
+    result = store.history_breakdowns(2, end)
+    grouped = [bool(bucket["groups"]) for bucket in store.history_rollups(2, end)["buckets"]]
+    by_login = [bool(bucket["groups"]) for bucket in result["login"]["buckets"]]
+    assert sum(grouped) > sum(by_login) == 1
+    assert result["login"]["buckets"][-1]["groups"][alice["id"]]["gpu_hours"] is not None
+    assert list(result["account"]["buckets"][-1]["groups"]) == ["cluster-a/lab"]
+    assert result["login"]["end"] == result["account"]["end"] == end.isoformat()
+
+
+def test_breakdown_api_is_opt_in_and_leaves_the_other_responses_as_they_were(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COMPUTEDECK_DEMO_NOW", "2026-01-15T14:00:00Z")
+    with TestClient(create_app(tmp_path, polling=False, plugins=[])) as client:
+        assert "breakdowns" not in client.get("/api/history?rollup=1").json()
+        assert client.get("/api/history?breakdown=1").json()["breakdowns"]["login"]["buckets"]
+        old = client.get("/api/history?hours=168&demo=true&rollup=1").json()
+        new = client.get("/api/history?hours=168&demo=true&rollup=1&breakdown=1").json()
+    assert {key: value for key, value in new.items() if key != "breakdowns"} == old
+    assert all(not key.startswith("by_") for row in new["points"] for key in row)
+    login, account = new["breakdowns"]["login"], new["breakdowns"]["account"]
+    assert login["start"] == account["start"] == old["rollups"]["start"]
+    assert login["end"] == account["end"] == old["rollups"]["end"]
+
+    def hours(buckets: list[dict[str, Any]], prefix: str = "") -> float:
+        return sum(
+            group["gpu_hours"] or 0
+            for bucket in buckets
+            for key, group in bucket["groups"].items()
+            if key.startswith(prefix)
+        )
+
+    # Every breakdown shares out the same observed GPU time.
+    assert hours(login["buckets"]) == pytest.approx(hours(old["rollups"]["buckets"]))
+    assert hours(account["buckets"], "example:cluster-a/") == pytest.approx(
+        hours(old["rollups"]["buckets"], "example:cluster-a")
+    )
+    names = {key for bucket in login["buckets"] for key in bucket["groups"]}
+    assert {f"example:cluster-a-{name}" for name in ("alice", "bob", "carol")} <= names
+    assert "platform:lab workstation" in names
+    accounts = {key for bucket in account["buckets"] for key in bucket["groups"]}
+    assert len(accounts) >= 3 and all("/" in key for key in accounts)
+
+
+def test_demo_logins_and_accounts_follow_each_group() -> None:
+    data = dashboard()
+    carol = next(s for s in data["sources"] if s["id"] == "example:cluster-a-carol")
+    for sample in demo_history(720, data):
+        if "by_group" not in sample:
+            assert "by_login" not in sample and "by_account" not in sample
+            continue
+        groups, logins = sample["by_group"], sample["by_login"]
+        owner = {s["id"]: s["cluster_id"] for s in data["sources"]}
+        for key, group in groups.items():
+            members = [v for k, v in logins.items() if owner.get(k, k) == key]
+            assert sum(v["known_allocated"] or 0 for v in members) == (
+                group["known_allocated"] or 0
+            )
+            assert (
+                sum(v["unknown_allocation_sources"] for v in members)
+                == (group["unknown_allocation_sources"])
+            )
+            if key in sample["by_account"]:
+                assert sum(sample["by_account"][key].values()) == (group["known_allocated"] or 0)
+        # A login is unknown from its own last collection, and counted before it.
+        known = logins[carol["id"]]["known_allocated"]
+        assert (known is None) == (sample["at"] >= carol["last_success"])

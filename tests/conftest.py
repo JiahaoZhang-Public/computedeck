@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,9 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # platformdirs reads $HOME directly; never fall back to the real data directory.
     monkeypatch.setenv("COMPUTEDECK_DATA_DIR", str(tmp_path / "default-data"))
     monkeypatch.setenv("HOME", str(home))
+    # The example clock follows the wall clock by the minute. Hold it still for one test, so
+    # two reads of the example data never fall on either side of a minute.
+    monkeypatch.setenv("COMPUTEDECK_DEMO_NOW", datetime.now(UTC).isoformat())
     monkeypatch.setattr(credentials, "_RESOLVERS", dict(credentials._RESOLVERS))
     # Locks bind to the event loop that first waits on them; each test has its own loop.
     monkeypatch.setattr(ssh, "_LOCKS", {})
