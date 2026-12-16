@@ -383,7 +383,9 @@ node or pending reason, run or wait time, and a stale tag when needed.
 The first 50 are shown, with **Show next 50** and
 **Show all** controls. Opening an element uses its existing job drawer; Back returns to the
 array. The drawer follows membership on each poll, and explains when the array is no longer
-listed. It does not run scheduler commands. The Failed table lists array elements individually.
+listed. It does not run scheduler commands. The Failed table folds failures of one job name or
+array on a cluster that ended with the same state and exit code into one row with their count;
+opening the row lists each job, and a failure seen once stays an ordinary row.
 
 作业页和总览把同一集群、同一数组中至少两个已列出的元素合并为一行。先按标签、集群和
 搜索条件筛选，再分组，因此摘要只包含匹配的元素；仅匹配一个元素时仍显示普通作业行。
@@ -403,7 +405,7 @@ Slurm 显示“分区”和“QoS”，PBS 和 LSF 仅显示一个“队列”�
 状态、占用或请求的 GPU、节点或等待原因、运行或等待时长，以及必要的过期标记。
 先显示 50 个，可“再显示 50 个”
 或“显示全部”。打开元素进入原有作业抽屉，返回可回到数组。每次轮询更新成员，数组不再列出时
-明确提示；不执行调度器命令。失败表目前逐个列出数组元素。
+明确提示；不执行调度器命令。失败表把同一集群上作业名或数组相同、且结束状态与退出码相同的失败合并为一行并显示数量；展开该行可逐个查看作业，只出现一次的失败仍是普通行。
 
 ## Activity collection groups / 动态采集合并
 

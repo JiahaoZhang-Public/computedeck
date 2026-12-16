@@ -227,7 +227,8 @@ function eventClock(at: string): string {
     : dateTime(at);
 }
 
-function timeRange(start: string, end: string, format = eventClock): string {
+/** One moment, or "between 12:09 and 13:08". */
+export function timeRange(start: string, end: string, format = eventClock): string {
   return Date.parse(start) === Date.parse(end)
     ? format(start)
     : t('event.between', { start: format(start), end: format(end) });

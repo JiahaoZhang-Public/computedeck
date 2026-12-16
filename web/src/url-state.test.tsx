@@ -168,6 +168,44 @@ it('links to a failed attempt separately from the current job list', async () =>
   expect(dialog.querySelector('.drawer-code')?.textContent ?? null).toBe(failed.reason || null);
 });
 
+it('folds the example sweep into one failed row and opens it for a linked element', async () => {
+  const sweep = data.recent_failures!.filter((job) => job.name === 'train-sweep');
+  const others = data.recent_failures!.filter((job) => job.name !== 'train-sweep');
+  // One element was killed by a signal; the other 59 exited 1 and are one cause.
+  const same = sweep.filter((job) => job.exit_code === '1:0');
+  expect([sweep.length, same.length, others.length]).toEqual([60, 59, 2]);
+  await render('/?demo=true#/jobs?state=failed');
+  const rows = () => [
+    ...container.querySelectorAll<HTMLTableRowElement>('main [data-detail-list] tbody tr'),
+  ];
+  expect(rows()).toHaveLength(4);
+  expect(rows().map((row) => row.dataset.detailId)).toEqual([
+    ...others.map((job) => job.id),
+    sweep.find((job) => job.exit_code !== '1:0')!.id,
+    undefined,
+  ]);
+  const group = rows()[3];
+  expect(group.getAttribute('aria-expanded')).toBe('false');
+  expect(group.cells[0].textContent).toBe(
+    `train-sweep${t('jobs.failures.times', { count: same.length })}`,
+  );
+  // The tab still counts jobs, not rows.
+  expect(container.querySelector('.result-count')?.textContent).toBe(
+    t('jobs.resultCount', { count: 62 }),
+  );
+  // A link to an element inside the folded group opens the pane and shows the element's row.
+  const linked = same[30];
+  await act(async () => setRouteParams({ failure: linked.id }));
+  expect(container.querySelector('[role="dialog"] #detail-title')?.textContent).toContain(
+    linked.name,
+  );
+  expect(rows()).toHaveLength(4 + same.length);
+  expect(rows()[3].getAttribute('aria-expanded')).toBe('true');
+  const row = container.querySelector<HTMLElement>('main tr.selected')!;
+  expect(row.dataset.detailKey).toBe('failure');
+  expect(row.dataset.detailId).toBe(linked.id);
+});
+
 it('shows a queued job reason as lead text with its code in the header', async () => {
   const job = data.jobs.find((item) => item.state === 'PENDING' && item.reason)!;
   await render(`/?demo=true#/jobs?job=${encodeURIComponent(job.id)}`);

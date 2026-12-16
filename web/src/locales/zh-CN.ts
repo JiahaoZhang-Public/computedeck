@@ -521,6 +521,8 @@ const zhCN: Record<keyof typeof en, string> = {
   'jobs.failures.unavailable': '还没有失败记录',
   'jobs.failures.unavailableHint': '失败记录来自调度器的作业记账（Slurm 为 sacct）。',
   'jobs.failures.coverage': '失败记录只覆盖 {sources}。',
+  'jobs.failures.times': '× {count}',
+  'jobs.failures.same': '{count} 个作业以相同方式失败',
 
   'job.submitted': '提交时间',
   'job.started': '开始时间',

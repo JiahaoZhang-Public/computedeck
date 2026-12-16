@@ -540,6 +540,8 @@ const en = {
   'jobs.failures.unavailable': 'No failure records yet',
   'jobs.failures.unavailableHint': 'They come from scheduler accounting (sacct on Slurm).',
   'jobs.failures.coverage': 'Failure records cover {sources} only.',
+  'jobs.failures.times': '× {count}',
+  'jobs.failures.same': '{count} jobs failed the same way',
 
   // Job drawer
   'job.submitted': 'Submitted',

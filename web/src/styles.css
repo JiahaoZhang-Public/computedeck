@@ -1058,6 +1058,12 @@ button.partial:is(:hover, :focus-visible) > span {
   max-width: none;
   text-overflow: ellipsis;
 }
+/* A folded row's members sit under its name, past the chevron: the cell in a table, the
+   whole card on a phone, where a row takes padding and its cells have none. */
+.fold-member td:first-child,
+.table.stack-on-phone .fold-member {
+  padding-left: 36px;
+}
 .with-mark {
   display: inline-flex;
   align-items: center;
@@ -3318,7 +3324,8 @@ details > summary {
 details > summary::-webkit-details-marker {
   display: none;
 }
-details > summary::before {
+details > summary::before,
+.fold-row .with-mark::before {
   content: '';
   flex: none;
   width: 6px;
@@ -3329,7 +3336,8 @@ details > summary::before {
   transform: rotate(-45deg);
   transition: transform var(--dur-fast);
 }
-details[open] > summary::before {
+details[open] > summary::before,
+.fold-row[aria-expanded='true'] .with-mark::before {
   transform: rotate(45deg);
 }
 

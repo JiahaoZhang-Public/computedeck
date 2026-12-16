@@ -2,6 +2,7 @@ import { useClock } from '../ui/clock';
 import { useRouteParam } from '../useRouteParam';
 import { ClockText } from '../data/ClockText';
 import type { ToastAction } from '../layers/Toasts';
+import { Fragment, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { History, Search, X } from 'lucide-react';
 import type {
@@ -39,7 +40,8 @@ import {
   runningHours,
 } from '../domain';
 import type { JobArray } from '../domain';
-import { exitCode, failureEnd } from '../failures';
+import { exitCode, failureEnd, failurePeriod, groupFailures, schedulerId } from '../failures';
+import type { FailureGroup } from '../failures';
 import { jobElapsed, jobReason, jobTime, jobWaiting } from '../jobFacts';
 import { Empty, Status } from '../ui';
 import { SortHeader } from '../ui/SortHeader';
@@ -559,6 +561,19 @@ export function FailuresTable({
   groups: Group[];
   onOpen?: (job: Job) => void;
 }) {
+  // One cause is one row. The open drawer's row is marked; a folded group that holds it opens.
+  const [linked] = useRouteParam('failure');
+  const rows = groupFailures(jobs);
+  const holder =
+    rows.find(
+      (row): row is FailureGroup => 'jobs' in row && row.jobs.some((job) => job.id === linked),
+    )?.id ?? null;
+  const [open, setOpen] = useState<string[]>([]);
+  const [held, setHeld] = useState<string | null>(null);
+  if (holder !== held) {
+    setHeld(holder);
+    if (holder && !open.includes(holder)) setOpen([...open, holder]);
+  }
   return (
     <div className="table-wrap">
       <table data-detail-list className="table stack-on-phone meta-on-phone">
@@ -577,47 +592,157 @@ export function FailuresTable({
           </tr>
         </thead>
         <tbody>
-          {jobs.map((job) => (
-            <tr
-              key={job.id}
-              data-detail-key={onOpen ? 'failure' : undefined}
-              data-detail-id={job.id}
-              className={onOpen ? 'clickable' : undefined}
-              tabIndex={onOpen ? 0 : undefined}
-              onClick={() => onOpen?.(job)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') onOpen?.(job);
-              }}
-            >
-              <td>
-                <strong className="truncate" title={job.name}>
-                  {job.name}
-                </strong>
-              </td>
-              <td className="panel-hide col-mid" data-label={t('job.user')}>
-                {job.user || '—'}
-              </td>
-              <td className="panel-hide col-high" data-label={t('job.cluster')}>
-                {groupLabel(groups, job.cluster_id)}
-              </td>
-              <td className="panel-hide col-low" data-label={t('job.queue')}>
-                {job.qos || '—'}
-              </td>
-              <td data-label={t('jobs.col.result')}>
-                <Status state={job.state} />
-              </td>
-              {/* "exit 1" or "signal 9"; the scheduler's raw code is the tooltip. */}
-              <td title={exitCode(job).title} data-label={t('jobs.col.exitCode')}>
-                {exitCode(job).text ?? '—'}
-              </td>
-              <td title={jobTime(job.ended_at || job.end)} data-label={t('jobs.col.ended')}>
-                <ClockText>{() => failureEnd(job)}</ClockText>
-              </td>
-            </tr>
-          ))}
+          {rows.map((row) => {
+            if (!('jobs' in row))
+              return (
+                <FailureRow
+                  key={row.id}
+                  job={row}
+                  groups={groups}
+                  selected={row.id === linked}
+                  onOpen={onOpen}
+                />
+              );
+            const [latest] = row.jobs;
+            const expanded = open.includes(row.id);
+            const user = arrayField(row.jobs, 'user');
+            const qos = arrayField(row.jobs, 'qos');
+            const toggle = () =>
+              setOpen(expanded ? open.filter((id) => id !== row.id) : [...open, row.id]);
+            return (
+              <Fragment key={row.id}>
+                <tr
+                  className="clickable fold-row"
+                  tabIndex={0}
+                  aria-expanded={expanded}
+                  onClick={toggle}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') toggle();
+                  }}
+                >
+                  <td>
+                    <span className="with-mark">
+                      <strong className="truncate" title={latest.name}>
+                        {latest.name}
+                      </strong>
+                      <span
+                        className="count"
+                        title={t('jobs.failures.same', { count: row.jobs.length })}
+                      >
+                        {t('jobs.failures.times', { count: row.jobs.length })}
+                      </span>
+                    </span>
+                  </td>
+                  <td className="panel-hide col-mid" data-label={t('job.user')}>
+                    {user.mixed ? t('jobs.array.mixed') : user.value || '—'}
+                  </td>
+                  <td className="panel-hide col-high" data-label={t('job.cluster')}>
+                    {groupLabel(groups, latest.cluster_id)}
+                  </td>
+                  <td className="panel-hide col-low" data-label={t('job.queue')}>
+                    {qos.mixed ? t('jobs.array.mixed') : qos.value || '—'}
+                  </td>
+                  <td data-label={t('jobs.col.result')}>
+                    <Status state={latest.state} />
+                  </td>
+                  <td title={exitCode(latest).title} data-label={t('jobs.col.exitCode')}>
+                    {exitCode(latest).text ?? '—'}
+                  </td>
+                  {/* The latest end, like any other row; the whole period is the tooltip. */}
+                  <td title={failurePeriod(row)} data-label={t('jobs.col.ended')}>
+                    <ClockText>{() => failureEnd(latest)}</ClockText>
+                  </td>
+                </tr>
+                {expanded &&
+                  row.jobs.map((job) => (
+                    <FailureRow
+                      key={job.id}
+                      job={job}
+                      groups={groups}
+                      selected={job.id === linked}
+                      onOpen={onOpen}
+                      member={{ user: user.mixed, qos: qos.mixed }}
+                    />
+                  ))}
+              </Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/**
+ * One failed job. Under its group's row (`member`) it is the scheduler's id and the end time:
+ * what that row already says for all of them is left out, and the user and queue are named
+ * only where they differ within the group.
+ */
+function FailureRow({
+  job,
+  groups,
+  selected,
+  onOpen,
+  member,
+}: {
+  job: FailedJob;
+  groups: Group[];
+  selected: boolean;
+  onOpen?: (job: Job) => void;
+  member?: { user: boolean; qos: boolean };
+}) {
+  const said = { user: !!member && !member.user, qos: !!member && !member.qos, rest: !!member };
+  const cell = (names: string, hidden: boolean) =>
+    [names, hidden && 'no-value'].filter(Boolean).join(' ') || undefined;
+  return (
+    <tr
+      data-detail-key={onOpen ? 'failure' : undefined}
+      data-detail-id={job.id}
+      className={cell(
+        [onOpen && 'clickable', member && 'fold-member', selected && 'selected']
+          .filter(Boolean)
+          .join(' '),
+        false,
+      )}
+      tabIndex={onOpen ? 0 : undefined}
+      onClick={() => onOpen?.(job)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') onOpen?.(job);
+      }}
+    >
+      <td>
+        {member ? (
+          <strong className="mono">{schedulerId(job) ?? job.id}</strong>
+        ) : (
+          <strong className="truncate" title={job.name}>
+            {job.name}
+          </strong>
+        )}
+      </td>
+      <td className={cell('panel-hide col-mid', said.user)} data-label={t('job.user')}>
+        {!said.user && (job.user || '—')}
+      </td>
+      <td className={cell('panel-hide col-high', said.rest)} data-label={t('job.cluster')}>
+        {!said.rest && groupLabel(groups, job.cluster_id)}
+      </td>
+      <td className={cell('panel-hide col-low', said.qos)} data-label={t('job.queue')}>
+        {!said.qos && (job.qos || '—')}
+      </td>
+      <td className={cell('', said.rest)} data-label={t('jobs.col.result')}>
+        {!said.rest && <Status state={job.state} />}
+      </td>
+      {/* "exit 1" or "signal 9"; the scheduler's raw code is the tooltip. */}
+      <td
+        className={cell('', said.rest)}
+        title={said.rest ? undefined : exitCode(job).title}
+        data-label={t('jobs.col.exitCode')}
+      >
+        {!said.rest && (exitCode(job).text ?? '—')}
+      </td>
+      <td title={jobTime(job.ended_at || job.end)} data-label={t('jobs.col.ended')}>
+        <ClockText>{() => failureEnd(job)}</ClockText>
+      </td>
+    </tr>
   );
 }
 
