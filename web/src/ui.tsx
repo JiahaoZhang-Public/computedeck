@@ -121,7 +121,27 @@ export function Chips<T extends string>({
   label: string;
 }) {
   return (
-    <div className="chips" role="tablist" aria-label={label}>
+    <div
+      className="chips"
+      role="tablist"
+      aria-label={label}
+      // The arrow keys move along the row and choose, as in any set of tabs.
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+        const at = tabs.indexOf(event.target as HTMLElement);
+        const to: Record<string, number> = {
+          ArrowRight: (at + 1) % tabs.length,
+          ArrowLeft: (at - 1 + tabs.length) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        };
+        if (at < 0 || !Object.hasOwn(to, event.key)) return;
+        event.preventDefault();
+        tabs[to[event.key]].focus();
+        onChange(options[to[event.key]].value);
+      }}
+    >
       {options.map((option) => (
         <button
           key={option.value}

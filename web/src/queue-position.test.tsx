@@ -97,6 +97,15 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
     );
     expect(text).not.toContain(t('job.queue.resources', { partition: 'gpu' }));
   });
+  it('uses the singular for one tied job with none strictly ahead', () => {
+    job.queue = [{ partition: 'gpu', ahead: 0, ties: 1 }];
+    const text = drawer().textContent;
+    expect(text).toContain(t('job.queue.upTo', { partition: 'gpu', count: 1, max: 1 }));
+    if (locale === 'en') {
+      expect(text).toContain('Up to 1 job ahead in partition gpu');
+      expect(text).not.toContain('1 jobs');
+    }
+  });
   it.each(['private_data', 'failed', null] as const)('explains an unknown queue: %s', (reason) => {
     job.queue = null;
     job.queue_unknown = reason;

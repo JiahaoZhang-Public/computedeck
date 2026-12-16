@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { groupsOf } from './groups';
 import { CloudPage } from './pages/Cloud';
 import { jobElapsed, jobReason } from './jobFacts';
+import { statusLabel } from './labels';
 import { eventJob } from './events';
 import { relativeTime } from './domain';
 import { ArrayDetail, InstanceDetail, JobDetail } from './pages/Details';
@@ -88,9 +89,22 @@ const ctx = (input: Dashboard) =>
     openJob: () => {},
     configure: () => {},
   }) as unknown as Ctx;
-/** The cluster card's hero figure: allocated over usable GPUs, in the card's tone. */
-const hero = (allocated: number | string, usable: number | string, tone = '') =>
-  `<strong class="cluster-hero ${tone}">${allocated} / ${usable}</strong>`;
+/**
+ * The cluster card's figure for these allocated and usable GPUs: the free count leads in the
+ * card's tone, and the allocation is the one quiet line under it.
+ */
+const hero = (allocated: number | string, usable: number | string, tone = '') => {
+  const free =
+    typeof allocated === 'number' && typeof usable === 'number' ? usable - allocated : '—';
+  return (
+    `<strong class="cluster-hero ${tone}">${free}</strong>` +
+    `<span>${t('clusters.freeUnit', { count: free })}</span></div>` +
+    `<span class="sub">${t('clusters.allocatedOf', { allocated, usable })}</span>`
+  );
+};
+/** A node's state cell: the shared status shape and plain words, the scheduler's word on hover. */
+const nodeState = (raw: string, label: string, tone = 'gray') =>
+  `<span class="status ${tone}" title="${raw}"><i></i>${label}</span>`;
 /** The accessible name of the first cluster card's capacity bar, which holds its breakdown. */
 const capacityBar = (html: string) =>
   html.match(/class="capacity-bar(?: unknown)?" role="img" aria-label="([^"]*)"/)?.[1] ?? '';
@@ -344,10 +358,14 @@ describe.each(['en', 'zh-CN'] as const)('Overview order in %s', (locale) => {
     ];
     const html = renderToStaticMarkup(<OverviewPage ctx={context} />);
     const headings = [...html.matchAll(/<h2>([^<]*)/g)].map((match) => match[1]);
+    // What needs you and what runs lead; capacity sits beside them, above what already happened.
     expect(headings).toEqual(
-      [t('overview.attention'), t('overview.jobs'), t('activity.title'), t('overview.sources')].map(
+      [t('overview.attention'), t('overview.jobs'), t('overview.sources'), t('activity.title')].map(
         (heading) => heading.replaceAll('&', '&amp;'),
       ),
+    );
+    expect(html).toMatch(
+      /<div class="overview-grid"><div class="overview-main">.*<\/div><div class="overview-side">/s,
     );
     expect(html.startsWith('<div class="stats">')).toBe(true);
     expect(html).toMatch(/class="[^"]*\bjobs-table\b[^"]*"/);
@@ -405,8 +423,8 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     for (const html of [clustersHtml, plan])
       expect(html).not.toContain(t('summary.unknownNodes', { count: 2 }));
     const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />);
-    // The tag translates the node state; the scheduler's own word stays one hover away.
-    expect(clusters).toContain(`title="IDLE+CLOUD+POWERED_DOWN">${t('clusters.onDemand')}</span>`);
+    // The row translates the node state; the scheduler's own word stays one hover away.
+    expect(clusters).toContain(nodeState('IDLE+CLOUD+POWERED_DOWN', t('clusters.onDemand')));
     expect(clusters).toContain(hero(2, 8));
     // The bar's name counts allocated, free and on-demand GPUs apart.
     const bar = capacityBar(clusters);
@@ -415,26 +433,91 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     expect(bar).toContain(t('summary.onDemand', { count: 8 }));
   });
 
-  it.each(['ALLOCATED+CLOUD+POWERING_UP', 'MIXED+POWER_DOWN'])(
-    'keeps the working node %s labelled with its scheduler state',
-    (state) => {
-      setLocale(locale);
-      const data = clusterData([state, 'mixed']);
-      data.nodes[0].gpu_allocated = state.startsWith('ALLOCATED') ? 8 : 3;
-      const context = ctx(data);
-      const html = renderToStaticMarkup(<ClustersPage ctx={context} />);
-      expect(html).not.toContain(t('clusters.onDemand'));
-      expect(html).toContain(state.replaceAll('+', '+\u200b'));
-      expect(html).toContain(hero(data.nodes[0].gpu_allocated! + 2, 16));
-    },
-  );
+  it.each([
+    ['ALLOCATED+CLOUD+POWERING_UP', 'clusters.state.full'],
+    ['MIXED+POWER_DOWN', 'clusters.state.mixed'],
+  ] as const)('keeps the working node %s in use, whatever its power flag says', (state, label) => {
+    setLocale(locale);
+    const data = clusterData([state, 'mixed']);
+    data.nodes[0].gpu_allocated = state.startsWith('ALLOCATED') ? 8 : 3;
+    const context = ctx(data);
+    const html = renderToStaticMarkup(<ClustersPage ctx={context} />);
+    expect(html).not.toContain(t('clusters.onDemand'));
+    expect(html).not.toContain(t('clusters.state.down'));
+    expect(html).toContain(nodeState(state, t(label)));
+    expect(html).toContain(hero(data.nodes[0].gpu_allocated! + 2, 16));
+  });
+
+  it('leads each cluster card with its free GPUs and reads each bar segment on hover', () => {
+    setLocale(locale);
+    const card = (states: string[]) =>
+      renderToStaticMarkup(<ClustersPage ctx={ctx(clusterData(states))} />).split('</section>')[0];
+    // Two nodes of 8 GPUs with 2 allocated each: 12 free is the figure, not "4 / 16".
+    const html = card(['mixed', 'mixed']);
+    expect(html).toContain(
+      `<strong class="cluster-hero ">12</strong><span>${t('clusters.freeUnit')}</span>`,
+    );
+    expect(html).toContain(
+      `<span class="sub">${t('clusters.allocatedOf', { allocated: 4, usable: 16 })}</span>`,
+    );
+    expect(html).not.toContain('>4 / 16<');
+    // No legend: a segment says what it is when the pointer is on it.
+    expect(html).toContain(`<i class="free" title="${t('clusters.bar.free', { count: 12 })}"`);
+    expect(html).toContain(
+      `<i class="allocated" title="${t('clusters.bar.allocated', { count: 4 })}"`,
+    );
+    expect(visible(html)).not.toContain(t('clusters.bar.free', { count: 12 }));
+    // One free GPU is not "1 GPUs".
+    const one = clusterData(['mixed']);
+    one.nodes[0].gpu_allocated = 7;
+    expect(renderToStaticMarkup(<ClustersPage ctx={ctx(one)} />)).toContain(
+      `<strong class="cluster-hero ">1</strong><span>${t('clusters.freeUnit', { count: 1 })}</span>`,
+    );
+  });
+
+  it('names common node states in plain words with the shared status shape', () => {
+    setLocale(locale);
+    const states = [
+      ['idle', 'clusters.idle', 'green'],
+      ['mixed', 'clusters.state.mixed', 'gray'],
+      ['allocated', 'clusters.state.full', 'gray'],
+      ['down*', 'clusters.state.down', 'red'],
+      ['idle*', 'clusters.state.silent', 'red'],
+      ['drained', 'clusters.state.drain', 'red'],
+      ['mixed+drain', 'clusters.state.drain', 'red'],
+      ['idle+maint', 'clusters.state.maint', 'red'],
+      ['idle+reserved', 'clusters.state.reserved', 'red'],
+    ] as const;
+    const html = renderToStaticMarkup(
+      <ClustersPage ctx={ctx(clusterData(states.map(([state]) => state)))} />,
+    );
+    for (const [state, label, tone] of states)
+      expect(html).toContain(nodeState(state, t(label), tone));
+    // No node state is drawn as a tag block any more.
+    expect(html).not.toMatch(/class="tag (?:gray|green|red)" title=/);
+    // A word with no plain label stays the scheduler's own; an unavailable node is never "idle".
+    const odd = renderToStaticMarkup(
+      <ClustersPage ctx={ctx(clusterData(['new_scheduler_state', 'idle+inval']))} />,
+    );
+    expect(odd).toContain(nodeState('new_scheduler_state', 'new_scheduler_state'));
+    expect(odd).toContain(nodeState('idle+inval', 'idle+inval', 'red'));
+  });
+
+  it('aligns both allocation columns of the node table to the right', () => {
+    setLocale(locale);
+    const html = renderToStaticMarkup(<ClustersPage ctx={ctx(clusterData(['mixed']))} />);
+    for (const label of [t('clusters.col.gpuAllocated'), t('clusters.col.cpuAllocated')]) {
+      expect(html).toMatch(new RegExp(`<th class="num">(?:<button[^>]*>)?${label}<`));
+      expect(html).toMatch(new RegExp(`<td class="num[^"]*" data-label="${label}">`));
+    }
+  });
 
   it('labels FUTURE nodes neutrally while retaining their raw scheduler state', () => {
     setLocale(locale);
     const data = clusterData(['FUTURE']);
     const html = renderToStaticMarkup(<ClustersPage ctx={ctx(data)} />);
-    // The raw scheduler state is the tag's tooltip, not a second line.
-    expect(html).toContain(`<span class="tag gray" title="FUTURE">${t('clusters.future')}</span>`);
+    // The raw scheduler state is the label's tooltip, not a second line.
+    expect(html).toContain(nodeState('FUTURE', t('clusters.future')));
     expect(html).not.toContain('<small class="sub muted">');
   });
 
@@ -443,7 +526,7 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     const data = clusterData(['IDLE']);
     data.nodes[0].partitions = [];
     const html = renderToStaticMarkup(<ClustersPage ctx={ctx(data)} />);
-    expect(html).toContain(`title="IDLE">${t('clusters.noPartition')}</span>`);
+    expect(html).toContain(nodeState('IDLE', t('clusters.noPartition'), 'red'));
   });
 
   it('names the unmeasured machine and uses singular wording for one excluded machine', () => {
@@ -508,7 +591,8 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
       const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
       const card = renderToStaticMarkup(<ClustersPage ctx={context} />).split('</section>')[0];
       expect(overview).toContain(meterText('0 / 0'));
-      expect(card).toMatch(/<strong class="cluster-hero [^"]*">0 \/ 0<\/strong>/);
+      expect(card).toMatch(/<strong class="cluster-hero [^"]*">0<\/strong>/);
+      expect(card).toContain(t('clusters.allocatedOf', { allocated: 0, usable: 0 }));
       expect(capacityBar(card)).toContain(t('clusters.bar.unavailable', { count: 8 }));
       for (const html of [overview, card]) expect(html).not.toContain('0 / 8');
     },
@@ -783,7 +867,9 @@ describe.each(['en', 'zh-CN'] as const)('array summaries in %s', (locale) => {
       );
       const context = ctx(dash({ sources: [source({ driver })], jobs }));
       const html = renderToStaticMarkup(<ArrayDetail jobs={jobs} ctx={context} />);
-      const labels = [...html.matchAll(/<dt>(.*?)<\/dt>/g)].map((match) => match[1]);
+      // The shared facts follow the state counts, in a list of their own.
+      const facts = html.match(/<dl class="kv">.*?<\/dl>/)![0];
+      const labels = [...facts.matchAll(/<dt>(.*?)<\/dt>/g)].map((match) => match[1]);
       expect(labels).toEqual([
         t('job.cluster'),
         t('job.user'),
@@ -817,22 +903,19 @@ describe.each(['en', 'zh-CN'] as const)('array summaries in %s', (locale) => {
             : // Nothing runs or waits: just how many, never "0 running".
               t('jobs.array.total', { count: 2 });
       expect(row.match(/<span class="array-states">(.*?)<\/span>/)?.[1]).toBe(summary);
-      expect(row).not.toContain(t('jobs.array.other', { count: 2 }));
       // The reason cell is the short label of the pending reason, never the sentence.
       const reason = row.match(
         new RegExp(`data-label="${t('jobs.col.nodeReason')}"><span class="clamp">(.*?)</span>`),
       )?.[1];
       expect(reason).toBe(state === 'PENDING' ? t('job.short.resources') : '—');
       expect(row).not.toContain(t('job.explain.resources'));
-      // The array pane still counts every state.
+      // The array pane leads with the count of each state there is, under the job list's own
+      // word for it ("Queued", never "pending" or "other"); a state with no element is left out.
       const pane = renderToStaticMarkup(<ArrayDetail jobs={jobs} ctx={context} />);
       expect(pane).toContain(
-        `<p>${[
-          t('jobs.array.running', { count: state === 'RUNNING' ? 2 : 0 }),
-          t('jobs.array.pending', { count: state === 'PENDING' ? 2 : 0 }),
-          t('jobs.array.other', { count: state === 'SUSPENDED' ? 2 : 0 }),
-        ].join(t('common.listSeparator'))}</p>`,
+        `<dl class="figures"><div><dt>${statusLabel(state)}</dt><dd>2</dd></div></dl>`,
       );
+      expect(pane).not.toContain('<p>');
     },
   );
 
@@ -991,6 +1074,12 @@ it.each(['en', 'zh-CN'] as const)(
     expect(html).toContain('/work/train.log');
     expect(html).toContain(t('failure.historyUpdated'));
     expect(html).toContain(t('failure.copyInspection'));
+    // The command to inspect a failure is its next step: on the first tab, not behind Details.
+    expect(html).toContain('sacct -j');
+    expect(html.indexOf('sacct -j')).toBeLessThan(html.indexOf(' hidden=""'));
+    // The exit reads as words; the scheduler's raw code is the tooltip.
+    expect(html).toContain(`<span title="0:9">${t('failure.signal', { signal: 9 })}</span>`);
+    expect(html).not.toContain('>0:9<');
     expect(html).not.toContain('drawer-metrics');
     for (const key of ['job.submitted', 'job.started', 'job.waiting', 'common.sampledAt'] as const)
       expect(html).not.toContain(`<dt>${t(key)}</dt>`);
@@ -1006,6 +1095,58 @@ it.each(['en', 'zh-CN'] as const)(
     expect(reported).toContain(`<p class="lead">${summary}</p>`);
     expect(reported).not.toContain(locale === 'en' ? 'Scheduler reason:' : '调度器原因：');
     expect(reported).not.toContain('SIGKILL');
+  },
+);
+
+it.each(['en', 'zh-CN'] as const)(
+  'offers another place only where one could help in %s',
+  (locale) => {
+    setLocale(locale);
+    const context = ctx(dash({}));
+    const offered = (extra: Partial<Job>) =>
+      renderToStaticMarkup(<JobDetail job={job('place', extra)} ctx={context} />).includes(
+        t('plan.findAnother'),
+      );
+    expect(offered({ state: 'PENDING', reason: 'Priority' })).toBe(true);
+    // The scheduler ended these for memory, time, a node or preemption.
+    for (const state of ['OUT_OF_MEMORY', 'TIMEOUT', 'NODE_FAIL', 'PREEMPTED'])
+      expect(offered({ state })).toBe(true);
+    // A program's own exit fails the same way anywhere; so does an unexplained failure.
+    expect(offered({ state: 'FAILED', exit_code: '1:0', exit_status: 1, exit_signal: 0 })).toBe(
+      false,
+    );
+    expect(offered({ state: 'FAILED' })).toBe(false);
+    expect(offered({ state: 'RUNNING' })).toBe(false);
+  },
+);
+
+it.each(['en', 'zh-CN'] as const)(
+  'reads exit codes as words in the failed-jobs table, raw code in the tooltip, in %s',
+  (locale) => {
+    setLocale(locale);
+    const context = ctx(dash({}));
+    const exitCell = new RegExp(
+      `<td(?: title="([^"]*)")? data-label="${t('jobs.col.exitCode')}">(.*?)</td>`,
+    );
+    // The cell as [tooltip, text].
+    const cell = (extra: Partial<Job>) => {
+      const failed = { ...job('exit', { state: 'FAILED' }), end: null, exit_code: null, ...extra };
+      return renderToStaticMarkup(<FailuresTable jobs={[failed]} groups={context.groups} />)
+        .match(exitCell)
+        ?.slice(1);
+    };
+    const exit = (status: number) => t('failure.exit', { status });
+    const signal = (value: number) => t('failure.signal', { signal: value });
+    expect(cell({ exit_code: '1:0', exit_status: 1, exit_signal: 0 })).toEqual(['1:0', exit(1)]);
+    expect(cell({ exit_code: '0:9', exit_status: 0, exit_signal: 9 })).toEqual(['0:9', signal(9)]);
+    expect(cell({ exit_code: '0:125', exit_status: 0, exit_signal: 125 })).toEqual([
+      '0:125',
+      signal(125),
+    ]);
+    // A code the driver did not split is shown as written, with nothing to explain in a tooltip.
+    expect(cell({ exit_code: '-3' })).toEqual([undefined, '-3']);
+    expect(cell({})).toEqual([undefined, '—']);
+    if (locale === 'en') expect([exit(1), signal(9)]).toEqual(['exit 1', 'signal 9']);
   },
 );
 

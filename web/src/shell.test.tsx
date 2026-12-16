@@ -1,0 +1,434 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App';
+import { api } from './api';
+import { goKeys, pageTitles, tabItems } from './app/nav';
+import { setLocale, t } from './i18n';
+import { registerWebPlugin } from './plugins';
+import { serverDemo } from './test-server';
+import { routeParams } from './useRouteParam';
+import type { Dashboard } from './types';
+
+vi.mock('./api', () => ({ api: vi.fn(), upload: vi.fn(), download: vi.fn() }));
+let container: HTMLDivElement;
+let root: Root;
+let data: Dashboard;
+const ran = vi.fn();
+
+registerWebPlugin({
+  id: 'example-commands',
+  commands: [
+    { id: 'reindex', label: { en: 'Rebuild example index' }, keywords: ['zebra'], run: ran },
+    // A run-time bundle is not type-checked: what cannot run is left out.
+    { id: 'broken', label: 'Broken command' } as never,
+  ],
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  // jsdom lays nothing out: every element counts as shown.
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  window.localStorage.clear();
+  delete document.documentElement.dataset.sidebar;
+  setLocale('en');
+  ran.mockReset();
+  data = serverDemo();
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (path) => {
+      if (path.startsWith('/dashboard')) return data;
+      if (path === '/settings') return { language: 'en' };
+      if (path === '/health') return null;
+      return [];
+    });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+let announced = '';
+async function settle() {
+  await act(async () => {
+    // jsdom announces a new hash later, on a timer of its own: announce it now, once.
+    if (window.location.hash !== announced) {
+      announced = window.location.hash;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    }
+    await vi.dynamicImportSettled();
+  });
+}
+async function render(page = 'overview') {
+  window.history.replaceState(null, '', `/?demo=true#/${page}`);
+  await act(async () => root.render(<App />));
+  await settle();
+}
+/** A key pressed where focus is, as a keyboard sends it. */
+async function key(value: string, init: KeyboardEventInit = {}) {
+  await act(async () =>
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...init }),
+    ),
+  );
+  await settle();
+}
+async function type(value: string) {
+  const field = container.querySelector<HTMLInputElement>('.palette input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+function wide(matches = true) {
+  const media = window.matchMedia('unused');
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...media,
+    media: query,
+    matches: matches && query.includes('861'),
+  }));
+}
+const palette = () => container.querySelector('.palette');
+const options = () => [...container.querySelectorAll('.palette [role="option"]')];
+const labels = () => options().map((row) => row.querySelector('.palette-label')!.textContent);
+const active = () => container.querySelector('.palette [aria-selected="true"] .palette-label');
+const title = () => container.querySelector('h1')?.textContent;
+
+describe('command palette', () => {
+  it.each(['ctrlKey', 'metaKey'])('opens and closes with %s+K, from a field too', async (mod) => {
+    await render('jobs');
+    container.querySelector<HTMLInputElement>('main .search input')!.focus();
+    await key('k', { [mod]: true });
+    const field = container.querySelector<HTMLInputElement>('.palette input')!;
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute('aria-activedescendant')).toBe('palette-0');
+    // Before anything is typed: every page, then the actions.
+    expect(labels().slice(0, 3)).toEqual(['Overview', 'Where to run', 'Jobs']);
+    expect(
+      options()
+        .find((row) => row.textContent?.includes(t('palette.here')))
+        ?.querySelector('.palette-label')?.textContent,
+    ).toBe('Jobs');
+    await key('k', { [mod]: true });
+    expect(palette()).toBeNull();
+  });
+
+  it('walks the list with the arrows and opens the chosen page with Enter', async () => {
+    await render();
+    await key('k', { ctrlKey: true });
+    await key('ArrowUp');
+    expect(active()?.textContent).toBe(labels().at(-1));
+    await key('ArrowDown');
+    await key('ArrowDown');
+    expect(active()?.textContent).toBe('Where to run');
+    await type('usage');
+    expect(active()?.textContent).toBe('Usage & cost');
+    expect(active()?.querySelector('mark')?.textContent).toBe('Usage');
+    expect(container.querySelector('.palette [role="status"]')?.textContent).toBe(
+      t('palette.count', { count: options().length }),
+    );
+    await key('Enter');
+    expect(palette()).toBeNull();
+    expect(title()).toBe('Usage & cost');
+    // The choice leads the list the next time.
+    await key('k', { ctrlKey: true });
+    expect(container.querySelector('.palette-group')?.textContent).toBe(t('palette.group.recent'));
+    expect(labels()[0]).toBe('Usage & cost');
+    await key('Escape');
+    expect(palette()).toBeNull();
+  });
+
+  it('finds a job by its id and opens it on the Jobs page', async () => {
+    await render('usage');
+    const job = data.jobs.find((item) => !item.array_id)!;
+    await key('k', { metaKey: true });
+    await type(job.id);
+    const row = options().find((item) => item.textContent?.includes(job.name))!;
+    expect(row.closest('[role="group"]')?.textContent).toContain(t('palette.group.jobs'));
+    await act(async () => (row as HTMLElement).click());
+    await settle();
+    expect(title()).toBe('Jobs');
+    expect(routeParams().get('job')).toBe(job.id);
+    expect(palette()).toBeNull();
+  });
+
+  it('says so when nothing matches', async () => {
+    await render();
+    await key('k', { ctrlKey: true });
+    await type('qqqqzz');
+    expect(options()).toHaveLength(0);
+    expect(container.querySelector('.palette-empty')?.textContent).toBe(
+      t('palette.empty', { query: 'qqqqzz' }),
+    );
+    await key('Enter');
+    expect(palette()).not.toBeNull();
+    // A phone has no Escape key: Cancel closes it, and so does going back.
+    await act(async () => container.querySelector<HTMLElement>('.palette-cancel')!.click());
+    expect(palette()).toBeNull();
+    await key('k', { ctrlKey: true });
+    await act(async () => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(palette()).toBeNull();
+  });
+
+  it('finds the other language by its name in either language', async () => {
+    await render();
+    for (const name of ['chinese', '中文', 'zh']) {
+      await key('k', { ctrlKey: true });
+      await type(name);
+      expect(labels()).toContain(
+        t('palette.option', { name: t('settings.language'), value: '中文' }),
+      );
+      await key('k', { ctrlKey: true });
+    }
+  });
+
+  it('lists a plugin command and runs it with the plugin props', async () => {
+    await render();
+    await act(async () => container.querySelector<HTMLElement>('.palette-trigger')!.click());
+    await settle();
+    await type('zebra');
+    expect(labels()).toEqual(['Rebuild example index']);
+    await type('broken');
+    expect(labels()).toEqual([]);
+    await type('rebuild ex');
+    await key('Enter');
+    expect(ran).toHaveBeenCalledOnce();
+    expect(ran.mock.calls[0][0]).toMatchObject({ demo: true, locale: 'en', page: 'overview' });
+    expect(typeof ran.mock.calls[0][0].navigate).toBe('function');
+  });
+
+  it('switches theme and language from its actions', async () => {
+    await render();
+    await key('k', { ctrlKey: true });
+    await type('theme dark');
+    await key('Enter');
+    expect(window.localStorage.getItem('computedeck.theme')).toBe('dark');
+    await key('k', { ctrlKey: true });
+    await type('语言');
+    expect(labels()).toHaveLength(1);
+    await key('Enter');
+    expect(title()).toBe(t('nav.overview'));
+    expect(document.documentElement.lang).toBe('zh-CN');
+    // The button is named by the words it shows, in the language now chosen.
+    const trigger = container.querySelector('.palette-trigger')!;
+    expect(trigger.getAttribute('aria-label')).toBeNull();
+    expect(trigger.querySelector('.label')?.textContent).toBe(t('search.placeholder'));
+  });
+});
+
+describe('keyboard shortcuts', () => {
+  it('goes to every page with G and its letter', async () => {
+    await render();
+    for (const [letter, page] of Object.entries(goKeys)) {
+      await key('g');
+      await key(letter);
+      expect(title()).toBe(t(pageTitles[page]));
+    }
+    // The second key has to follow promptly.
+    await key('g');
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await key('o', { timeStamp: 1 } as KeyboardEventInit);
+    expect(title()).toBe(t(pageTitles[goKeys[',']]));
+  });
+
+  it('focuses the page search with "/", or opens the palette where there is none', async () => {
+    await render('jobs');
+    await key('/');
+    expect(document.activeElement).toBe(container.querySelector('main .search input'));
+    // Typing is typing: a field takes every plain key.
+    await key('g');
+    await key('o');
+    await key('?');
+    expect(title()).toBe('Jobs');
+    expect(container.querySelector('.shortcuts')).toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    await key('g');
+    await key('u');
+    expect(title()).toBe('Usage & cost');
+    await key('/');
+    expect(document.activeElement).toBe(container.querySelector('.palette input'));
+  });
+
+  it('opens the list of shortcuts with "?" and leaves browser shortcuts alone', async () => {
+    await render();
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const event = new KeyboardEvent('keydown', { key: 'r', cancelable: true, ...init });
+      await act(async () => window.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    await key('G', { shiftKey: true });
+    await key('j');
+    expect(title()).toBe('Overview');
+    await key('?', { shiftKey: true });
+    const dialog = container.querySelector('.shortcuts')!;
+    expect(dialog.querySelector('h2')?.textContent).toBe(t('shortcuts.title'));
+    expect([...dialog.querySelectorAll('dt')].map((item) => item.textContent)).toEqual(
+      expect.arrayContaining([t('shortcuts.palette'), t('nav.jobs'), t('shortcuts.next')]),
+    );
+    // A dialog is open: page keys wait until it closes.
+    await key('g');
+    await key('j');
+    expect(title()).toBe('Overview');
+    await key('Escape');
+    expect(container.querySelector('.shortcuts')).toBeNull();
+  });
+
+  it('can be switched off, leaving the palette shortcut', async () => {
+    await render();
+    await key('?');
+    const toggle = container.querySelector<HTMLInputElement>('.shortcuts [role="switch"]')!;
+    expect(toggle.checked).toBe(true);
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(false);
+    expect(window.localStorage.getItem('computedeck.shortcuts')).toBe('off');
+    await key('Escape');
+    for (const press of ['?', '/', 'g', 'j']) await key(press);
+    expect(container.querySelector('.shortcuts')).toBeNull();
+    expect(palette()).toBeNull();
+    expect(title()).toBe('Overview');
+    await key('k', { ctrlKey: true });
+    expect(palette()).not.toBeNull();
+    await key('Escape');
+    // Settings shows the same switch.
+    await render('settings');
+    const select = container.querySelector<HTMLSelectElement>('#appearance-shortcuts')!;
+    expect(select.value).toBe('off');
+    await act(async () => {
+      select.value = 'on';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(window.localStorage.getItem('computedeck.shortcuts')).toBe('on');
+    (document.activeElement as HTMLElement | null)?.blur();
+    await key('g');
+    await key('j');
+    expect(title()).toBe('Jobs');
+  });
+
+  it('steps through a list with J and K and collects with R', async () => {
+    await render('jobs');
+    const rows = [...container.querySelectorAll<HTMLElement>('main [data-detail-key][tabindex]')];
+    expect(rows.length).toBeGreaterThan(1);
+    await key('j');
+    expect(document.activeElement).toBe(rows[0]);
+    await key('j');
+    expect(document.activeElement).toBe(rows[1]);
+    await key('k');
+    expect(document.activeElement).toBe(rows[0]);
+    await key('k');
+    expect(document.activeElement).toBe(rows[0]);
+    (document.activeElement as HTMLElement).blur();
+    await key('k');
+    expect(document.activeElement).toBe(rows.at(-1));
+    const calls = vi.mocked(api).mock.calls.length;
+    await key('r');
+    expect(vi.mocked(api).mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it('moves along a row of tabs with the arrow keys', async () => {
+    await render('jobs');
+    const tabs = [...container.querySelectorAll<HTMLElement>('.page-tabs [role="tab"]')];
+    const chosen = () => tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+    tabs[0].focus();
+    await key('ArrowRight');
+    expect([chosen(), tabs.indexOf(document.activeElement as HTMLElement)]).toEqual([1, 1]);
+    await key('End');
+    expect(chosen()).toBe(tabs.length - 1);
+    await key('ArrowRight');
+    expect([chosen(), tabs.indexOf(document.activeElement as HTMLElement)]).toEqual([0, 0]);
+    // Alt with an arrow is the browser's Back and Forward.
+    await key('ArrowRight', { altKey: true });
+    expect(chosen()).toBe(0);
+  });
+
+  it('steps through rows that open a dialog too, such as sources', async () => {
+    await render('sources');
+    const rows = [...container.querySelectorAll<HTMLElement>('main tr.clickable[tabindex]')];
+    expect(rows.length).toBeGreaterThan(1);
+    await key('j');
+    await key('j');
+    expect(document.activeElement).toBe(rows[1]);
+  });
+
+  it('leaves the page it left: focus moves to the new page heading', async () => {
+    await render('jobs');
+    container.querySelector<HTMLElement>('.sidebar .nav-item')!.focus();
+    await key('g');
+    await key('s');
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(title()).toBe(t('nav.sources'));
+    expect(document.activeElement).toBe(container.querySelector('h1'));
+  });
+});
+
+describe('sidebar and tab bar', () => {
+  it('names its sections and collapses to a rail that is remembered', async () => {
+    wide();
+    await render();
+    // No tool is on here, so the third section has nothing to name.
+    expect([...container.querySelectorAll('.nav-label')].map((item) => item.textContent)).toEqual([
+      t('nav.group.compute'),
+      t('nav.group.manage'),
+    ]);
+    const toggle = container.querySelector<HTMLElement>('.sidebar-toggle')!;
+    expect(toggle.getAttribute('aria-label')).toBe(t('nav.collapse'));
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => toggle.click());
+    expect(document.documentElement.dataset.sidebar).toBe('collapsed');
+    expect(window.localStorage.getItem('computedeck.sidebar')).toBe('collapsed');
+    expect(toggle.getAttribute('aria-label')).toBe(t('nav.expand'));
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // A rail shows icons only: each link names its page for the pointer.
+    expect(container.querySelector('.sidebar a.nav-item')?.getAttribute('title')).toBe('Overview');
+    await key('[');
+    expect(document.documentElement.dataset.sidebar).toBe('expanded');
+    expect(window.localStorage.getItem('computedeck.sidebar')).toBe('expanded');
+    await key('k', { ctrlKey: true });
+    await type(t('nav.collapse'));
+    await key('Enter');
+    expect(document.documentElement.dataset.sidebar).toBe('collapsed');
+    // The next visit starts the way this one ended.
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    expect(container.querySelector('.sidebar-toggle')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('opens as a drawer on a narrow window, from the top bar and from the tab bar', async () => {
+    wide(false);
+    await render('jobs');
+    const toggle = container.querySelector<HTMLElement>('.sidebar-toggle')!;
+    expect(toggle.getAttribute('aria-label')).toBe(t('nav.open'));
+    await key('[');
+    expect(window.localStorage.getItem('computedeck.sidebar')).toBeNull();
+    await key('k', { ctrlKey: true });
+    await type(t('nav.collapse'));
+    expect(options()).toHaveLength(0);
+    await key('Escape');
+    await act(async () => toggle.click());
+    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(true);
+    await key('Escape');
+    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(false);
+
+    const tabs = container.querySelector('.tabbar')!;
+    expect(tabs.getAttribute('aria-label')).toBe(t('nav.tabs'));
+    expect([...tabs.querySelectorAll('a')].map((item) => item.getAttribute('href'))).toEqual(
+      tabItems.map((item) => `#/${item.id}`),
+    );
+    expect(tabs.querySelector('[aria-current="page"]')?.textContent).toContain('Jobs');
+    const more = tabs.querySelector<HTMLElement>('button')!;
+    expect(more.textContent).toBe(t('nav.more'));
+    await act(async () => more.click());
+    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(true);
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+  });
+});

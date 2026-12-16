@@ -101,7 +101,7 @@ for (const [name, files, manifest] of [
   ],
   [
     'CSS total',
-    { 'index.js': 10, 'a.css': 9_000, 'b.css': 9_000 },
+    { 'index.js': 10, 'a.css': 10_500, 'b.css': 10_500 },
     {
       index: { isEntry: true, file: 'index.js', css: ['a.css', 'b.css'] },
     },

@@ -2,21 +2,13 @@ import { StatusShape } from '../ui/Status';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  Activity,
-  Cable,
-  Cloud,
-  Compass,
-  Gauge,
-  History,
-  LayoutDashboard,
   Menu,
   Monitor,
   Moon,
+  PanelLeft,
   Plus,
-  Puzzle,
   RefreshCw,
-  Server,
-  Settings2,
+  Search,
   Sun,
   Terminal,
   TriangleAlert,
@@ -26,9 +18,12 @@ import { useClock } from '../ui/clock';
 import { relativeTime } from '../format';
 import { dateTime } from '../domain';
 import { t } from '../i18n';
-import type { MessageKey } from '../i18n';
 import { routeHash } from '../routes';
 import type { CorePage, Page } from '../routes';
+import { dataPages, navGroups, pageTitles, settingsItem, tabItems } from './nav';
+import { modKey, paletteShortcut } from '../shortcuts';
+import { desktopSidebarMedia } from '../breakpoints';
+import { useMedia } from '../layers/stack';
 import { labelText, pagesOf } from '../plugins';
 import { BrandMark } from '../ui';
 import { readTheme, saveTheme, THEME_EVENT } from '../theme/preferences';
@@ -37,57 +32,6 @@ import { enabledToolPages } from '../tools';
 import type { Ctx } from '../pages/shared';
 import type { Dashboard } from '../types';
 import type { computeHealth } from '../health';
-
-// Groups are separated by space, not labelled; each item is a line icon and its label.
-const navGroups: {
-  items: { id: CorePage; label: MessageKey; icon: typeof Server }[];
-}[] = [
-  {
-    items: [
-      { id: 'overview', label: 'nav.overview', icon: LayoutDashboard },
-      { id: 'plan', label: 'nav.plan', icon: Compass },
-    ],
-  },
-  {
-    items: [
-      { id: 'jobs', label: 'nav.jobs', icon: Activity },
-      { id: 'activity', label: 'nav.activity', icon: History },
-      { id: 'resources', label: 'nav.clusters', icon: Server },
-      { id: 'cloud', label: 'nav.cloud', icon: Cloud },
-      { id: 'usage', label: 'nav.usage', icon: Gauge },
-    ],
-  },
-  {
-    items: [
-      { id: 'sources', label: 'nav.sources', icon: Cable },
-      { id: 'toolbox', label: 'nav.toolbox', icon: Puzzle },
-    ],
-  },
-];
-const dataPages: Page[] = [
-  'overview',
-  'plan',
-  'jobs',
-  'activity',
-  'resources',
-  'cloud',
-  'usage',
-  'sources',
-];
-const pageTitles: Record<CorePage, MessageKey> = {
-  overview: 'nav.overview',
-  plan: 'nav.plan',
-  sources: 'nav.sources',
-  toolbox: 'nav.toolbox',
-  notify: 'nav.notify',
-  chat: 'nav.chat',
-  jobs: 'nav.jobs',
-  activity: 'nav.activity',
-  resources: 'nav.clusters',
-  cloud: 'nav.cloud',
-  usage: 'nav.usage',
-  settings: 'nav.settings',
-};
 
 export function Frame({
   ctx,
@@ -102,6 +46,9 @@ export function Frame({
   needsToken,
   refreshing,
   refresh,
+  collapsed,
+  toggleCollapsed,
+  openPalette,
   children,
 }: {
   ctx: Omit<Ctx, 'data'>;
@@ -116,6 +63,10 @@ export function Frame({
   needsToken: boolean;
   refreshing: boolean;
   refresh: () => Promise<void>;
+  /** The desktop sidebar is a rail of icons. */
+  collapsed: boolean;
+  toggleCollapsed: () => void;
+  openPalette: () => void;
   children: ReactNode;
 }) {
   const {
@@ -196,6 +147,8 @@ export function Frame({
       </>
     ),
   };
+  const wide = useMedia(desktopSidebarMedia);
+  const sidebarLabel = t(wide ? (collapsed ? 'nav.expand' : 'nav.collapse') : 'nav.open');
   const title = activePluginPage
     ? labelText(activePluginPage.label, locale)
     : page === '__gallery'
@@ -231,12 +184,14 @@ export function Frame({
         <nav aria-label={t('nav.main')}>
           {navGroups.map((navGroup, index) => (
             <div className="nav-group" key={index}>
+              {navGroup.label && <div className="nav-label">{t(navGroup.label)}</div>}
               {navGroup.items.map(({ id, label, icon: Icon }) => (
                 <a
                   key={id}
                   href={routeHash(id)}
                   className={`nav-item ${page === id ? 'active' : ''}`}
                   aria-current={page === id ? 'page' : undefined}
+                  title={collapsed ? t(label) : undefined}
                   onClick={() => setSidebarOpen(false)}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -252,12 +207,14 @@ export function Frame({
           ))}
           {toolNav.length + pluginPages.length > 0 && (
             <div className="nav-group">
+              <div className="nav-label">{t('nav.group.tools')}</div>
               {toolNav.map(({ id, label, icon: Icon }) => (
                 <a
                   key={id}
                   href={routeHash(id)}
                   className={`nav-item ${page === id ? 'active' : ''}`}
                   aria-current={page === id ? 'page' : undefined}
+                  title={collapsed ? t(label) : undefined}
                   onClick={() => setSidebarOpen(false)}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -270,6 +227,7 @@ export function Frame({
                   href={routeHash(id)}
                   className={`nav-item ${page === id ? 'active' : ''}`}
                   aria-current={page === id ? 'page' : undefined}
+                  title={collapsed ? labelText(label, locale) : undefined}
                   onClick={() => setSidebarOpen(false)}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -284,9 +242,10 @@ export function Frame({
             href={routeHash('settings')}
             className={`nav-item ${page === 'settings' ? 'active' : ''}`}
             aria-current={page === 'settings' ? 'page' : undefined}
+            title={collapsed ? t('nav.settings') : undefined}
             onClick={() => setSidebarOpen(false)}
           >
-            <Settings2 size={18} strokeWidth={1.75} aria-hidden="true" />
+            <settingsItem.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{t('nav.settings')}</span>
           </a>
           <label className="demo-toggle">
@@ -296,33 +255,30 @@ export function Frame({
           </label>
           <ThemeSwitch />
           {/* Which service this page shows, and whether it answers. */}
-          <div className="service-state">
+          <div className="service-state" title={collapsed ? serviceText : undefined}>
             <span className={`dot ${error ? 'red' : data ? 'green' : ''}`} aria-hidden="true" />
-            {serviceText}
+            <span>{serviceText}</span>
           </div>
         </div>
       </aside>
       <div className="main">
         <header className="topbar">
+          {/* One control for the sidebar at every width: it folds to a rail of icons on a wide
+              window and opens as a drawer on a narrow one. */}
           <button
-            className="icon-button mobile-only"
-            aria-label={t('nav.open')}
-            onClick={() => setSidebarOpen(true)}
+            className="icon-button sidebar-toggle"
+            aria-label={sidebarLabel}
+            title={sidebarLabel}
+            aria-expanded={wide ? !collapsed : sidebarOpen}
+            onClick={() => (wide ? toggleCollapsed() : setSidebarOpen(true))}
           >
-            <Menu size={18} />
+            {wide ? <PanelLeft size={18} aria-hidden="true" /> : <Menu size={18} />}
           </button>
           <h1>{title}</h1>
           {demo && <div className="example-mode demo-banner">{exampleMode}</div>}
           <div className="topbar-actions">
-            <div className="health-status">
-              <HealthPill
-                data={data}
-                healthState={healthState}
-                needsToken={needsToken}
-                healthOpen={healthOpen}
-                setHealthOpen={setHealthOpen}
-              />
-            </div>
+            {/* What this page offers comes first, so the search and the health mark that
+                follow never move from page to page. */}
             {/* Example mode keeps the one action that says how to connect; it refuses politely. */}
             {(!demo || page === 'sources') && pageActions[page]}
             {isDataPage && !unconfigured && (
@@ -348,6 +304,30 @@ export function Frame({
                 </button>
               </>
             )}
+            {/* One field for everything: pages, jobs, machines, sources and actions. */}
+            {!needsToken && (
+              <button
+                className="palette-trigger"
+                aria-haspopup="dialog"
+                aria-keyshortcuts={modKey() === '⌘' ? 'Meta+K' : 'Control+K'}
+                title={t('palette.placeholder')}
+                onClick={openPalette}
+              >
+                <Search size={14} aria-hidden="true" />
+                {/* Its name is what it shows, so speech input can press it by its words. */}
+                <span className="label">{t('search.placeholder')}</span>
+                <kbd>{paletteShortcut()}</kbd>
+              </button>
+            )}
+            <div className="health-status">
+              <HealthPill
+                data={data}
+                healthState={healthState}
+                needsToken={needsToken}
+                healthOpen={healthOpen}
+                setHealthOpen={setHealthOpen}
+              />
+            </div>
           </div>
         </header>
         {healthState.collectorFault && isDataPage && (
@@ -387,6 +367,29 @@ export function Frame({
             })}
         {children}
       </div>
+      {/* A phone's thumb reaches the bottom edge: the four pages asked for most, and the rest. */}
+      <nav className="tabbar" aria-label={t('nav.tabs')}>
+        {tabItems.map(({ id, label, icon: Icon }) => (
+          <a
+            key={id}
+            href={routeHash(id)}
+            className={page === id ? 'active' : undefined}
+            aria-current={page === id ? 'page' : undefined}
+          >
+            <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
+            <span>{t(label)}</span>
+            {id === 'overview' && problems > 0 && (
+              <b className="badge" title={t('nav.problems', { count: problems })}>
+                {problems}
+              </b>
+            )}
+          </a>
+        ))}
+        <button aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+          <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
+          <span>{t('nav.more')}</span>
+        </button>
+      </nav>
     </>
   );
 }
@@ -457,13 +460,17 @@ function HealthPill({
           : healthDescription
       }
     >
-      {/* Items needing attention: a status mark and their number. None: only the freshness. */}
+      {/* Items needing attention: a status mark and their number, in words where there is
+          room. None: only the freshness. */}
       {healthState.quiet ? (
         <span className="health-fresh">{age}</span>
       ) : healthState.count > 0 ? (
         <>
           <StatusShape kind={healthState.level} />
           <span className="health-count">{healthState.count}</span>
+          <span className="health-words" aria-hidden="true">
+            {healthState.label}
+          </span>
         </>
       ) : (
         <>

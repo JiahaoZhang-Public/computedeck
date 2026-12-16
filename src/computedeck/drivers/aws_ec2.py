@@ -224,8 +224,8 @@ class AWSEC2Driver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Amazon EC2", "zh-CN": "Amazon EC2"},
         description={
-            "en": "GPU instances and SSH endpoints of one region, read with the AWS CLI.",
-            "zh-CN": "通过 AWS CLI 读取一个区域的 GPU 实例和 SSH 端点。",
+            "en": "GPU instances of one region.",
+            "zh-CN": "一个区域的 GPU 实例。",
         },
         details={
             "en": "Runs aws ec2 describe-instances and describe-instance-types on {where} "

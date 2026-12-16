@@ -78,8 +78,8 @@ class GPUHubDriver(CloudDriver):
     name: ClassVar[str] = "gpuhub"
     label: ClassVar[dict[str, str]] = {"en": "GPUhub", "zh-CN": "GPUhub"}
     description: ClassVar[dict[str, str]] = {
-        "en": "Account balance and Elastic Deployment containers from the GPUhub API.",
-        "zh-CN": "通过 GPUhub API 读取账户余额和弹性部署容器。",
+        "en": "Balance and Elastic Deployment containers.",
+        "zh-CN": "账户余额和弹性部署容器。",
     }
     base_url: ClassVar[str] = "https://api.gpuhub.com"
     fallback_urls: ClassVar[tuple[str, ...]] = ("https://www.gpuhub.com",)

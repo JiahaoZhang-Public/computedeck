@@ -10,7 +10,15 @@ import { locale, t } from '../i18n';
 import type { MessageKey } from '../i18n';
 import { dateTime, relativeTime, sourceHasData, uniqueNodes } from '../domain';
 import { jobReason } from '../jobFacts';
-import { duration, planComparison, planFactors, RULES, type PlanFactor } from '../planExplanation';
+import {
+  duration,
+  optionIdentity,
+  optionName,
+  planComparison,
+  planFactors,
+  RULES,
+  type PlanFactor,
+} from '../planExplanation';
 import {
   gpuModels,
   lowUseInstances,
@@ -326,14 +334,13 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
       {best && (
         <Panel title={t('plan.best')}>
           <div className="plan-best hero">
-            <strong>
-              {best.source.name} · {best.source.username}
-              {best.qos && ` · ${best.qos}`}
-            </strong>
+            {/* The cluster and its verdict are the answer; the login and QoS to use follow, quiet. */}
+            <strong>{best.source.name}</strong>
             <span className={`status ${TONES[best.verdict]}`}>
               <i />
               {verdictLabel(best, request)}
             </span>
+            {optionIdentity(best) && <span className="muted">{optionIdentity(best)}</span>}
             <dl className="figures">
               <div>
                 <dt>{t('plan.tile.free')}</dt>
@@ -595,7 +602,7 @@ function OptionsTable({
                       <strong>{option.source.name}</strong>
                       {/* A narrow card names login and QoS here instead of in labelled cells. */}
                       <span className="plan-option-sub" aria-hidden="true">
-                        {[option.source.username, option.qos].filter(Boolean).join(' · ')}
+                        {optionIdentity(option)}
                       </span>
                       {jobWaitsHere(fromJob, option) && (
                         <span className="tag plan-qos">{t('plan.waitsHere')}</span>
@@ -763,10 +770,6 @@ function PlanExplanation({
       </div>
     </div>
   );
-}
-
-function optionName(option: PlanOption) {
-  return [option.source.name, option.source.username, option.qos].filter(Boolean).join(' · ');
 }
 
 function FactorSources({ factor }: { factor: PlanFactor }) {

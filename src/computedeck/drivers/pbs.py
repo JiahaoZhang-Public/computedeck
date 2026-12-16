@@ -566,9 +566,8 @@ class PbsDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "PBS cluster", "zh-CN": "PBS 集群"},
         description={
-            "en": "Your jobs, visible nodes and queue limits on OpenPBS or PBS Professional, "
-            "read through SSH.",
-            "zh-CN": "通过 SSH 读取 OpenPBS 或 PBS Professional 上你的作业、可见节点和队列上限。",
+            "en": "Your jobs, nodes and queue limits.",
+            "zh-CN": "你的作业、节点和队列上限。",
         },
         details={
             "en": "Read-only qselect, qstat and pbsnodes queries with JSON output, through an "

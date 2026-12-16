@@ -400,10 +400,14 @@ describe.each(['en', 'zh-CN'] as const)('honest planner presentation in %s', (lo
     );
     expect(root.textContent).toContain(t('plan.why.contradiction', contradictory!.contradiction!));
     const best = root.querySelector('.plan-best')!;
-    expect(best.querySelector('strong')!.textContent).toBe(
-      `${options[0].source.name} · ${options[0].source.username} · ${options[0].qos}`,
-    );
+    // The cluster and its verdict lead; the login and QoS follow, each named.
+    expect(best.querySelector('strong')!.textContent).toBe(options[0].source.name);
+    expect(best.querySelector('strong + .status')).not.toBeNull();
+    const identity = `${t('plan.option.login', { name: options[0].source.username })} · ${t('plan.option.qos', { name: options[0].qos! })}`;
+    expect(best.querySelector(':scope > .muted')!.textContent).toBe(identity);
     const first = root.querySelector('.plan-table tbody tr.plan-option-row')!;
+    // A narrow card names the same parts beside the cluster.
+    expect(first.querySelector('.plan-option-sub')!.textContent).toBe(identity);
     expect(first.querySelector(`td[data-label="${t('job.qos')}"]`)!.textContent).toBe(
       options[0].qos,
     );
@@ -610,7 +614,9 @@ describe.each(['en', 'zh-CN'] as const)('expandable plan factors in %s', (locale
     expect(comparePlans(best, next, request).factor).toBe('tie');
     const root = page(renderToStaticMarkup(<PlanPage ctx={ctx} />));
     expect(root.querySelector('.plan-comparison')!.textContent).toBe(
-      t('plan.compare.tie', { other: 'Cluster A · alice · other' }),
+      t('plan.compare.tie', {
+        other: `Cluster A · ${t('plan.option.login', { name: 'alice' })} · ${t('plan.option.qos', { name: 'other' })}`,
+      }),
     );
     const single = page(renderPlan(source));
     expect(single.querySelector('.plan-comparison')).toBeNull();
@@ -627,6 +633,7 @@ describe.each(['en', 'zh-CN'] as const)('expandable plan factors in %s', (locale
     'unknownRoom',
     'free',
     'access',
+    'unverifiedRoom',
   ] as const)('renders both values and the first differing factor for %s', async (scenario) => {
     setLocale(locale);
     const ctx = planContext({ ...source, cluster_state: 'degraded' });
@@ -704,8 +711,11 @@ describe.each(['en', 'zh-CN'] as const)('expandable plan factors in %s', (locale
         next = '8';
         break;
       case 'access':
+      case 'unverifiedRoom':
         factor = 'access';
         second.qos = [{ ...second.qos[0], access: 'unknown' }];
+        // More room there does not change why it is listed lower: its access is not checked.
+        if (scenario === 'unverifiedRoom') second.qos[0].limits = { MaxTRESPU: 'gres/gpu=16' };
         best = t('plan.compare.verified');
         next = t('plan.compare.accessUnknown');
         break;
@@ -722,14 +732,17 @@ describe.each(['en', 'zh-CN'] as const)('expandable plan factors in %s', (locale
         `#/plan?gpus=4${scenario === 'none' ? '&model=H100' : ''}`,
       );
       await act(async () => root.render(<PlanPage ctx={ctx} />));
-      expect(container.querySelector('.plan-comparison')!.textContent).toBe(
-        t('plan.compare.reason', {
-          other: 'Cluster B · bob · normal',
-          factor: t(`plan.compare.${factor}`),
+      // One sentence: the deciding factor with this option's value and the other's.
+      const sentence = container.querySelector('.plan-comparison')!.textContent;
+      expect(sentence).toBe(
+        t(`plan.compare.${factor}`, {
+          other: `Cluster B · ${t('plan.option.login', { name: 'bob' })} · ${t('plan.option.qos', { name: 'normal' })}`,
           best,
           next,
         }),
       );
+      expect(sentence).toContain(next);
+      expect(sentence).not.toMatch(/[{}]/);
     } finally {
       await act(async () => root.unmount());
       window.history.replaceState(null, '', previous);

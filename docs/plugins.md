@@ -399,7 +399,9 @@ torque = "computedeck_torque:TorqueDriver"
 `info` builds the add-source form: `username`, `ssh_alias` and `credential` are common
 fields; any other field key is stored in `source["options"]` (read it with
 `computedeck.sdk.options(source)`). `checks` become the first-collection checklist and
-the **Reads** list in the source's details.
+the **Reads** list in the source's details. `description` is printed under the name on
+the type's tile: say what the source shows in about 30 characters (a longer line stops
+after two). `details`, on the next step, says how it is read.
 
 Rules that keep the numbers honest:
 
@@ -576,8 +578,23 @@ register({
   overview: OverviewCard,             // optional: below the usage link at the bottom of the Overview
   settings: SettingsPanel,            // optional: on the Settings page
   banner: Banner,                     // optional: above every page
+  commands: [                         // optional: actions in the command palette
+    { id: 'mute', label: { en: 'Mute lab alerts for an hour' }, keywords: ['snooze'], run: (props) => mute(props) },
+  ],
 });
 ```
+
+`commands` lists actions in the command palette (⌘K or Ctrl K) while the plugin is on. Each
+has an `id` that is unique within the plugin, a `label` (a string or one per language), an
+optional `icon` and `keywords` that are matched but not shown, and `run(props)`, which
+receives the same props as a page. The palette closes before `run` is called. The field is
+additive: `WEB_API` remains 1, and a ComputeDeck older than the release that introduced the
+palette ignores it.
+
+中文：`commands` 在插件启用时把操作加入命令面板（⌘K 或 Ctrl K）。每项包含插件内唯一的
+`id`、`label`（字符串或按语言提供）、可选的 `icon` 与只用于匹配的 `keywords`，以及
+`run(props)`，其参数与页面组件相同；面板会在调用 `run` 之前关闭。该字段为新增内容，
+`WEB_API` 仍为 1，不含命令面板的旧版本会忽略它。
 
 `window.ComputeDeck` offers `React`, `jsxRuntime`, `components` (`Panel`, `Empty`, `Status`,
 `Switch`, `Chips`, `Stat`, `Meter`, `BrandMark`), `request(path, body?, method?)` for the
@@ -1374,6 +1391,39 @@ receives a `computedeck:theme` event after the theme changes.
 `.toolbar` 中的 `.chips` 为胶囊筛选项，面板标题为 20 px 并与内容左缘对齐，`.stats`
 中的各项为独立卡片，所有 `details > summary` 使用同一种箭头。深色主题整体更亮。
 主题变化后 `window` 会收到 `computedeck:theme` 事件。
+
+### The card look
+
+Plugin pages inherit the next look through the same public classes; no class, token or
+component is removed and the exported components' DOM is unchanged. What looks different:
+inside a `.panel`, a `.table-wrap`, `.rows`, `.activity` or `.ranked-bars` block is a card
+(surface colour, hairline border, 12 px radius) on a canvas one step away from it, and
+`.stat` cells are cards with a 34 px figure under a quieter label. `.table` text is 14 px;
+header labels are 12 px, medium and muted; cells are the muted text colour except the
+first column, `.num`, `.key` and anything in `<strong>`, so a row leads with its name and
+figures. `.panel-header` headings are 16 px semibold. Text that was 12 px or 13 px is one
+size larger. `--bg-canvas` and `--bg-surface` are now different colours in both themes:
+put content that should read as a block on `--bg-surface`. The accent is violet.
+
+Controls are drawn one way: `.button` has the hairline border and the raised surface,
+`.button.primary` is a rounded rectangle like every other button (no longer a pill), and
+only inputs and selects keep the stronger border. The focus ring (`--focus-ring`) is the
+accent in both themes. A selected filter chip uses the soft accent fill with accent text,
+like the current page in the sidebar. In a `Chips` row, Left, Right, Home and End move to
+another tab and choose it; its DOM and roles are unchanged. Row hover applies only where
+the pointer can hover.
+
+中文：新外观同样通过原有公共类名生效，没有移除任何类名、令牌或组件，导出组件的 DOM 不变。
+`.panel` 内的 `.table-wrap`、`.rows`、`.activity`、`.ranked-bars` 显示为卡片（表面色、细边框、
+12 px 圆角），`.stat` 为卡片且数字为 34 px、标签更淡。表格正文为 14 px，表头为 12 px 中等
+字重的次要颜色；除首列、`.num`、`.key` 与 `<strong>` 外，单元格使用次要文字颜色。面板标题为
+16 px 半粗体，原 12 px 与 13 px 的文字各增大一号。两种主题下 `--bg-canvas` 与 `--bg-surface`
+不再相同，需要成块显示的内容请放在 `--bg-surface` 上。强调色为紫色。
+
+控件的画法统一：`.button` 使用细边框和浮起的表面色，`.button.primary` 与其他按钮一样是圆角
+矩形（不再是胶囊形），只有输入框和下拉框保留较深的边框。两种主题下焦点环（`--focus-ring`）
+均为强调色。选中的筛选项使用浅强调色底和强调色文字，与侧栏当前页一致。在 `Chips` 中，左、
+右、Home、End 键会移到另一个标签并选中它；DOM 与角色不变。行的悬停样式只在指针可悬停时生效。
 
 ### Core layers in 0.8
 

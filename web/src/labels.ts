@@ -84,6 +84,11 @@ export function connectedSource(source: Source) {
   );
 }
 
+const kindOrder = ['error', 'warn', 'unknown', 'wait', 'off', 'ok'];
+/** What a State column sorts by: trouble first, then by the word shown, in any language. */
+export function statusRank(state: string) {
+  return `${kindOrder.indexOf(statusKind(state))} ${statusLabel(state)}`;
+}
 /** Shared domain-to-shape vocabulary; legacy statusTone remains the plugin contract. */
 export function statusKind(state: string): import('./ui/shapes').StatusKind {
   if (state === 'HELD') return 'warn';

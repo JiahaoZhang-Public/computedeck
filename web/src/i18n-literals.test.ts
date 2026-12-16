@@ -3,13 +3,11 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 
 // Technical abbreviations, units and keyboard/version notation are language-neutral.
-const neutral = new Set(['GPU', 'CPU', 'SSH', 'AI', '⌘K', 'v', '/h']);
+const neutral = new Set(['GPU', 'CPU', 'SSH', 'AI', '⌘K', 'Esc', 'v', '/h']);
 // Exact, file-scoped exceptions: brand text and executable/example input values only.
 const examples: Record<string, string[]> = {
   'app/Frame.tsx': ['Compute', 'Deck'],
   'TokenGate.tsx': ['computedeck token'],
-  'forms.tsx': ['gpu-box-01', 'gpu-box', '~/.ssh/id_ed25519', 'RTX 4090'],
-  'pages/RoutesPanel.tsx': ['lab-gateway', '~/.local/bin/computedeck'],
   'pages/Notify.tsx': ['alice, bob', 'llm-*'],
   'pages/Marketplace.tsx': ['· ComputeDeck'],
 };

@@ -165,8 +165,8 @@ class VastAIDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Vast.ai", "zh-CN": "Vast.ai"},
         description={
-            "en": "Instances, prices and SSH endpoints from the Vast.ai API.",
-            "zh-CN": "通过 Vast.ai API 读取实例、单价和 SSH 端点。",
+            "en": "Instances and their prices.",
+            "zh-CN": "实例和单价。",
         },
         details={
             "en": "Lists the account's instances with an API key that the service on {where} "

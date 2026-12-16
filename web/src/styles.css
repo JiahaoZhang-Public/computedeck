@@ -71,6 +71,10 @@ a:hover {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* A heading or section takes focus so reading continues from it; it is not a control. */
+:is(h1, h2, section)[tabindex='-1']:focus {
+  outline: none;
+}
 ::selection {
   background: var(--accent-soft);
 }
@@ -95,7 +99,7 @@ pre,
 kbd,
 .mono {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 .table .mono {
   font-size: 13px;
@@ -193,8 +197,12 @@ kbd,
   color: var(--text-2);
 }
 .nav-item:hover {
-  background: color-mix(in oklch, var(--text) 4%, transparent);
   text-decoration: none;
+}
+@media (hover: hover) {
+  .nav-item:hover {
+    background: color-mix(in oklch, var(--text) 4%, transparent);
+  }
 }
 .nav-item.active {
   background: color-mix(in oklch, var(--text) 8%, transparent);
@@ -251,7 +259,7 @@ kbd,
   transition: transform var(--dur-base);
 }
 .demo-toggle input:checked + i {
-  background: var(--text-3);
+  background: var(--accent);
 }
 .demo-toggle input:checked + i::after {
   transform: translateX(10px);
@@ -331,7 +339,7 @@ kbd,
   padding: 0 10px;
   border-radius: var(--r-control);
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 .health-pill:hover {
   background: var(--bg-hover);
@@ -359,6 +367,22 @@ kbd,
 .health-count {
   font-variant-numeric: tabular-nums;
 }
+/* A wide bar says what the number counts; a narrow one keeps the mark and the number. */
+.health-words {
+  display: none;
+  white-space: nowrap;
+}
+@media (min-width: 1100px) {
+  .health-count:has(+ .health-words) {
+    display: none;
+  }
+  .health-words {
+    display: inline;
+  }
+  .health-pill:is(.health-error, .health-warn) {
+    background: color-mix(in srgb, currentColor 9%, transparent);
+  }
+}
 .health-warn {
   color: var(--amber);
 }
@@ -377,12 +401,12 @@ kbd,
 }
 .health-panel h3 {
   padding-top: 12px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .health-panel p {
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 13px;
   margin: 6px 0;
 }
 .health-row {
@@ -400,14 +424,14 @@ kbd,
   cursor: pointer;
 }
 .health-row details {
-  font-size: 12px;
+  font-size: 13px;
   margin: 6px 0;
 }
 .health-row summary {
   cursor: pointer;
 }
 .health-row a {
-  font-size: 12px;
+  font-size: 13px;
 }
 @media (max-width: 1280px) {
   .health-pill {
@@ -549,15 +573,19 @@ kbd,
   border: 1px solid var(--border);
   border-radius: var(--r-pill);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 :is(.page-tabs, .toolbar) .chips button:hover {
   background: var(--bg-hover);
 }
 :is(.page-tabs, .toolbar) .chips button.active {
-  border-color: var(--text);
-  background: var(--bg-hover);
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+:is(.page-tabs, .toolbar) .chips button.active span {
+  color: inherit;
 }
 /* A phone shows every filter: the row wraps instead of scrolling out of sight. */
 @media (max-width: 560px) {
@@ -579,7 +607,7 @@ kbd,
   padding: 0 10px;
   border: 0;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .segmented .chips button.active {
   background: var(--surface);
@@ -591,7 +619,7 @@ kbd,
   height: var(--control-h);
   padding: 0 12px;
   border-radius: var(--r-pill);
-  font-size: 13px;
+  font-size: 14px;
 }
 select.chip {
   width: auto;
@@ -665,8 +693,7 @@ textarea::placeholder {
   color: var(--text-3);
 }
 .search:focus-within {
-  border-color: var(--text);
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .search input:focus-visible {
@@ -685,13 +712,20 @@ textarea::placeholder {
   width: 22px;
   height: 22px;
 }
+/* A key is drawn as a key cap, the same in the search field, the palette and the list. */
 kbd {
-  font-size: 12px;
-  color: var(--text-4);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
   margin-right: 3px;
+  border: 1px solid var(--border-default);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 12px/1 var(--font-sans);
 }
 .form-grid {
   display: grid;
@@ -702,14 +736,14 @@ kbd {
 .form-grid label {
   display: grid;
   gap: 5px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-2);
   font-weight: 600;
 }
 .form-grid label > small {
   font-weight: 400;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .form-grid label small {
   font-weight: 400;
@@ -744,7 +778,7 @@ form > .form-error {
 }
 .source-identity span {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* ---------- Panels & layout ---------- */
@@ -763,7 +797,7 @@ form > .form-error {
 
 .page-note {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
   margin-top: -6px;
 }
 .stack {
@@ -819,7 +853,7 @@ form > .form-error {
 .chips button.active {
   color: var(--text);
   font-weight: 600;
-  border-color: var(--text);
+  border-color: var(--accent);
 }
 .chips button span {
   color: var(--text-3);
@@ -844,7 +878,7 @@ form > .form-error {
   align-items: baseline;
   gap: 8px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 /* Allocated, free, on demand and unavailable GPUs in one bar. */
 .capacity-bar {
@@ -897,23 +931,26 @@ form > .form-error {
 .stat {
   display: grid;
   align-content: start;
-  gap: 2px;
-  padding: 16px 20px;
+  gap: 6px;
+  padding: 18px 20px;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: var(--r-block);
+  border-radius: var(--r-pop);
+  background: var(--surface);
 }
+/* The figure is what the card says; its label only names it. */
 .stat-label {
-  font-size: 14px;
+  color: var(--text-2);
+  font-size: 13px;
   font-weight: 500;
 }
 .stat-value {
-  font-size: clamp(20px, 6vw, 28px);
+  font-size: clamp(22px, 6vw, 34px);
   white-space: nowrap;
   font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-  line-height: 1.25;
+  line-height: 1.15;
 }
 .stat-value small {
   font-size: 14px;
@@ -923,7 +960,20 @@ form > .form-error {
 }
 .stat-hint {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
+}
+
+/* A sum of money is long: it is sized by its own card, so it fits a narrow one. */
+.stats.money > .stat {
+  container-type: inline-size;
+}
+.stats.money .stat-value {
+  font-size: clamp(16px, 12cqi, 34px);
+}
+@media (max-width: 599px) {
+  .stat {
+    padding: 14px 16px;
+  }
 }
 
 /* A partial number is its own trigger: "≥ 27", dotted, opens what it does not count. */
@@ -936,15 +986,19 @@ form > .form-error {
   letter-spacing: inherit;
   cursor: pointer;
 }
-/* Its dotted line is drawn in ui/display.css, beside the one under a time. */
-button.partial:hover > span {
+/* Its dotted line is drawn in ui/display.css, beside the one under a time: quiet until
+   pointed at, so the figure reads first and its caveat second. */
+button.partial > span {
+  --dots: color-mix(in srgb, currentColor 40%, transparent);
+}
+button.partial:is(:hover, :focus-visible) > span {
   --dots: var(--accent);
 }
 .unmeasured-list {
   display: grid;
   gap: 4px;
   max-width: 320px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .unmeasured-list ul {
   list-style: none;
@@ -1086,7 +1140,7 @@ button.partial:hover > span {
   background: repeating-linear-gradient(135deg, var(--gray-soft) 0 4px, transparent 4px 8px);
 }
 .meter-text {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-2);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1167,7 +1221,7 @@ button.partial:hover > span {
 .attention-age {
   flex-shrink: 0;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .attention li > :is(.attention-dismiss, .button) {
   flex: none;
@@ -1221,12 +1275,18 @@ button.partial:hover > span {
   gap: 10px;
   border: 1px solid var(--border);
   border-radius: 12px;
+  background: var(--surface);
 }
 .cluster-card header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+/* A card's fact keeps its figure whole ("≥ 10 / ≥ 26"); a long label wraps instead. */
+.cluster-card .kv dd {
+  flex: none;
+  white-space: nowrap;
 }
 .kv {
   display: grid;
@@ -1236,7 +1296,7 @@ button.partial:hover > span {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .kv dt {
   color: var(--text-3);
@@ -1279,18 +1339,55 @@ button.partial:hover > span {
 /* Settings: one column of sections; each field is its label over its control. */
 .settings {
   display: grid;
-  gap: 32px;
-  max-width: 480px;
+  gap: 20px;
+  max-width: 720px;
 }
+/* One preference a row: its name on the left, its control on the right, a rule between. */
 .setting-row {
   display: grid;
-  justify-items: start;
-  gap: 6px;
-  padding: 8px 16px;
-  color: var(--text-2);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+  align-items: center;
+  gap: 2px 16px;
+  min-height: 48px;
+  padding: 6px 16px;
 }
-.setting-row :is(select, input) {
+.setting-row + .setting-row {
+  border-top: 1px solid var(--border);
+}
+.setting-row > :is(select, input) {
+  grid-area: 1 / 2 / span 2;
   width: 100%;
+}
+/* A name stands level with its control; with a note under it, the pair does. */
+.setting-row > label {
+  grid-area: 1 / 1 / span 2;
+}
+.setting-row:has(> small) > label {
+  grid-row: 1;
+  align-self: end;
+}
+.setting-row > small {
+  grid-area: 2 / 1;
+  align-self: start;
+  color: var(--text-3);
+  font-size: 13px;
+}
+.setting-row > .button {
+  grid-column: 2;
+  justify-self: end;
+}
+@media (max-width: 599px) {
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 10px;
+  }
+  .setting-row > :is(select, input, label, small),
+  .setting-row:has(> small) > label {
+    grid-area: auto;
+  }
+  .setting-row > .button {
+    grid-column: 1;
+  }
 }
 .settings > .panel .kv {
   padding: 12px 16px;
@@ -1305,6 +1402,8 @@ button.partial:hover > span {
 
 .empty {
   display: grid;
+  /* A long command scrolls inside its box; it never widens the page. */
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 6px;
   padding: 32px 20px;
@@ -1318,7 +1417,7 @@ button.partial:hover > span {
 }
 .empty p {
   max-width: 460px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .empty .button {
   margin-top: 6px;
@@ -1361,7 +1460,7 @@ button.partial:hover > span {
 .form-about summary {
   margin-top: 4px;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 14px;
 }
 .modal-footer {
   display: flex;
@@ -1405,7 +1504,7 @@ button.partial:hover > span {
   border-left: 1px solid var(--border);
   box-shadow: var(--shadow-pop);
   overflow-y: auto;
-  animation: fade var(--dur-base) ease-out;
+  animation: slide-in var(--dur-base) cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes fade {
   from {
@@ -1452,7 +1551,7 @@ button.partial:hover > span {
 .drawer-code,
 .command-row code {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 .command-row code {
   overflow-wrap: anywhere;
@@ -1482,7 +1581,7 @@ button.partial:hover > span {
 }
 .figures dt {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .figures dd {
   display: flex;
@@ -1501,7 +1600,7 @@ button.partial:hover > span {
   gap: 6px;
 }
 .drawer-section h3 {
-  font-size: 13px;
+  font-size: 14px;
 }
 .drawer-more summary {
   cursor: pointer;
@@ -1540,17 +1639,19 @@ button.partial:hover > span {
 }
 .drawer-metrics {
   display: grid;
-  gap: 8px;
+  /* One pair of columns for every row, so the meters start on the same line. */
+  grid-template-columns: max-content 1fr;
+  gap: 8px 12px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
 .drawer-metrics > div {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 12px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 14px;
 }
 .drawer-metrics .meter-track {
   max-width: none;
@@ -1605,8 +1706,16 @@ button.partial:hover > span {
 }
 .type-card span {
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
+}
+/* Under the name, one quiet line on what the source shows. */
+.type-card .type-hint {
+  max-width: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: normal;
 }
 .type-card .tag.beta {
   margin-left: 6px;
@@ -1762,9 +1871,19 @@ button.partial:hover > span {
 .plan-factors dd {
   margin: 4px 0 0;
 }
-.plan-best strong,
 .plan-details {
   flex-basis: 100%;
+}
+/* The answer leads: the cluster's name at heading size with its verdict beside it. */
+.plan-best > strong {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.plan-best > .muted {
+  flex-basis: 100%;
+  margin-top: -4px;
 }
 .plan-table .status.wait {
   color: var(--accent-text);
@@ -1784,7 +1903,7 @@ button.partial:hover > span {
 .plan-form label {
   display: grid;
   gap: 5px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-2);
   font-weight: 600;
 }
@@ -1928,7 +2047,7 @@ button.partial:hover > span {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 10px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .capability > span:nth-of-type(2) {
   color: var(--text-3);
@@ -1983,7 +2102,7 @@ button.partial:hover > span {
   align-items: baseline;
   gap: 10px;
   padding: 7px 16px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .activity-job {
   display: flex;
@@ -2018,7 +2137,7 @@ button.partial:hover > span {
 }
 .activity time {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
   text-align: right;
 }
 .activity time {
@@ -2088,7 +2207,7 @@ button.partial:hover > span {
   align-items: center;
   gap: 8px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
   position: relative;
 }
@@ -2160,7 +2279,7 @@ button.partial:hover > span {
 .choice-group legend {
   width: 100%;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-2);
 }
@@ -2184,7 +2303,7 @@ button.partial:hover > span {
   margin: 6px 0 0;
   white-space: pre-wrap;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-2);
 }
 .preview small {
@@ -2217,12 +2336,12 @@ td.wrap {
   overflow-x: auto;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
 }
 .empty .command {
   margin-top: 10px;
-  max-width: 520px;
+  max-width: min(520px, 100%);
   text-align: left;
 }
 .market-search {
@@ -2300,7 +2419,7 @@ td.wrap {
   border-radius: 6px;
   color: var(--text-2);
   text-align: left;
-  font-size: 13px;
+  font-size: 14px;
 }
 .chat-channels button:hover {
   background: var(--surface-2);
@@ -2312,7 +2431,7 @@ td.wrap {
 }
 .chat-channels small {
   color: var(--text-4);
-  font-size: 12px;
+  font-size: 13px;
 }
 .chat-panel {
   margin: 0;
@@ -2332,17 +2451,17 @@ td.wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .chat-message time {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .chat-message p {
   margin: 4px 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 .chat-file {
@@ -2355,7 +2474,7 @@ td.wrap {
   border-radius: 6px;
   background: var(--surface-2);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
 }
 .chat-file small,
 .chat-chosen small {
@@ -2371,7 +2490,7 @@ td.wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-2);
 }
 .chat-name input {
@@ -2391,11 +2510,11 @@ td.wrap {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .chat-note {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 @media (max-width: 860px) {
   .chat {
@@ -2419,7 +2538,7 @@ td.wrap {
   gap: 6px;
   margin-bottom: 8px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .tool-tiles {
@@ -2475,7 +2594,7 @@ td.wrap {
 }
 .tool-status {
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 .tool-drawer-title {
@@ -2490,7 +2609,7 @@ td.wrap {
 }
 .tool-meta {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .tool-drawer-actions {
   display: flex;
@@ -2502,12 +2621,12 @@ td.wrap {
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--surface-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 .tool-drawer .drawer-body > p {
   margin: 0;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 .tool-permissions h3,
@@ -2521,7 +2640,7 @@ td.wrap {
   margin: 0;
   padding-left: 18px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .tool-permissions .command {
@@ -2544,7 +2663,7 @@ td.wrap {
 .tool-confirm-body {
   padding: 12px 20px 4px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .tool-confirm-body ul {
@@ -2566,7 +2685,7 @@ td.wrap {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  font-size: 13px;
+  font-size: 14px;
 }
 .market-source small {
   color: var(--text-3);
@@ -2574,7 +2693,7 @@ td.wrap {
 .market-add summary {
   cursor: pointer;
   color: var(--accent-text);
-  font-size: 13px;
+  font-size: 14px;
 }
 .market-add .command {
   margin-top: 6px;
@@ -2596,12 +2715,16 @@ td.wrap {
   .sidebar {
     visibility: hidden;
     transform: translateX(-100%);
-    transition: transform 0.18s ease;
+    /* It slides both ways: on closing it stays visible until it is off the screen. */
+    transition:
+      transform var(--dur-base) ease,
+      visibility 0s linear var(--dur-base);
     box-shadow: var(--shadow-pop);
   }
   .sidebar.open {
     visibility: visible;
     transform: none;
+    transition: transform var(--dur-base) ease;
   }
   .scrim {
     z-index: 25;
@@ -2626,8 +2749,9 @@ td.wrap {
     margin-left: 0;
     width: 100%;
   }
+  /* The search shares its row with one filter, so the list starts sooner. */
   .search {
-    flex: 1 1 100%;
+    flex: 1 1 140px;
     width: auto;
     min-width: 0;
   }
@@ -2782,18 +2906,13 @@ td.wrap {
 
 /* Columns leave lowest priority first as the table narrows; names, numbers and state stay.
    After the card rules, so a hidden column stays hidden on a phone card too. */
-@container (max-width: 1180px) {
+@container (max-width: 1120px) {
   .table :is(th, td).col-low {
     display: none;
   }
 }
-@container (max-width: 1060px) {
+@container (max-width: 1000px) {
   .table :is(th, td).col-mid {
-    display: none;
-  }
-}
-@container (min-width: 901px) and (max-width: 980px) {
-  .table :is(th, td).col-high {
     display: none;
   }
 }
@@ -2850,7 +2969,7 @@ td.wrap {
 .checklist .check-state {
   display: inline;
   margin-left: 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
 }
 
@@ -2901,8 +3020,8 @@ td.wrap {
   max-width: 100%;
 }
 .activity-day {
-  margin: 8px 16px 4px;
-  font-size: 13px;
+  margin: 16px 4px 8px;
+  font-size: 14px;
   color: var(--text-3);
 }
 .activity-details {
@@ -2950,7 +3069,7 @@ td.wrap {
 .machine-options .machine-command {
   white-space: pre;
   overflow-x: auto;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .plan-from,
@@ -2972,7 +3091,7 @@ td.wrap {
   border-radius: var(--r-block);
   background: var(--gray-soft);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   white-space: pre;
   overflow-x: auto;
 }
@@ -3041,7 +3160,7 @@ td.wrap {
 }
 .usage-history h3 {
   margin: 20px 0 8px;
-  font-size: 13px;
+  font-size: 14px;
 }
 /* The range control sits with the tables it governs, under the fixed-period totals. */
 .usage-range {
@@ -3056,7 +3175,7 @@ td.wrap {
   padding-block: 10px;
   background: none;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .ranked-bars {
@@ -3064,13 +3183,16 @@ td.wrap {
   margin: 0;
   padding: 16px;
   display: grid;
-  gap: 14px;
+  /* Every row shares these columns: bars are compared by length, from one edge. */
+  grid-template-columns: minmax(0, 1fr) minmax(48px, 2fr) auto;
+  gap: 14px 12px;
 }
 .ranked-bars li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(48px, 2fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 8px 12px;
+  row-gap: 8px;
 }
 /* Names stand alone: the kit's identity mark is not drawn. */
 .ranked-bars .provider-mark {
@@ -3101,10 +3223,10 @@ td.wrap {
 .ranked-note {
   grid-column: 1 / -1;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 @media (max-width: 560px) {
-  .ranked-bars li {
+  .ranked-bars {
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .ranked-track {
@@ -3122,7 +3244,7 @@ td.wrap {
   min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 13px;
 }
 .wait-history p {
   margin: 4px 0;
@@ -3156,9 +3278,9 @@ td.wrap {
   line-height: 20px;
 }
 .panel-header h2 {
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 500;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 .topbar h1 {
@@ -3173,6 +3295,15 @@ td.wrap {
 .panel-note:lang(zh),
 .page-note:lang(zh) {
   line-height: 1.7;
+}
+/* Routes: the line under the heading starts at the heading's edge, like a caption. */
+.routes-panel > .panel-note {
+  padding: 0 0 10px;
+  font-size: 13px;
+}
+/* A field with suggestions shows its arrow before it is hovered or focused. */
+.form-grid input[list]::-webkit-calendar-picker-indicator {
+  opacity: 1;
 }
 
 /* ---------- Disclosures ---------- */
@@ -3208,21 +3339,285 @@ details[open] > summary::before {
 .hero {
   border: 1px solid var(--border);
   border-radius: var(--r-pop);
-  /* Each hue is first lightened towards the canvas, so the wash stays clear in both themes. */
-  background-image:
+  /* One wash, in the accent: a status colour here would read as a warning. */
+  background:
     radial-gradient(
-      60% 90% at 100% 0%,
-      color-mix(in oklab, var(--status-warn-shape) 32%, var(--bg-canvas)) 0%,
+      80% 120% at 100% 0%,
+      color-mix(in oklab, var(--accent) 16%, var(--surface)) 0%,
       transparent 60%
     ),
-    radial-gradient(
-      70% 110% at 78% 0%,
-      color-mix(in oklab, var(--id-2) 26%, var(--bg-canvas)) 0%,
-      transparent 62%
-    ),
-    radial-gradient(
-      80% 120% at 52% 0%,
-      color-mix(in oklab, var(--id-1) 26%, var(--bg-canvas)) 0%,
-      transparent 60%
-    );
+    var(--surface);
+}
+/* Each way to start is one row to press: what it is, what it covers, and that it opens. */
+.setup-cards .type-card {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 16px;
+  border-radius: var(--r-pop);
+}
+.setup-cards .type-card > svg:first-child {
+  grid-row: span 2;
+}
+.setup-cards .type-card > span {
+  grid-column: 2;
+}
+.setup-cards .type-card > .go {
+  grid-area: 1 / 3 / span 2;
+  color: var(--text-3);
+}
+@media (hover: hover) {
+  .setup-cards .type-card:hover {
+    background: var(--accent-soft);
+  }
+}
+
+/* ---------- Shell: sections, rail, search, phone tabs ---------- */
+
+/* The sidebar names its sections, and the current page takes the accent. */
+.nav-label {
+  padding: 0 10px 4px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.nav-item.active svg {
+  color: inherit;
+}
+.table tr.selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.sidebar-toggle {
+  margin-left: -8px;
+  color: var(--text-2);
+}
+/* On a phone the tab bar's last tab opens the same drawer: one way in is enough. */
+@media (max-width: 599px) {
+  .sidebar-toggle {
+    display: none;
+  }
+}
+/* A quiet field in the title bar: it opens the palette, where everything can be found. */
+.palette-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-h);
+  min-width: 200px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--r-control);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 14px;
+}
+.palette-trigger .label {
+  flex: 1;
+  text-align: start;
+}
+.palette-trigger:hover {
+  color: var(--text);
+}
+@media (max-width: 1100px) {
+  .palette-trigger {
+    min-width: 0;
+    width: var(--control-h);
+    padding: 0;
+    justify-content: center;
+    background: none;
+  }
+  .palette-trigger kbd {
+    display: none;
+  }
+  /* The icon alone is shown; the name stays for assistive technology. */
+  .palette-trigger .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* The rail: icons only, with each page's name as its tooltip. */
+@media (min-width: 861px) {
+  [data-sidebar='collapsed'] {
+    --sidebar-width: 60px;
+  }
+  [data-sidebar='collapsed'] .sidebar {
+    padding-inline: 10px;
+  }
+  [data-sidebar='collapsed']
+    :is(.brand-name, .brand-mode, .nav-label, .demo-toggle, .theme-switch) {
+    display: none;
+  }
+  /* Names stay in the accessibility tree; only their boxes go. */
+  [data-sidebar='collapsed'] :is(.nav-item, .service-state) > span:not(.dot) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  [data-sidebar='collapsed'] :is(.nav-item, .brand, .service-state) {
+    position: relative;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  [data-sidebar='collapsed'] .badge {
+    position: absolute;
+    top: 0;
+    right: 2px;
+    font-size: 12px;
+  }
+  [data-sidebar='collapsed'] .nav-group + .nav-group {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+}
+.tabbar {
+  display: none;
+}
+@media (max-width: 599px) {
+  :root {
+    --tabbar-space: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+    /* A control scrolled into view by focus stops above the bar, not under it. */
+    scroll-padding-bottom: var(--tabbar-space);
+  }
+  .tabbar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 24;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    height: var(--tabbar-space);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .tabbar > * {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 2px;
+    min-width: 0;
+    color: var(--text-2);
+    font-size: 12px;
+    text-decoration: none;
+  }
+  .tabbar span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tabbar .active {
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  /* The count rides the icon's corner as one small pill. */
+  .tabbar .badge {
+    position: absolute;
+    top: 5px;
+    left: calc(50% + 6px);
+    min-width: 16px;
+    margin: 0;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--bg-selected);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 16px;
+    text-align: center;
+  }
+  .content {
+    padding-bottom: calc(var(--tabbar-space) + 24px);
+  }
+  /* Three headline figures share one row instead of leaving the third alone. */
+  .page-overview .stats {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .page-overview .stat {
+    padding: 12px;
+    /* A label that wraps must not push its figure below its neighbours'. */
+    align-content: space-between;
+  }
+  /* Three cards across: a caption-size label stays on one line above its figure. */
+  .page-overview .stat-label {
+    font-size: 12px;
+  }
+}
+
+/* ---------- Cards and the dashboard grid ---------- */
+
+/* Lists and tables sit on cards, one step above the canvas, so each section reads as a block. */
+.content .panel > :is(.table-wrap, .attention, .activity, .rows, .ranked-bars),
+.activity-day + .activity,
+.settings > .panel {
+  border: 1px solid var(--border);
+  border-radius: var(--r-pop);
+  background: var(--surface);
+}
+.content .panel > :is(.attention, .activity, .rows),
+.activity-day + .activity {
+  overflow: hidden;
+}
+/* A settings group is one card, its title inside. */
+.settings > .panel {
+  padding: 12px 4px;
+}
+.settings > .panel > .panel-header {
+  padding-inline: 16px;
+}
+.panel > .attention + .attention-muted > summary {
+  border-top: 0;
+}
+
+/* Overview: what needs you and what is running lead; capacity and history sit beside them. */
+.overview-grid,
+.overview-main,
+.overview-side {
+  display: grid;
+  gap: 32px;
+  align-content: start;
+  min-width: 0;
+}
+@media (min-width: 1240px) {
+  .app-shell:not(:has(.context-panel)) .overview-grid {
+    grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+    gap: 24px;
+  }
+}
+/* An array's elements are cards without a header row, so a bare count carries its unit. */
+@container (max-width: 900px) {
+  .array-elements-table td[data-label='GPU']::after {
+    content: ' GPU';
+    color: var(--text-3);
+  }
+}
+/* Beside the jobs a source is its name and state, then its use against its capacity. */
+@container (max-width: 900px) {
+  .overview-side .table.meta-on-phone td.key::before {
+    content: attr(data-label);
+    display: inline;
+    margin-right: 6px;
+    color: var(--text-3);
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .overview-side .table.meta-on-phone td:has(> .meter) {
+    flex: 1 1 120px;
+  }
+  .overview-side .meter {
+    display: flex;
+    justify-content: flex-end;
+  }
 }

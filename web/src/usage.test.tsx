@@ -479,6 +479,39 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     }
   });
 
+  it('shows a quiet dash for a period without a figure and says why beneath it', () => {
+    setLocale(locale);
+    const history = (data: UsageRollups) =>
+      dom(renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={context()} />));
+    const stat = (html: Element, label: string) =>
+      [...html.querySelectorAll('.stat')].find(
+        (item) => item.querySelector('.stat-label')?.textContent === label,
+      )!;
+    const parts = (item: Element) => [
+      item.querySelector('.stat-value')!.textContent,
+      item.querySelector('.stat-value > .muted')?.textContent,
+      item.querySelector('.stat-hint')?.textContent,
+    ];
+    // First run: nothing recorded yet. The largest type must not announce that.
+    let html = history({ ...rollups(), buckets: [] });
+    for (const label of [t('usage.today'), t('usage.sevenDays')])
+      expect(parts(stat(html, label))).toEqual(['—', '—', t('usage.notRecorded')]);
+    expect(html.querySelector('.stat button')).toBeNull();
+    // Observed, with nothing priced: still no figure, and the words stay small.
+    const unpriced = rollups();
+    unpriced.buckets[1].groups['example:cluster-a'].spend = {};
+    html = history(unpriced);
+    const week = stat(html, t('usage.sevenDays'));
+    expect(parts(week)).toEqual(['—', '—', t('usage.noSpend')]);
+    // How much of the period was observed opens from the reason, never from the dash.
+    expect(week.querySelector('.stat-hint button.partial')!.getAttribute('title')).toBe(
+      t('usage.coverage', { percent: 0 }),
+    );
+    // A figure needs no line beneath it.
+    html = history(rollups());
+    expect(stat(html, `${t('usage.sevenDays')} · USD`).querySelector('.stat-hint')).toBeNull();
+  });
+
   it.each([
     ['24', 24, 'chart.range.day'],
     ['72', 168, 'chart.range.week'],

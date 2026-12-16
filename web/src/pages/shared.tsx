@@ -39,9 +39,11 @@ import {
   runningHours,
 } from '../domain';
 import type { JobArray } from '../domain';
-import { failureEnd } from '../failures';
+import { exitCode, failureEnd } from '../failures';
 import { jobElapsed, jobReason, jobTime, jobWaiting } from '../jobFacts';
 import { Empty, Status } from '../ui';
+import { SortHeader } from '../ui/SortHeader';
+import type { TableSort } from '../ui/SortHeader';
 import { UnmeasuredLinks } from './UnmeasuredLinks';
 
 export type Ctx = {
@@ -171,7 +173,7 @@ export function SearchBox({
           <X size={12} />
         </button>
       ) : (
-        <kbd>⌘K</kbd>
+        <kbd>/</kbd>
       )}
     </label>
   );
@@ -314,6 +316,7 @@ export function JobsTable({
   compact = false,
   empty,
   stale,
+  sort,
 }: {
   jobs: (Job | JobArray)[];
   groups: Group[];
@@ -324,10 +327,13 @@ export function JobsTable({
   empty: ReactNode;
   /** Logins whose job list is not current; their rows are last-known jobs, tagged as such. */
   stale?: Set<string>;
+  /** Makes the headers sort the list; without it the jobs stay in the order given. */
+  sort?: TableSort<Job | JobArray>;
 }) {
   // The open drawer's row is marked, so the list shows which job the panel describes.
   const [openJob] = useRouteParam('job');
   if (!jobs.length) return <>{empty}</>;
+  const rows = sort ? sort.rows(jobs) : jobs;
   return (
     <div className="table-wrap">
       <table
@@ -336,22 +342,41 @@ export function JobsTable({
       >
         <thead>
           <tr>
-            <th>{t(compact ? 'jobs.array.element' : 'jobs.col.job')}</th>
-            {!compact && <th className="panel-hide col-mid">{t('job.user')}</th>}
-            {!compact && <th className="panel-hide col-high">{t('job.cluster')}</th>}
+            <SortHeader sort={sort} column="name">
+              {t(compact ? 'jobs.array.element' : 'jobs.col.job')}
+            </SortHeader>
             {!compact && (
-              <th className="panel-hide col-low" title={t('jobs.col.clusterQosHint')}>
-                {t('job.queue')}
-              </th>
+              <>
+                <SortHeader sort={sort} column="user" className="panel-hide col-mid">
+                  {t('job.user')}
+                </SortHeader>
+                <SortHeader sort={sort} column="cluster" className="panel-hide col-high">
+                  {t('job.cluster')}
+                </SortHeader>
+                <SortHeader
+                  sort={sort}
+                  column="queue"
+                  className="panel-hide col-low"
+                  title={t('jobs.col.clusterQosHint')}
+                >
+                  {t('job.queue')}
+                </SortHeader>
+              </>
             )}
-            <th className="num">GPU</th>
-            <th>{t('jobs.col.state')}</th>
+            <SortHeader sort={sort} column="gpu" first="desc" className="num">
+              GPU
+            </SortHeader>
+            <SortHeader sort={sort} column="state">
+              {t('jobs.col.state')}
+            </SortHeader>
             <th>{t('jobs.col.nodeReason')}</th>
-            <th className="num panel-hide">{t('jobs.col.timing')}</th>
+            <SortHeader sort={sort} column="time" first="desc" className="num panel-hide">
+              {t('jobs.col.timing')}
+            </SortHeader>
           </tr>
         </thead>
         <tbody>
-          {jobs.map((job) => {
+          {rows.map((job) => {
             if ('jobs' in job)
               return (
                 <ArrayRow
@@ -540,9 +565,10 @@ export function FailuresTable({
         <thead>
           <tr>
             <th>{t('jobs.col.job')}</th>
-            <th className="col-mid">{t('job.user')}</th>
-            <th className="col-high">{t('job.cluster')}</th>
-            <th className="col-low" title={t('jobs.col.clusterQosHint')}>
+            {/* Beside an open pane the row keeps its name, result and time, as the job list does. */}
+            <th className="panel-hide col-mid">{t('job.user')}</th>
+            <th className="panel-hide col-high">{t('job.cluster')}</th>
+            <th className="panel-hide col-low" title={t('jobs.col.clusterQosHint')}>
               {t('job.queue')}
             </th>
             <th>{t('jobs.col.result')}</th>
@@ -568,20 +594,21 @@ export function FailuresTable({
                   {job.name}
                 </strong>
               </td>
-              <td className="col-mid" data-label={t('job.user')}>
+              <td className="panel-hide col-mid" data-label={t('job.user')}>
                 {job.user || '—'}
               </td>
-              <td className="col-high" data-label={t('job.cluster')}>
+              <td className="panel-hide col-high" data-label={t('job.cluster')}>
                 {groupLabel(groups, job.cluster_id)}
               </td>
-              <td className="col-low" data-label={t('job.queue')}>
+              <td className="panel-hide col-low" data-label={t('job.queue')}>
                 {job.qos || '—'}
               </td>
               <td data-label={t('jobs.col.result')}>
                 <Status state={job.state} />
               </td>
-              <td className="mono" data-label={t('jobs.col.exitCode')}>
-                {job.exit_code ?? '—'}
+              {/* "exit 1" or "signal 9"; the scheduler's raw code is the tooltip. */}
+              <td title={exitCode(job).title} data-label={t('jobs.col.exitCode')}>
+                {exitCode(job).text ?? '—'}
               </td>
               <td title={jobTime(job.ended_at || job.end)} data-label={t('jobs.col.ended')}>
                 <ClockText>{() => failureEnd(job)}</ClockText>

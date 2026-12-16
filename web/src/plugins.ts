@@ -27,6 +27,17 @@ export interface PluginPage {
   render: (props: PluginProps) => ReactNode;
 }
 
+/** An action a plugin adds to the command palette (Cmd/Ctrl+K). */
+export interface PluginCommand {
+  /** Unique within the plugin. */
+  id: string;
+  label: Label;
+  icon?: LucideIcon;
+  /** Other words people may type for it; matched, not shown. */
+  keywords?: string[];
+  run: (props: PluginProps) => void;
+}
+
 /**
  * Optional UI contributed at build time. Point the COMPUTEDECK_WEB_PLUGINS environment
  * variable at a module whose default export is a WebPlugin[] when building the web app.
@@ -43,6 +54,8 @@ export interface WebPlugin {
   settings?: ComponentType<PluginProps>;
   /** Rendered above every page; return null when there is nothing to say. */
   banner?: ComponentType<PluginProps>;
+  /** Actions listed in the command palette while the plugin is on. Ignored before 2.0. */
+  commands?: PluginCommand[];
 }
 
 export function labelText(label: Label, locale: Locale) {

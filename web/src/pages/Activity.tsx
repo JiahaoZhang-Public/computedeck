@@ -21,6 +21,7 @@ import { setRouteParams, useRouteParam } from '../useRouteParam';
 import type { Ctx } from './shared';
 import { SearchBox } from './shared';
 import { statusLabel } from '../labels';
+import { exitCode } from '../failures';
 import { jobElapsed, jobTime } from '../jobFacts';
 import type { MessageKey } from '../i18n';
 
@@ -251,7 +252,7 @@ function EventDetails({ event, ctx }: { event: DeckEvent; ctx: Ctx }) {
     ['event.source', data.source_name],
     ['sources.col.login', data.username],
     ['jobs.col.state', job?.state ? statusLabel(job.state) : null],
-    ['jobs.col.exitCode', job?.exit_code],
+    ['jobs.col.exitCode', job && exitCode(job).text],
     ['job.node', job?.node],
     ['jobs.col.elapsed', job?.elapsed ? jobElapsed(job.elapsed) : null],
     ['jobs.col.ended', ended ? jobTime(ended) : null],

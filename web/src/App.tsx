@@ -6,7 +6,7 @@ import {
   setSourcePaused,
   useSourceInFlight,
 } from './sourceActions';
-import { dismissErrorRow } from './layers/focus';
+import { dismissErrorRow, focusReadingTarget } from './layers/focus';
 import { CopyContext, createCopy } from './copy';
 import { routeParams, setRouteParams } from './useRouteParam';
 import { computeHealth } from './health';
@@ -83,8 +83,16 @@ import { sessionRejected, setToken } from './token';
 import type { Ctx } from './pages/shared';
 import { where } from './pages/util';
 import { PageBoundary } from './PageBoundary';
+import { dataPages } from './app/nav';
+import { useShortcuts } from './shortcuts';
+import { readSidebarCollapsed, saveSidebarCollapsed } from './theme/preferences';
+import { desktopSidebarMedia } from './breakpoints';
 
 const Layers = lazyView(async () => ({ default: (await import('./app/Layers')).Layers }));
+const Palette = lazyView(async () => ({ default: (await import('./palette/Palette')).Palette }));
+const Shortcuts = lazyView(async () => ({
+  default: (await import('./palette/Shortcuts')).Shortcuts,
+}));
 
 const startPages = [...corePages, '__gallery', ...pagesOf(buildTimePlugins).map((page) => page.id)];
 
@@ -336,6 +344,24 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     loadBundles(tools.filter((tool) => tool.enabled && tool.web).map((tool) => tool.web as string));
   }, [tools]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((value) => {
+      saveSidebarCollapsed(!value);
+      return !value;
+    });
+  }, []);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // The palette is one keystroke away: have its code ready before the first Cmd/Ctrl+K, so
+  // what is typed right after the shortcut lands in its field.
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => void import('./palette/Palette').catch(() => undefined),
+      2000,
+    );
+    return () => window.clearTimeout(timer);
+  }, []);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const loadId = useRef(0);
   const driversLoaded = useRef(false);
@@ -397,7 +423,12 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           setLocaleState(next);
         })
         .catch(() => {
-          if (request === localeChange.current) notify(t('error.locale'), 'error');
+          // After an update the old language file is gone: only a reload can fetch the new one.
+          if (request === localeChange.current)
+            notify(t('error.locale'), 'error', {
+              label: t('common.retry'),
+              run: () => window.location.reload(),
+            });
         })
         .finally(() => {
           if (request === localeChange.current) setPendingLocale(null);
@@ -581,11 +612,6 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented || hasModalLayer()) return;
       if (event.key === 'Escape') setSidebarOpen(false);
-      if ((event.metaKey || event.ctrlKey) && event.key === 'k' && searchRef.current) {
-        event.preventDefault();
-        searchRef.current.focus();
-        searchRef.current.select();
-      }
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
@@ -788,6 +814,39 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
   };
   const healthState = computeHealth(data, health, error, needsToken, demo, nodes);
+  // Nothing connected yet: there is nothing to collect.
+  const canRefresh =
+    dataPages.includes(page) &&
+    !needsToken &&
+    (demo || !!error || !data || data.sources.length + data.instances.length > 0);
+  useShortcuts({
+    suspended: paletteOpen,
+    togglePalette: () => {
+      // Signing in comes first; the palette would have nothing to offer.
+      if (needsToken) return;
+      setShortcutsOpen(false);
+      setPaletteOpen((open) => !open);
+    },
+    focusSearch: () => {
+      const field = searchRef.current;
+      if (!field?.isConnected || !field.getClientRects().length) return false;
+      field.focus();
+      field.select();
+      return true;
+    },
+    openHelp: () => setShortcutsOpen(true),
+    refresh: () => {
+      if (canRefresh && !refreshing) void refresh();
+    },
+    toggleSidebar: () => {
+      if (window.matchMedia(desktopSidebarMedia).matches) toggleCollapsed();
+    },
+    navigate: (next) => {
+      navigate(next);
+      // Once the new page is shown, focus leaves the page that was left for its heading.
+      window.setTimeout(() => focusReadingTarget());
+    },
+  });
   const plugin: PluginProps = { request: api, demo, remote, locale, page, health, navigate };
   const activePluginPage = pluginPages.find((item) => item.id === page);
 
@@ -863,6 +922,9 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           needsToken={needsToken}
           refreshing={refreshing}
           refresh={refresh}
+          collapsed={collapsed}
+          toggleCollapsed={toggleCollapsed}
+          openPalette={() => setPaletteOpen(true)}
         >
           <main className={`content page-${page}`} aria-busy={loading || refreshing}>
             {noticeErrors.length > 0 && (
@@ -908,6 +970,27 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           </main>
         </Frame>
         <Toasts items={toasts} dismiss={dismissToast} announcement={announcement} />
+        {paletteOpen && (
+          <Suspense fallback={null}>
+            <Palette
+              ctx={{ ...context, data }}
+              page={page}
+              refresh={canRefresh ? () => void refresh() : undefined}
+              openShortcuts={() => setShortcutsOpen(true)}
+              sidebar={
+                window.matchMedia(desktopSidebarMedia).matches
+                  ? { collapsed, toggle: toggleCollapsed }
+                  : undefined
+              }
+              close={() => setPaletteOpen(false)}
+            />
+          </Suspense>
+        )}
+        {shortcutsOpen && (
+          <Suspense fallback={null}>
+            <Shortcuts close={() => setShortcutsOpen(false)} />
+          </Suspense>
+        )}
         {(modal || detailId || healthOpen) && (
           <Suspense fallback={null}>
             <Layers

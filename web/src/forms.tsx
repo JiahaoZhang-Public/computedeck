@@ -50,6 +50,9 @@ function FormFooter({
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CNY', 'JPY', 'AED', 'SGD', 'CAD', 'AUD'];
 
+/** A placeholder is an example and says so ("e.g. cluster-a"), so an empty field never looks filled in. */
+const example = (value: string) => (value ? t('common.example', { value }) : undefined);
+
 export function InstanceForm({
   item,
   platforms,
@@ -125,7 +128,7 @@ export function InstanceForm({
             <input
               name="name"
               defaultValue={item?.name}
-              placeholder="gpu-box-01"
+              placeholder={example('gpu-box-01')}
               required
               maxLength={100}
               autoFocus
@@ -156,7 +159,7 @@ export function InstanceForm({
             <input
               name="host"
               defaultValue={item?.host ?? ''}
-              placeholder={existingAlias ? 'gpu-box' : '192.0.2.10'}
+              placeholder={example(existingAlias ? 'gpu-box' : '192.0.2.10')}
               required
             />
           </label>
@@ -184,7 +187,7 @@ export function InstanceForm({
                 <input
                   name="identity_file"
                   defaultValue={item?.identity_file ?? ''}
-                  placeholder="~/.ssh/id_ed25519"
+                  placeholder={example('~/.ssh/id_ed25519')}
                 />
               </label>
             </>
@@ -205,7 +208,11 @@ export function InstanceForm({
             <span>
               {t('instance.form.gpuType')} <small>{t('common.optional')}</small>
             </span>
-            <input name="gpu_type" defaultValue={item?.gpu_type ?? ''} placeholder="RTX 4090" />
+            <input
+              name="gpu_type"
+              defaultValue={item?.gpu_type ?? ''}
+              placeholder={example('RTX 4090')}
+            />
           </label>
           <label>
             <span>
@@ -250,14 +257,25 @@ type Step = 'type' | 'details' | 'check';
 /** What an "add source" button already knows: a driver, a cluster to join, or a kind. */
 export type SourcePreset = { driver?: string; clusterName?: string; kind?: Kind };
 
-function TypeCard({ info, onChoose }: { info: DriverInfo; onChoose: () => void }) {
+function TypeCard({
+  title,
+  hint,
+  beta = false,
+  onChoose,
+}: {
+  title: string;
+  /** What the source reads: printed under the name, so touch and keyboard users see it too. */
+  hint: string;
+  beta?: boolean;
+  onChoose: () => void;
+}) {
   return (
-    // Name and a beta tag; what it reads is one hover away and on the next step.
-    <button className="type-card" onClick={onChoose} title={localized(info.description)}>
+    <button className="type-card" onClick={onChoose}>
       <strong>
-        {localized(info.label)}
-        {info.beta && <span className="tag beta">{t('source.type.beta')}</span>}
+        {title}
+        {beta && <span className="tag beta">{t('source.type.beta')}</span>}
       </strong>
+      {hint && <span className="type-hint clamp">{hint}</span>}
     </button>
   );
 }
@@ -297,7 +315,7 @@ function FieldInput({
           name={name}
           list={list}
           defaultValue={value}
-          placeholder={field.placeholder}
+          placeholder={example(field.placeholder)}
           pattern={field.pattern ?? undefined}
           required={field.required}
           maxLength={field.key === 'credential' ? 256 : 512}
@@ -456,7 +474,9 @@ export function SourceForm({
                 .map((driver) => (
                   <TypeCard
                     key={driver.name}
-                    info={driver}
+                    title={localized(driver.label)}
+                    hint={localized(driver.description)}
+                    beta={driver.beta}
                     onChoose={() => {
                       setSelected(driver.name);
                       setStep('details', driver.name);
@@ -464,13 +484,11 @@ export function SourceForm({
                   />
                 ))}
               {section.kind === 'cloud' && (
-                <button
-                  className="type-card"
-                  onClick={onManual}
-                  title={t('source.type.manualHint')}
-                >
-                  <strong>{t('source.type.manual')}</strong>
-                </button>
+                <TypeCard
+                  title={t('source.type.manual')}
+                  hint={t('source.type.manualHint')}
+                  onChoose={onManual}
+                />
               )}
             </div>
           </section>
@@ -586,7 +604,7 @@ export function SourceForm({
                 name="name"
                 list={cluster ? 'source-clusters' : undefined}
                 defaultValue={preset.clusterName ?? info.default_name}
-                placeholder={info.name_placeholder || info.default_name}
+                placeholder={example(info.name_placeholder || info.default_name)}
                 maxLength={80}
                 required
                 autoFocus

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale, t } from './i18n';
-import { failureEnd, failureExplanation, inspectionCommand } from './failures';
+import {
+  exitCode,
+  failedOnResources,
+  failureEnd,
+  failureExplanation,
+  inspectionCommand,
+} from './failures';
 import { eventJob } from './events';
 import type { DeckEvent, Job } from './types';
 
@@ -76,6 +82,34 @@ describe.each(['en', 'zh-CN'] as const)('failure facts in %s', (locale) => {
     ).toBeNull();
     expect(failureExplanation(job({ state: 'COMPLETED' }), 'slurm')).toBeNull();
   });
+  it('reads a split exit code as words and leaves any other code as written', () => {
+    setLocale(locale);
+    // Slurm's "exit:signal" as the driver split it; the raw code stays available as a tooltip.
+    expect(exitCode(job({ exit_code: '1:0', exit_status: 1, exit_signal: 0 }))).toEqual({
+      text: t('failure.exit', { status: 1 }),
+      title: '1:0',
+    });
+    expect(exitCode(job({ exit_code: '0:9', exit_status: 0, exit_signal: 9 }))).toEqual({
+      text: t('failure.signal', { signal: 9 }),
+      title: '0:9',
+    });
+    // No signal guess from a raw code: 137 stays an exit status unless the driver says otherwise.
+    expect(exitCode(job({ exit_code: '137', exit_status: 137 })).text).toBe(
+      t('failure.exit', { status: 137 }),
+    );
+    expect(exitCode(job({ exit_code: '-3' }))).toEqual({ text: '-3', title: undefined });
+    expect(exitCode(job())).toEqual({ text: null, title: undefined });
+    // A job the scheduler ended keeps the scheduler's code: its state already names the cause.
+    for (const [state, code] of [
+      ['TIMEOUT', '0:0'],
+      ['OUT_OF_MEMORY', '0:125'],
+    ])
+      expect(
+        exitCode(
+          job({ state, exit_code: code, exit_status: 0, exit_signal: Number(code.split(':')[1]) }),
+        ),
+      ).toEqual({ text: code, title: undefined });
+  });
   it('does not treat a naive scheduler time as the browser local time', () => {
     setLocale(locale);
     expect(failureEnd(job({ end: '2026-01-05T10:00:00' }))).toBe(
@@ -85,6 +119,22 @@ describe.each(['en', 'zh-CN'] as const)('failure facts in %s', (locale) => {
       failureEnd(job({ end: '2026-01-05T10:00:00', ended_at: new Date().toISOString() })),
     ).not.toContain('2026-01-05');
   });
+});
+
+it('expects another place to help only when the scheduler ended the job', () => {
+  for (const state of [
+    'OUT_OF_MEMORY',
+    'TIMEOUT',
+    'DEADLINE',
+    'NODE_FAIL',
+    'BOOT_FAIL',
+    'PREEMPTED',
+  ])
+    expect(failedOnResources(job({ state }))).toBe(true);
+  expect(failedOnResources(job({ state: 'timeout' }))).toBe(true);
+  // A program that exits on its own, or was cancelled, would end the same way anywhere.
+  for (const state of ['FAILED', 'CANCELLED', 'COMPLETED', 'toString'])
+    expect(failedOnResources(job({ state }))).toBe(false);
 });
 
 it('builds one copy-only command per driver and shell-quotes untrusted arguments', () => {

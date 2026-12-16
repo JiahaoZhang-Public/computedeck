@@ -3,18 +3,34 @@ import { useRouteParam } from '../useRouteParam';
 import { instanceGroupKey } from '../groups';
 import { lowUseDuration, t } from '../i18n';
 import { money, runningPrice, sourceHasData } from '../domain';
-import { statusKind, statusLabel } from '../labels';
+import { statusKind, statusLabel, statusRank } from '../labels';
 import { Chips, Empty, Meter, Panel, Stat, Status } from '../ui';
+import { SortHeader, useSort } from '../ui/SortHeader';
 import { StatusShape } from '../ui/Status';
+import type { SortValues } from '../ui/sort';
+import type { Instance } from '../types';
 import type { Ctx } from './shared';
 import { GroupFilter, SearchBox, StaleMark } from './shared';
 import { UnmeasuredLinks } from './UnmeasuredLinks';
 import { matches } from './util';
 
+/** What each column sorts by: the value its cell shows. */
+const instanceSort: SortValues<Instance> = {
+  name: (item) => item.name,
+  platform: (item) => item.platform,
+  state: (item) => statusRank(item.state === 'reported_running' ? 'running' : item.state),
+  gpu: (item) => item.gpu_count,
+  utilization: (item) => item.gpu_utilization,
+  ssh: (item) => item.ssh_alias,
+  // The price of a stopped instance is shown muted; it sorts by that same figure.
+  price: (item) => item.hourly_cost,
+};
+
 export function CloudPage({ ctx }: { ctx: Ctx }) {
   const { data, group, query, remote, groups } = ctx;
   const clouds = groups.filter((item) => item.kind === 'cloud');
   const [use, setUse] = useRouteParam('use', 'all');
+  const sort = useSort('sort', instanceSort);
   const scoped = data.instances.filter(
     (item) =>
       (group === 'all' || instanceGroupKey(item, data.sources) === group) &&
@@ -61,7 +77,7 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
         )}
       </div>
       {spend?.applies && (Object.keys(spend.rates).length > 0 || spend.unpriced.length > 0) && (
-        <div className="stats">
+        <div className="stats money">
           {(Object.keys(spend.rates).length
             ? Object.entries(spend.rates)
             : [['', null] as const]
@@ -94,19 +110,31 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
             <table data-detail-list className="table stack-on-phone meta-on-phone">
               <thead>
                 <tr>
-                  <th>{t('cloud.col.instance')}</th>
-                  <th className="col-high">{t('usage.col.platform')}</th>
-                  <th>{t('jobs.col.state')}</th>
-                  <th>GPU</th>
-                  <th className="phone-hide">{t('cloud.col.utilization')}</th>
-                  <th className="phone-hide col-high">
+                  <SortHeader sort={sort} column="name">
+                    {t('cloud.col.instance')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="platform" className="col-high">
+                    {t('usage.col.platform')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="state">
+                    {t('jobs.col.state')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="gpu" first="desc">
+                    GPU
+                  </SortHeader>
+                  <SortHeader sort={sort} column="utilization" first="desc" className="phone-hide">
+                    {t('cloud.col.utilization')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="ssh" className="phone-hide col-high">
                     {remote ? t('cloud.col.sshRemote', { server: ctx.serverName }) : 'SSH'}
-                  </th>
-                  <th className="num">{t('cost.price')}</th>
+                  </SortHeader>
+                  <SortHeader sort={sort} column="price" first="desc" className="num">
+                    {t('cost.price')}
+                  </SortHeader>
                 </tr>
               </thead>
               <tbody>
-                {instances.map((item) => {
+                {sort.rows(instances).map((item) => {
                   const source = data.sources.find((entry) => entry.id === item.source_id);
                   // Rows of a source that no longer collects keep their last reading.
                   const stale = !!source && !sourceHasData(source, 'instances');

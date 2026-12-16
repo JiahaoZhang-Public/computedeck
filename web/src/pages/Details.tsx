@@ -4,17 +4,33 @@ import { useMedia } from '../layers/stack';
 import { useConfirm } from '../layers/useConfirm';
 import { useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Copy, Ellipsis, Loader2 } from 'lucide-react';
+import { ChevronLeft, Copy, Ellipsis, Loader2 } from 'lucide-react';
 import { MenuButton } from '../layers/Popover';
 import type { DeckEvent, GpuRow, Instance, Job, SSHConfig } from '../types';
-import { failureEnd, failureExplanation, inspectionCommand } from '../failures';
-import { jobElapsed, jobReason, jobTime, jobWaiting } from '../jobFacts';
+import {
+  exitCode,
+  failedOnResources,
+  failureEnd,
+  failureExplanation,
+  inspectionCommand,
+} from '../failures';
+import {
+  arrayStates,
+  jobElapsed,
+  jobReason,
+  jobSeconds,
+  jobTime,
+  jobWaiting,
+  queueEstimate,
+} from '../jobFacts';
 import { groupLabel } from '../groups';
 import { errorText, formatMessage, t } from '../i18n';
+import type { JobArray } from '../domain';
 import {
   dateTime,
   percentage,
   arrayField,
+  arrayLabel,
   groupArrays,
   instanceAllocation,
   jobGpuResources,
@@ -35,7 +51,7 @@ import type { Ctx } from './shared';
 import { InstanceRunCost, JobsTable, MachineNodeNote } from './shared';
 import { snoozeItems } from './snooze';
 import { WaitHistory } from '../WaitHistory';
-import { waitRange } from '../waitRange';
+import { typicalWait, waitSamples } from '../waitRange';
 
 export function SSHConfigView({
   config,
@@ -116,7 +132,6 @@ export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
   const terms = jobTerms(
     ctx.data.sources.find((source) => source.id === jobs[0].source_id)?.driver ?? '',
   );
-  const array = groupArrays(jobs).find((row) => 'jobs' in row);
   const user = arrayField(jobs, 'user');
   const qos = arrayField(jobs, 'qos');
   const partition = arrayField(jobs, 'partition');
@@ -129,16 +144,8 @@ export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
       tabIndex={-1}
       aria-label={t('jobs.array.elements', { count: jobs.length })}
     >
-      <p>{t('jobs.array.elements', { count: jobs.length })}</p>
-      {array && 'jobs' in array && (
-        <p>
-          {[
-            t('jobs.array.running', { count: array.running }),
-            t('jobs.array.pending', { count: array.pending }),
-            t('jobs.array.other', { count: array.other }),
-          ].join(t('common.listSeparator'))}
-        </p>
-      )}
+      {/* The counts lead, in the job list's own state words; the region's name says the rest. */}
+      <Figures items={arrayStates(jobs)} />
       <dl className="kv">
         <div>
           <dt>{t('job.cluster')}</dt>
@@ -237,8 +244,12 @@ function DrawerTabs({
   );
 }
 
-/** Two or three key figures, laid out like stat tiles. */
-function Figures({ items }: { items: { label: string; value: ReactNode; tag?: string }[] }) {
+/** Two or three key figures, laid out like stat tiles; a tag is the short note on one. */
+function Figures({
+  items,
+}: {
+  items: { label: string; value: ReactNode; tag?: string | false; tone?: 'amber' }[];
+}) {
   return (
     <dl className="figures">
       {items.map((item) => (
@@ -246,7 +257,7 @@ function Figures({ items }: { items: { label: string; value: ReactNode; tag?: st
           <dt>{item.label}</dt>
           <dd>
             {item.value}
-            {item.tag && <span className="tag">{item.tag}</span>}
+            {item.tag && <span className={item.tone ? `tag ${item.tone}` : 'tag'}>{item.tag}</span>}
           </dd>
         </div>
       ))}
@@ -306,18 +317,56 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
       ? ctx.data.failure_history_observed_at
       : job.observed_at;
   const phone = useMedia(phoneMedia);
-  const actions = (pending || failure) && (
+  // Another place helps a queued job, or one the scheduler ended; not a program's own exit.
+  const elsewhere = pending || (!!failure && failedOnResources(job));
+  // The array this element belongs to, while two or more of its elements are listed.
+  const array = job.array_id
+    ? groupArrays(
+        listedJobs(ctx.data).jobs.filter(
+          (item) => item.cluster_id === job.cluster_id && item.array_id === job.array_id,
+        ),
+      ).find((row): row is JobArray => 'jobs' in row)
+    : undefined;
+  const actions = (elsewhere || array) && (
     <div className="drawer-actions">
-      <a className="button primary" href={jobPlanLink(job, ctx.data.nodes)}>
-        {t('plan.findAnother')}
-      </a>
+      {elsewhere && (
+        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes)}>
+          {t('plan.findAnother')}
+        </a>
+      )}
+      {array && (
+        <button
+          type="button"
+          className="button"
+          title={`${array.name} ${arrayLabel(array.array_id)}`}
+          onClick={() => ctx.openArray(array)}
+        >
+          <ChevronLeft size={14} />
+          {t('drawer.array')}
+        </button>
+      )}
     </div>
+  );
+  const inspection = command && (
+    <section className="drawer-section">
+      <h3>{t('failure.inspection')}</h3>
+      <CommandRow
+        text={command}
+        label={t('failure.copyInspection')}
+        copy={() => void ctx.copy(command, { kind: 'command' })}
+      />
+    </section>
   );
   const history = ctx.data.wait_history?.[job.source_id];
   const ownHistory =
     history?.status === 'unsupported' ||
     (source?.username === job.user && source.cluster_id === job.cluster_id);
-  const typical = ownHistory ? waitRange(history, job.qos, job.partition, job.gpu_count) : null;
+  const request = [history, job.qos, job.partition, job.gpu_count] as const;
+  // The range of this login's similar finished jobs, or how few of them there are so far.
+  const typical = ownHistory ? typicalWait(...request) : null;
+  const samples = ownHistory && !typical ? waitSamples(...request) : null;
+  const waited = jobSeconds(job);
+  const exit = exitCode(job);
   const gpus = `${(pending ? gpu.requested : gpu.allocated) ?? '—'} × ${job.gpu_type || 'GPU'}`;
   const overview = (
     <>
@@ -349,6 +398,8 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
           {nextStep && <p>{nextStep}</p>}
         </div>
       )}
+      {/* What to do about a failure comes straight after it; other ended jobs keep it in Details. */}
+      {failure && inspection}
       {explanation && (
         <div className="callout">
           <p className="lead">
@@ -359,21 +410,8 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
           {driver === 'slurm' && ['priority', 'resources'].includes(explanation.kind) && (
             <>
               {job.queue?.length ? (
-                job.queue.map(({ partition, ahead, ties }) => (
-                  <p key={partition}>
-                    {t(
-                      ahead === 0 && ties === 0
-                        ? explanation.kind === 'resources'
-                          ? 'job.queue.resources'
-                          : 'job.queue.front'
-                        : ties
-                          ? ahead === 0
-                            ? 'job.queue.upTo'
-                            : 'job.queue.range'
-                          : 'job.queue.ahead',
-                      { partition, count: ahead, max: ahead + ties },
-                    )}
-                  </p>
+                job.queue.map((entry) => (
+                  <p key={entry.partition}>{queueEstimate(entry, explanation.kind)}</p>
                 ))
               ) : (
                 <p>
@@ -409,13 +447,23 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         items={
           pending
             ? [
+                // The wait so far beside the typical one, each with the note that relates them.
+                {
+                  label: t('job.waiting'),
+                  value: jobWaiting(job),
+                  tag: !!typical && waited != null && waited > typical.high && t('wait.late'),
+                  tone: 'amber',
+                },
                 {
                   label: t('wait.label'),
-                  value: typical ?? '—',
-                  tag: typical ? t('wait.tag') : undefined,
+                  value: typical?.range,
+                  tag: typical
+                    ? t('wait.from', { count: typical.samples })
+                    : samples == null
+                      ? t('wait.noHistory')
+                      : t(samples ? 'wait.few' : 'wait.none', { count: samples }),
                 },
                 { label: t('job.requestedGpus'), value: gpus },
-                { label: t('job.waiting'), value: jobWaiting(job) },
               ]
             : historical
               ? [
@@ -433,8 +481,13 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
                           })
                         : jobElapsed(job.elapsed),
                   },
-                  ...(job.exit_code != null
-                    ? [{ label: t('jobs.col.exitCode'), value: job.exit_code }]
+                  ...(exit.text != null
+                    ? [
+                        {
+                          label: t('jobs.col.exitCode'),
+                          value: <span title={exit.title}>{exit.text}</span>,
+                        },
+                      ]
                     : []),
                   ...(job.ended_at || job.end
                     ? [
@@ -489,10 +542,10 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
             </dd>
           </div>
         )}
-        {!historical && job.exit_code != null && (
+        {!historical && exit.text != null && (
           <div>
             <dt>{t('jobs.col.exitCode')}</dt>
-            <dd>{job.exit_code}</dd>
+            <dd title={exit.title}>{exit.text}</dd>
           </div>
         )}
         <div>
@@ -595,16 +648,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
           </dd>
         </div>
       </dl>
-      {command && (
-        <section className="drawer-section">
-          <h3>{t('failure.inspection')}</h3>
-          <CommandRow
-            text={command}
-            label={t('failure.copyInspection')}
-            copy={() => void ctx.copy(command, { kind: 'command' })}
-          />
-        </section>
-      )}
+      {!failure && inspection}
     </>
   );
   return (

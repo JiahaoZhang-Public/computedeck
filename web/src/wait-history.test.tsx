@@ -320,6 +320,50 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
       expect(markup(<JobDetail job={job} ctx={ctx} />).querySelector('.wait-history')).toBeNull();
     },
   );
+  /** The figures of the queued job's pane, each as [label, value and note]. */
+  function figures() {
+    const pane = markup(<JobDetail job={job} ctx={ctx} />);
+    return Object.fromEntries(
+      [...pane.querySelectorAll('.figures > div')].map((item) => [
+        item.querySelector('dt')!.textContent,
+        item.querySelector('dd')!,
+      ]),
+    );
+  }
+  it('rests the typical wait on its evidence and says when the job has waited longer', () => {
+    // The example job has waited 2 h; three in four similar jobs started within 1 h 33 min.
+    const range = t('wait.rangeShort', { low: lowUseDuration(38), high: lowUseDuration(93) });
+    const from = t('wait.from', { count: 12 });
+    expect(figures()[t('wait.label')].textContent).toBe(range + from);
+    expect(figures()[t('wait.label')].querySelector('.tag')!.textContent).toBe(from);
+    expect(figures()[t('job.waiting')].querySelector('.tag.amber')!.textContent).toBe(
+      t('wait.late'),
+    );
+    // Within the range there is nothing to add to the wait so far.
+    job.submitted_at = new Date(Date.parse(job.observed_at!) - 3600_000).toISOString();
+    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
+    expect(figures()[t('wait.label')].textContent).toBe(range + from);
+  });
+  it('says in a few words why there is no typical wait, never a bare dash', () => {
+    const note = () => figures()[t('wait.label')].textContent;
+    history().buckets[0].samples = 3;
+    expect(note()).toBe(t('wait.few', { count: 3 }));
+    history().buckets[0].samples = 1;
+    expect(note()).toBe(t('wait.few', { count: 1 }));
+    if (locale === 'en') expect(note()).toBe('Only 1 similar past job');
+    history().buckets = [];
+    expect(note()).toBe(t('wait.none'));
+    // Without usable accounting the number of similar jobs is unknown, not zero.
+    history().unknown_gpu_samples = 9;
+    expect(note()).toBe(t('wait.noHistory'));
+    history().unknown_gpu_samples = 0;
+    history().status = 'unavailable';
+    expect(note()).toBe(t('wait.noHistory'));
+    history().status = 'available';
+    ctx.data.sources.find((s) => s.id === job.source_id)!.username = 'bob';
+    expect(note()).toBe(t('wait.noHistory'));
+    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
+  });
 });
 
 it('history never changes planner ranking or verdicts', () => {

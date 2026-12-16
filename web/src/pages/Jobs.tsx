@@ -3,7 +3,9 @@ import { useRouteParam } from '../useRouteParam';
 import { groupLabel } from '../groups';
 import { t } from '../i18n';
 import { groupArrays, jobCount, jobsMissing, listedJobs } from '../domain';
+import { jobSortValues } from '../jobFacts';
 import { Chips, Empty, Panel } from '../ui';
+import { useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
 import { ActivityPanel } from './Activity';
 import { FailuresTable, JobsMissingNote, JobsNotCollected, JobsTable, SearchBox } from './shared';
@@ -13,6 +15,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
   const { data, group, query, groups } = ctx;
   const [requestedTab, setTab] = useRouteParam('state', 'all');
   const tab = ['all', 'running', 'pending', 'failed'].includes(requestedTab) ? requestedTab : 'all';
+  const sort = useSort('sort', jobSortValues(groups));
   const clusters = groups.filter((item) => item.kind === 'cluster');
   const inView = (clusterId: string) => group === 'all' || clusterId === group;
   // Logins without a current job list: their jobs are unknown, so counts are lower bounds.
@@ -172,6 +175,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
               onOpen={ctx.openJob}
               onOpenArray={ctx.openArray}
               stale={stale}
+              sort={sort}
               empty={
                 query ? (
                   <Empty title={t('jobs.empty.query')} />

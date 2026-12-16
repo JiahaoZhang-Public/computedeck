@@ -577,7 +577,10 @@ describe('dashboard lifecycle', () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
     expect(container.querySelector('h1')?.textContent).toBe('Jobs');
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([
+      {},
+    ] as unknown as DOMRectList);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', cancelable: true }));
     expect(document.activeElement).toBe(container.querySelector('.search input'));
   });
 });

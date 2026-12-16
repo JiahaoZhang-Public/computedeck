@@ -32,7 +32,7 @@ with named missing evidence. Neither means zero.
 
 Job allocation and queue figures cover the configured logins, not every cluster
 user. Node capacity and node allocation cover the visible scheduler inventory
-across all users. A load reading such as “12 / 32 usable GPUs allocated” therefore
+across all users. A cluster card's “20 GPUs free · 12 of 32 allocated” therefore
 has a different scope from your GPUs-in-use tile. Unrecognized node states make
 usable capacity partial (`≥ n`); missing node data displays `—`.
 
@@ -861,7 +861,9 @@ Resources 作业仅在该分区的前方作业数和同优先级作业数均为�
 ## Typical wait from your job history
 
 Where to run (in each estimate's details) and a waiting job's drawer show “Typical wait
-for your jobs”, explicitly labelled “Not a prediction”. The range is the 25th–75th percentile of submit-to-start
+for your jobs”. The drawer says how many past jobs the range comes from and marks a job
+that has already waited past its upper end “Longer than usual”; “How this is estimated”
+states that it is not a prediction. The range is the 25th–75th percentile of submit-to-start
 seconds from this login's own finished accounting records ending in the last 30 days
 (a rolling 30 × 24 hours, selected by job end time).
 This includes time held for dependencies, scheduled begin times, user holds or array

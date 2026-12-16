@@ -62,6 +62,8 @@ check(
   [...css].reduce((sum, file) => sum + size(file), 0),
   // 16,000 until 0.8: the brand accent's tokens appear in every generated theme block,
   // and the RunPod-style drawers, tabs and list cards add their own rules.
-  17_500,
+  // 17,500 until 2.0: the command palette, shortcut list, sidebar rail, phone tab bar,
+  // sortable headers, card surfaces and the Overview grid are new rules, not rewrites.
+  20_500,
 );
 if (failed) process.exitCode = 1;

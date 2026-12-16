@@ -111,12 +111,12 @@ dialog.confirm-dialog {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px;
+  padding: 8px 8px 8px 12px;
   min-height: 44px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--ink);
-  color: var(--fg-on-ink);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-pop);
+  background: var(--bg-overlay);
+  color: var(--fg-default);
   box-shadow: var(--shadow-pop);
   overflow-wrap: anywhere;
   pointer-events: auto;
@@ -126,15 +126,10 @@ dialog.confirm-dialog {
   min-width: 0;
 }
 .toast .status-shape {
-  color: inherit;
   flex: none;
-}
-.toast:not(.error) :focus-visible {
-  outline-color: var(--fg-on-ink);
 }
 .toast:not(.error) .button:hover:not(:disabled) {
   background: var(--bg-hover);
-  color: var(--fg-default);
 }
 .toast .button,
 .toast .icon-button {
@@ -180,6 +175,27 @@ dialog.confirm-dialog {
 
 html:has(dialog[open]) {
   overflow: hidden;
+}
+
+/* Layers arrive from where they live: a pane from its edge, a phone sheet from below. Short,
+   and off entirely for anyone who asks for less motion (theme/components.css). */
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@media (max-width: 599px) {
+  .layer-sheet.drawer,
+  .touch-popover {
+    animation: rise var(--dur-slow) cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 }
 
 .focus-view .modal-header h2,

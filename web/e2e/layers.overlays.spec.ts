@@ -608,10 +608,17 @@ for (const route of ['jobs?state=pending', 'cloud?q=box']) {
       await selected(index);
     }
     if (route.startsWith('jobs')) {
+      // "/" reaches the page's search from the pane, which stays open beside it.
+      await panel.locator('#detail-title').focus();
+      await page.keyboard.press('/');
+      await expect(page.locator('main .search input')).toBeFocused();
+      await expect(panel).toBeVisible();
+      // Cmd/Ctrl+K opens the palette over both and closes it again.
       for (const shortcut of ['Meta+k', 'Control+k']) {
-        await panel.locator('#detail-title').focus();
         await page.keyboard.press(shortcut);
-        await expect(page.locator('main .search input')).toBeFocused();
+        await expect(page.locator('.palette input')).toBeFocused();
+        await page.keyboard.press(shortcut);
+        await expect(page.locator('.palette')).toHaveCount(0);
         await expect(panel).toBeVisible();
       }
     }

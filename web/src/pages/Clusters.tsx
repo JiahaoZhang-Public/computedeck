@@ -1,17 +1,19 @@
 import { ClockText } from '../data/ClockText';
 import { UnmeasuredLinks } from './UnmeasuredLinks';
 import { useRouteParam } from '../useRouteParam';
-import type { NodeSummary, Source, Summary } from '../types';
+import type { ComputeNode, NodeSummary, Source, Summary } from '../types';
 import { findGroup } from '../groups';
 import { t } from '../i18n';
+import type { MessageKey } from '../i18n';
 import { qosGpuLimit, relativeTime, uniqueNodes, sourceHasData } from '../domain';
 import { partialCount } from '../domain';
 import { nodeTone, sourceState } from '../labels';
 import { Chips, Empty, Meter, Panel, Status } from '../ui';
+import { SortHeader, useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
 import { GroupFilter, SearchBox } from './shared';
 import { matches } from './util';
-import { allocationText, groupSummary } from './summary';
+import { groupSummary } from './summary';
 
 export function ClustersPage({ ctx }: { ctx: Ctx }) {
   const { data, group, query, groups } = ctx;
@@ -19,6 +21,14 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
   const nodeFilter = ['all', 'idle', 'abnormal'].includes(requestedFilter)
     ? requestedFilter
     : 'all';
+  const nodeSort = useSort<ComputeNode>('nsort', {
+    name: (node) => node.name,
+    cluster: (node) => findGroup(groups, node.cluster_id)?.label ?? node.cluster_id,
+    gpu: (node) => node.gpu_allocated,
+    cpu: (node) => node.cpu_allocated,
+    // By severity, trouble first, not by the label's spelling.
+    state: (node) => STATE_ORDER.indexOf(nodeStateKey(node)),
+  });
   const clusters = groups.filter((item) => item.kind === 'cluster');
   const visible = clusters.filter((item) => group === 'all' || item.key === group);
   const keys = new Set(visible.map((item) => item.key));
@@ -33,7 +43,9 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
           (source) => source.id === node.source_id && sourceHasData(source, 'nodes'),
         ),
     ),
-  ).filter((node) => matches(query, node.name, node.partitions.join(' '), node.state));
+  ).filter((node) =>
+    matches(query, node.name, node.partitions.join(' '), node.state, nodeStateText(node)),
+  );
   const idle = nodes.filter((node) => nodeTone(node) === 'green');
   const abnormal = nodes.filter((node) => nodeTone(node) === 'red');
   const shownNodes = nodeFilter === 'idle' ? idle : nodeFilter === 'abnormal' ? abnormal : nodes;
@@ -72,12 +84,24 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
                 <strong>{item.label}</strong>
                 <ClockText>{() => <Status state={groupSummary(data, item).state} />}</ClockText>
               </header>
-              {/* The figure says what it counts: "12 / 32 GPUs allocated". */}
-              <div className="cluster-figure">
-                <strong className={`cluster-hero ${tone}`}>
-                  {row.nodes.nodes ? allocationText(row.nodes) : '—'}
-                </strong>
-                {row.nodes.nodes > 0 && <span>{t('clusters.heroUnit')}</span>}
+              {/* Free GPUs lead: "20 GPUs free", then what is allocated as one quiet line. */}
+              <div>
+                <div className="cluster-figure">
+                  <strong className={`cluster-hero ${tone}`}>
+                    {row.nodes.nodes ? (row.nodes.unallocated ?? '—') : '—'}
+                  </strong>
+                  {row.nodes.nodes > 0 && (
+                    <span>{t('clusters.freeUnit', { count: row.nodes.unallocated ?? 0 })}</span>
+                  )}
+                </div>
+                {row.nodes.nodes > 0 && (
+                  <span className="sub">
+                    {t('clusters.allocatedOf', {
+                      allocated: row.nodes.allocated ?? '—',
+                      usable: partialCount(row.nodes.usable, row.nodes.known_usable),
+                    })}
+                  </span>
+                )}
               </div>
               <CapacityBar nodes={row.nodes} />
               <dl className="kv">
@@ -163,22 +187,32 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
             <table className="table stack-on-phone">
               <thead>
                 <tr>
-                  <th>{t('clusters.col.node')}</th>
-                  <th>{t('clusters.col.cluster')}</th>
-                  <th>{t('clusters.col.gpuAllocated')}</th>
-                  <th className="num">{t('clusters.col.cpuAllocated')}</th>
+                  <SortHeader sort={nodeSort} column="name">
+                    {t('clusters.col.node')}
+                  </SortHeader>
+                  <SortHeader sort={nodeSort} column="cluster">
+                    {t('clusters.col.cluster')}
+                  </SortHeader>
+                  <SortHeader sort={nodeSort} column="gpu" first="desc" className="num">
+                    {t('clusters.col.gpuAllocated')}
+                  </SortHeader>
+                  <SortHeader sort={nodeSort} column="cpu" first="desc" className="num">
+                    {t('clusters.col.cpuAllocated')}
+                  </SortHeader>
                   <th>{t('clusters.col.partition')}</th>
-                  <th>{t('clusters.col.state')}</th>
+                  <SortHeader sort={nodeSort} column="state">
+                    {t('clusters.col.state')}
+                  </SortHeader>
                 </tr>
               </thead>
               <tbody>
-                {shownNodes.map((node) => (
+                {nodeSort.rows(shownNodes).map((node) => (
                   <tr key={node.id}>
                     <td className="mono">{node.name}</td>
                     <td data-label={t('clusters.col.cluster')}>
                       {findGroup(groups, node.cluster_id)?.label ?? node.cluster_id}
                     </td>
-                    <td data-label={t('clusters.col.gpuAllocated')}>
+                    <td className="num" data-label={t('clusters.col.gpuAllocated')}>
                       <Meter
                         value={
                           node.gpu_count && node.gpu_allocated != null
@@ -195,15 +229,10 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
                       {node.partitions.join(', ') || '—'}
                     </td>
                     <td data-label={t('clusters.col.state')}>
-                      {/* The scheduler's own word stays one hover away when the tag translates it. */}
-                      <span className={`tag ${nodeTone(node)}`} title={node.state}>
-                        {/^FUTURE$/i.test(node.state)
-                          ? t('clusters.future')
-                          : node.health_reason === 'no_partition'
-                            ? t('clusters.noPartition')
-                            : node.health === 'on_demand'
-                              ? t('clusters.onDemand')
-                              : node.state.replaceAll('+', '+\u200b')}
+                      {/* Shape and plain words as in every table; the scheduler's own word is one hover away. */}
+                      <span className={`status ${nodeTone(node)}`} title={node.state}>
+                        <i />
+                        {nodeStateText(node)}
                       </span>
                     </td>
                   </tr>
@@ -221,6 +250,54 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+/** Scheduler words for a node that cannot take work, most serious first. */
+const TROUBLE: [RegExp, MessageKey][] = [
+  [/down/, 'clusters.state.down'],
+  [/not_resp|\*/, 'clusters.state.silent'],
+  [/drain/, 'clusters.state.drain'],
+  [/maint/, 'clusters.state.maint'],
+  [/reserved/, 'clusters.state.reserved'],
+];
+/** Scheduler words for a working node, fullest first. */
+const WORKING: [RegExp, MessageKey][] = [
+  [/alloc/, 'clusters.state.full'],
+  [/mix/, 'clusters.state.mixed'],
+  [/idle/, 'clusters.idle'],
+];
+/** Sorting by state follows this list, trouble first; `null` is a word with no plain label. */
+const STATE_ORDER: (MessageKey | null)[] = [
+  'clusters.state.down',
+  'clusters.state.silent',
+  'clusters.noPartition',
+  'clusters.state.drain',
+  'clusters.state.maint',
+  'clusters.state.reserved',
+  null,
+  'clusters.state.full',
+  'clusters.state.mixed',
+  'clusters.idle',
+  'clusters.onDemand',
+  'clusters.future',
+];
+
+/** The plain label for a node's state; `null` when the scheduler's word is not a common one. */
+function nodeStateKey(node: ComputeNode): MessageKey | null {
+  if (/^FUTURE$/i.test(node.state)) return 'clusters.future';
+  if (node.health_reason === 'no_partition') return 'clusters.noPartition';
+  if (node.health === 'on_demand') return 'clusters.onDemand';
+  // Power flags say how a node saves energy, not that it is down.
+  const words = node.state.toLowerCase().replace(/power(?:ed|ing)?_(?:down|up)/g, '');
+  // An unavailable node is never called idle or in use, whatever else its state lists.
+  const states = node.health === 'unavailable' ? TROUBLE : [...TROUBLE, ...WORKING];
+  return states.find(([pattern]) => pattern.test(words))?.[1] ?? null;
+}
+
+/** A node's state as its row reads: plain words, or the scheduler's own for an uncommon state. */
+function nodeStateText(node: ComputeNode) {
+  const key = nodeStateKey(node);
+  return key ? t(key) : node.state;
+}
+
 /** Running and queued gaps, each source and reason listed once. */
 function mergeUnmeasured(summary: Summary) {
   return [
@@ -234,7 +311,10 @@ function mergeUnmeasured(summary: Summary) {
   ];
 }
 
-/** Allocated, free, on-demand and unavailable GPUs as one segmented bar; its name has the numbers. */
+/**
+ * Allocated, free, on-demand and unavailable GPUs as one segmented bar. Its name has all the
+ * numbers; hovering a segment reads that segment's own.
+ */
 function CapacityBar({ nodes }: { nodes: NodeSummary }) {
   if (!nodes.nodes) return null;
   const parts = [
@@ -260,7 +340,8 @@ function CapacityBar({ nodes }: { nodes: NodeSummary }) {
       title={label}
     >
       {parts.map(
-        ([kind, count]) => !!count && <i key={kind} className={kind} style={{ flexGrow: count }} />,
+        ([kind, count, text]) =>
+          !!count && <i key={kind} className={kind} title={text} style={{ flexGrow: count }} />,
       )}
     </span>
   );

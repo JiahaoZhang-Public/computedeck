@@ -1,6 +1,15 @@
 import { afterEach, expect, it } from 'vitest';
 import { duration } from './format';
-import { jobElapsed, jobReason, jobTime, jobWaiting, reasonCode, reasonKind } from './jobFacts';
+import {
+  arrayStates,
+  jobElapsed,
+  jobReason,
+  jobTime,
+  jobWaiting,
+  queueEstimate,
+  reasonCode,
+  reasonKind,
+} from './jobFacts';
 import { setLocale, t } from './i18n';
 import type { Job } from './types';
 
@@ -79,3 +88,35 @@ it.each(['AssocMaxGRESPerUser', 'AssocMaxCpuPerUserLimit'])(
     expect(jobReason({ state: 'PENDING', reason }, 'slurm')?.kind).toBe('unknown');
   },
 );
+
+it.each(['en', 'zh-CN'] as const)(
+  'counts array elements under the job list state words in %s',
+  (locale) => {
+    setLocale(locale);
+    const jobs = ['PENDING', 'RUNNING', 'PD', 'SUSPENDED', 'CONFIGURING', 'PENDING'].map(
+      (state) => ({ state }) as Job,
+    );
+    // Running leads, then queued, then any other state by name: never "pending" or "other".
+    expect(arrayStates(jobs)).toEqual([
+      { label: t('status.RUNNING'), value: 2 },
+      { label: t('status.PENDING'), value: 3 },
+      { label: t('status.SUSPENDED'), value: 1 },
+    ]);
+    // A state with no element is left out, rather than shown as zero.
+    expect(arrayStates([{ state: 'PENDING' } as Job])).toEqual([
+      { label: t('status.PENDING'), value: 1 },
+    ]);
+    if (locale === 'en') expect(arrayStates(jobs)[1].label).toBe('Queued');
+  },
+);
+
+it('words a queue estimate by how many jobs are ahead and tied', () => {
+  const line = (ahead: number, ties: number, kind = 'priority') =>
+    queueEstimate({ partition: 'gpu', ahead, ties }, kind);
+  expect(line(0, 0)).toBe(t('job.queue.front', { partition: 'gpu' }));
+  expect(line(0, 0, 'resources')).toBe(t('job.queue.resources', { partition: 'gpu' }));
+  expect(line(1, 0)).toContain('About 1 job ahead');
+  expect(line(3, 2)).toBe(t('job.queue.range', { partition: 'gpu', count: 3, max: 5 }));
+  expect(line(0, 1)).toContain('Up to 1 job ahead');
+  expect(line(0, 2)).toContain('Up to 2 jobs ahead');
+});

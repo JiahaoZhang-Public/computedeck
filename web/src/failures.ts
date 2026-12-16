@@ -46,6 +46,35 @@ export function failureExplanation(job: Job, driver: string) {
   return { summary: null, evidence: null };
 }
 
+/**
+ * Whether another place could help: the scheduler blames memory, the time limit, a node or
+ * preemption. A program that exits on its own would fail the same way anywhere.
+ */
+export function failedOnResources(job: Pick<Job, 'state'>) {
+  return Object.hasOwn(REPORTED, job.state.toUpperCase());
+}
+
+/**
+ * The exit in words ("signal 9", "exit 1"), from the driver's own split of the code. A code
+ * the driver did not split stays as written, and so does the code of a job the scheduler
+ * ended itself: its state names the cause, and "exit 0" beside "Timed out" would deny it.
+ * `title` is the raw code where the words replace it.
+ */
+export function exitCode(
+  job: Pick<Job, 'exit_code' | 'exit_status' | 'exit_signal'> & Partial<Pick<Job, 'state'>>,
+) {
+  const raw = job.exit_code ?? null;
+  const text =
+    job.state && failedOnResources({ state: job.state })
+      ? raw
+      : job.exit_signal
+        ? t('failure.signal', { signal: job.exit_signal })
+        : job.exit_status != null
+          ? t('failure.exit', { status: job.exit_status })
+          : raw;
+  return { text, title: text === raw ? undefined : (raw ?? undefined) };
+}
+
 export function failureEnd(job: Job) {
   const value = job.ended_at || job.end;
   return value && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? relativeTime(value) : jobTime(value);

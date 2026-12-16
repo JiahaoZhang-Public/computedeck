@@ -101,6 +101,25 @@ it('names the server instead of this computer when viewed remotely', async () =>
   await act(async () => root.render(<RoutesPanel ctx={ctx} onChange={vi.fn()} />));
   expect(rows()[0].textContent).toContain('Example server');
   expect(rows()[0].textContent).not.toContain(t('routes.here'));
+  expect(container.querySelector('.panel-note')!.textContent).toBe(
+    'How Example server reaches each source.',
+  );
+});
+
+it.each([
+  ['en', 'How this computer reaches each source.', 'e.g. Lab gateway', 'e.g. lab-gateway'],
+  ['zh-CN', '本机连接各来源的方式。', '例如实验室网关', '例如 lab-gateway'],
+] as const)('says in one line what a route is in %s', async (locale, hint, name, alias) => {
+  setLocale(locale);
+  history.replaceState(null, '', '#/sources?route=new');
+  await act(async () => root.render(<RoutesPanel ctx={context([])} onChange={vi.fn()} />));
+  expect([...container.querySelectorAll('.routes-panel > p')].map((p) => p.textContent)).toEqual([
+    hint,
+  ]);
+  // Placeholders read as examples, never as values already filled in.
+  const placeholder = (field: string) =>
+    container.querySelector<HTMLInputElement>(`[name="${field}"]`)!.placeholder;
+  expect([placeholder('name'), placeholder('ssh_alias')]).toEqual([name, alias]);
 });
 
 it('saves a new route with its kind, then checks it', async () => {

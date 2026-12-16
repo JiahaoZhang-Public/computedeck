@@ -1,44 +1,45 @@
 // Source of truth for generated CSS. Values are [L, C, h, optional alpha].
 export const tokens: Record<string, { light: number[]; dark: number[] }> = {
   'bg-canvas': {
-    light: [1.0, 0.0, 0.0],
-    dark: [0.245, 0.0, 0.0],
+    light: [0.975, 0.003, 285.0],
+    dark: [0.185, 0.012, 285.0],
   },
   'bg-surface': {
     light: [1.0, 0.0, 0.0],
-    dark: [0.245, 0.0, 0.0],
+    dark: [0.225, 0.012, 285.0],
   },
   'bg-sunken': {
-    light: [0.965, 0.0, 0.0],
-    dark: [0.2, 0.0, 0.0],
+    light: [0.96, 0.004, 285.0],
+    dark: [0.16, 0.012, 285.0],
   },
   'bg-raised': {
     light: [1.0, 0.0, 0.0],
-    dark: [0.275, 0.0, 0.0],
+    dark: [0.25, 0.014, 285.0],
   },
   'bg-overlay': {
     light: [1.0, 0.0, 0.0],
-    dark: [0.285, 0.0, 0.0],
+    dark: [0.26, 0.014, 285.0],
   },
   'bg-hover': {
-    light: [0.97, 0.001, 260.0],
-    dark: [0.285, 0.0, 0.0],
+    light: [0.965, 0.004, 285.0],
+    dark: [0.265, 0.016, 285.0],
   },
   'bg-selected': {
-    light: [0.94, 0.002, 260.0],
-    dark: [0.32, 0.0, 0.0],
+    light: [0.94, 0.008, 285.0],
+    dark: [0.3, 0.02, 285.0],
   },
+  // Text shares the surfaces' violet tint; each step down is plainly lighter than the last.
   'fg-default': {
-    light: [0.2, 0.004, 260.0],
-    dark: [0.955, 0.002, 260.0],
+    light: [0.2, 0.004, 285.0],
+    dark: [0.955, 0.002, 285.0],
   },
   'fg-muted': {
-    light: [0.47, 0.006, 260.0],
-    dark: [0.78, 0.004, 260.0],
+    light: [0.42, 0.006, 285.0],
+    dark: [0.76, 0.008, 285.0],
   },
   'fg-subtle': {
-    light: [0.5, 0.006, 260.0],
-    dark: [0.74, 0.004, 260.0],
+    light: [0.51, 0.006, 285.0],
+    dark: [0.68, 0.01, 285.0],
   },
   'fg-on-ink': {
     light: [1.0, 0.0, 0.0],
@@ -49,16 +50,17 @@ export const tokens: Record<string, { light: number[]; dark: number[] }> = {
     dark: [0.955, 0.002, 260.0],
   },
   'border-muted': {
-    light: [0.93, 0.002, 260.0],
-    dark: [0.3, 0.0, 0.0],
+    light: [0.925, 0.004, 285.0],
+    dark: [0.285, 0.014, 285.0],
   },
   'border-default': {
-    light: [0.9, 0.003, 260.0],
-    dark: [0.34, 0.0, 0.0],
+    light: [0.895, 0.005, 285.0],
+    dark: [0.33, 0.016, 285.0],
   },
+  // The edge of a field: the one line that must be seen (3:1), tinted like the rest.
   'border-strong': {
-    light: [0.62, 0.008, 260.0],
-    dark: [0.62, 0.0, 0.0],
+    light: [0.62, 0.008, 285.0],
+    dark: [0.58, 0.012, 285.0],
   },
   'status-ok-fg': {
     light: [0.5, 0.13, 150.0],
@@ -205,26 +207,27 @@ export const tokens: Record<string, { light: number[]; dark: number[] }> = {
     light: [0.5, 0.01, 260.0],
     dark: [0.74, 0.01, 260.0],
   },
+  // Focus is drawn in the accent everywhere: one ring for fields, buttons, rows and links.
   'focus-ring': {
-    light: [0.2, 0.004, 260.0],
-    dark: [0.955, 0.002, 260.0],
+    light: [0.5, 0.2, 285.0],
+    dark: [0.74, 0.13, 285.0],
   },
-  // Monochrome: the accent names stay for plugins, with ink and neutral values.
+  // The brand's violet: primary actions, links, the current page and the selected row.
   'accent-fill': {
-    light: [0.2, 0.004, 260.0],
-    dark: [0.955, 0.002, 260.0],
+    light: [0.5, 0.2, 285.0],
+    dark: [0.74, 0.13, 285.0],
   },
   'fg-on-accent': {
     light: [1.0, 0.0, 0.0],
-    dark: [0.17, 0.003, 260.0],
+    dark: [0.17, 0.02, 285.0],
   },
   'accent-fg': {
-    light: [0.2, 0.004, 260.0],
-    dark: [0.955, 0.002, 260.0],
+    light: [0.47, 0.19, 285.0],
+    dark: [0.8, 0.1, 285.0],
   },
   'accent-bg': {
-    light: [0.94, 0.002, 260.0],
-    dark: [0.255, 0.004, 260.0],
+    light: [0.955, 0.022, 285.0],
+    dark: [0.31, 0.05, 285.0],
   },
   'chart-line': {
     light: [0.215, 0.01, 260.0],

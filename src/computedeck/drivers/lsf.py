@@ -551,9 +551,8 @@ class LsfDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "LSF cluster", "zh-CN": "LSF 集群"},
         description={
-            "en": "Your jobs, visible hosts and queue limits on IBM Spectrum LSF, "
-            "read through SSH.",
-            "zh-CN": "通过 SSH 读取 IBM Spectrum LSF 上你的作业、可见主机和队列上限。",
+            "en": "Your jobs, hosts and queue limits.",
+            "zh-CN": "你的作业、主机和队列上限。",
         },
         details={
             "en": "Read-only bjobs, bhosts, lshosts, bqueues, blimits and bparams queries through "

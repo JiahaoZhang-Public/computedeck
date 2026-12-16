@@ -182,9 +182,11 @@ ceiling; 160,000 target). It reports and gates both the larger single-locale sta
 (first visit or a changed server default). Shared imports count once in each total. It also
 requires all F3 routes, forms, Gallery and both locale entries to exist as dynamic entries
 outside the initial static import graph. Each non-initial chunk is checked (30,000;
-palette 15,000), as is all CSS (17,500; raised from 16,000 in 0.8 because the accent
-tokens add four entries to every generated theme block, now with ink values, and the drawer
-tabs, key figures and list cards add their own rules). `check.sh` runs this after the build.
+palette 15,000), as is all CSS (20,500). The CSS ceiling was 16,000 until 0.8, when the
+accent tokens added four entries to every generated theme block and the drawer tabs, key
+figures and list cards added their own rules (17,500); 2.0 adds the command palette, the
+shortcut list, the sidebar rail, the phone tab bar, sortable headers, card surfaces and the
+Overview grid, which are new rules rather than rewrites. `check.sh` runs this after the build.
 Runtime performance budgets, including LCP, remain Q2 work.
 
 F3 follow-up for F4, F5, F8 and U1: with Clusters eager, the reviewed build measures
@@ -198,7 +200,9 @@ recheck both totals after each item. P6 owns the new lazy cluster detail page.
 单语言启动（设备选择或与服务器一致的记忆值，取两种语言中较大的总量）及双字典启动
 （首次访问或服务器默认语言变化），每种总量中的共享依赖只计算一次。F3 的延迟页面、
 表单、组件展示页及两份字典必须在构建清单中保留为动态入口，且不在首屏静态依赖图中。
-每个延迟加载块和全部 CSS 仍分别受原有预算约束；LCP 等运行时预算留待 Q2 验证。
+每个延迟加载块仍受原有预算约束；全部 CSS 的上限在 2.0 由 17,500 调整为 20,500 字节
+（新增命令面板、快捷键列表、侧栏收起、手机底部标签栏、表头排序、卡片与总览双栏布局）。
+LCP 等运行时预算留待 Q2 验证。
 F4、F5、F8、U1 待办：集群列表立即加载后，本次构建单语言为 142,390 字节，双语言为
 163,541 字节；现有双语言检查比提案的单语言预算更严格，仅余 6,459 字节。保留检查及
 测试，在实现共享组件、令牌、图表和框架时规划空间，每项完成后复查两个总量。
@@ -345,7 +349,6 @@ network 插件巡检仍由后续项目完成。
 显示模式 td/th 的 scrollHeight 大于 clientHeight + 1；种类、身份和数量纳入基线，
 像素值仅供报告。hello 开关点击可见 label，按角色断言 checked 状态，截图使用统一
 稳定捕获流程；兼容版基线采用可读的 `gallery-…` / `overview-…` 名称。
-
 
 ### F4 review corrections and follow-ups
 

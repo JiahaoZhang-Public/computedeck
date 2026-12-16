@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- Make the main information lead. Lists and tables sit on cards above a quieter canvas, headline figures are larger, column labels and the cells that only describe a row are quieter than its name and numbers, and the smallest text is one size larger throughout. On wide screens the Overview is a two-column dashboard: what needs attention and the current jobs, with clusters and recent activity beside them.
+- Open anything from one field. Press **⌘K** (**Ctrl K**) or the search button in the top bar and type part of a page, job, machine, source, cluster or action; recent choices come first. Actions include refreshing, adding a source, switching theme, language and density, and copying a link to the current view.
+- Move around from the keyboard: **G** then a letter goes to a page, **/** focuses the page's search, **R** collects now, **[** collapses the sidebar, **J** and **K** step through a list, and **?** lists every shortcut. Shortcuts made of a single key can be switched off in that list or in Settings; **⌘K** always works. A search field's hint is now **/**, and **⌘K** no longer focuses it.
+- Collapse the sidebar to a rail of icons with the button beside the page title; the choice is remembered on the device. The sidebar names its sections: Compute, Manage and Tools.
+- Reach the main pages with a thumb on a phone: Overview, Jobs, Where to run and Activity sit in a bar at the bottom, with **More** for everything else.
+- Sort Jobs, Cloud and machines, cluster nodes and Sources from their column headers. The order is kept in the page link (`sort`, `nsort`) and unknown values always sort last.
+- Use a violet accent for primary actions, links, the current page and the selected row. The dark theme is deeper, with a faint violet tint.
+- Draw focus, selection and controls one way. Every focus ring is the accent; the chosen filter, the palette's active row and switches that are on use the accent like the current page and the selected row; buttons share one shape and a quiet edge, and only fields keep the strong one. A heading that takes focus after you move with the keyboard no longer shows a ring. Text is tinted like the surfaces, with a clearer step between secondary and tertiary text in the light theme, and the light accent is the same violet as the dark one.
+- Keep the search and the health mark in one place in the top bar: a page's own actions now sit before them. On a wide window the health mark says what its number counts.
+- Close the palette on a phone with **Cancel** or by going back. The other language is found by its name in either language (for example `chinese` or `中文`), and a language file that cannot load after an update offers a reload.
+- Use **J** and **K** on every list whose rows open something, including Sources. After **G** and a letter, focus moves to the new page's heading. Sorting by state lists trouble first in any language.
+- Fit a phone better: a figure that opens its sources stays in its line and column, a tap no longer leaves a row highlighted, the search shares its row with one filter, long sums of money fit their cards, and the tab bar's **More** is the one way into the drawer.
+- Show keys as key caps, list the shortcuts in two columns, start bars that are compared from one edge, and give panes, sheets and the palette a short movement from where they open (off when the system asks for reduced motion). Toasts follow the theme instead of inverting it. A theme chosen in another tab is followed at once.
+- Lead a cluster's card with its free GPUs ("20 GPUs free", then "12 of 32 allocated"), and read a node's state in plain words with the same shapes as every other state: Idle, Partly used, Full, Down, Not responding, Not taking jobs, Maintenance or Reserved. The scheduler's own word stays in the tooltip and still matches the search; sorting nodes by state lists trouble first.
+- Answer first on Where to run: the best estimate leads with the cluster and its verdict, then names the login and QoS to use ("login bob · QoS long"). Its reason is one plain sentence with both values, and it no longer cites a figure on which the other option is ahead when that option's access was never checked.
+- Say what a waiting job's typical wait rests on ("from 12 past jobs") and mark a job that has waited past it **Longer than usual**; with too few past jobs it says so in place of a dash. A queue position of one reads "Up to 1 job ahead".
+- Put the command that inspects a failed job directly under what went wrong. **Find another place** is offered for a queued job and for a job the scheduler ended (memory, time limit, node, preemption), not for a program's own exit. Exit codes read "exit 1" or "signal 9" with the scheduler's code in the tooltip; a job the scheduler ended keeps the scheduler's code.
+- Summarize a job array by state in the job list's own words, and step from one of its elements back to the array.
+- Show under each kind of source what it reads when adding one, mark every example in a field as an example ("e.g. cluster-a"), and show that the SSH alias field has suggestions before it is used. Routes say in one line what they are.
+- Start Settings with Appearance, one preference a row with its control on the right. The service's own lines say what they mean: "Off · collects only on Refresh", "SSH aliases in ~/.ssh/config: Not added".
+- Show a quiet dash with the reason beneath it where Usage has no figure, instead of the reason at headline size.
+- Move along a row of filter tabs with the arrow keys, Home and End.
+- Let plugins add actions to the command palette: `commands` in a web plugin's registration lists them while the plugin is on. The field is additive; `WEB_API` stays 1 and earlier versions ignore it.
+
 ## 1.0.0 (2026-11-26)
 
 - First stable release. The configuration format, command line, HTTP API, saved data and plugin interfaces (`PLUGIN_API = 1`, `WEB_API = 1`) of 0.8 carry over unchanged. A plugin that declares an upper bound below 1.0, such as `requires=">=0.3,<0.9"`, must widen it (for example to `<2`) before it loads.

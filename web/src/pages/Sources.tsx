@@ -6,9 +6,10 @@ import { instanceGroupKey } from '../groups';
 import { localized, t } from '../i18n';
 import { driverInfo, fieldValue, primaryField } from '../drivers';
 import { relativeTime } from '../domain';
-import { sourceState } from '../labels';
+import { sourceState, statusRank } from '../labels';
 import { routeHash } from '../routes';
 import { Empty, Panel, Status } from '../ui';
+import { SortHeader, useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
 import { RoutesPanel } from './RoutesPanel';
 
@@ -93,6 +94,15 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     if (targetId) document.getElementById(targetId)?.scrollIntoView({ block: 'start' });
   }, [ctx.group, targetId]);
+  const sort = useSort<{ source: Source; group: Group }>('sort', {
+    name: ({ source, group }) => (group.kind === 'cluster' ? group.label : source.name),
+    type: ({ source, group }) =>
+      localized(driverInfo(ctx.drivers, source.driver, group.kind).label),
+    route: ({ source }) =>
+      source.node && (ctx.nodes.find((item) => item.id === source.node)?.name ?? source.node),
+    success: ({ source }) => Date.parse(source.last_success ?? ''),
+    state: ({ source }) => statusRank(sourceState(source)),
+  });
   if (!collected.length && !manual.length)
     return (
       <>
@@ -112,6 +122,9 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
       </>
     );
   const routeColumn = collected.some((group) => group.sources.some((source) => source.node));
+  const row = (source: Source, group: Group) => (
+    <SourceRow key={source.id} source={source} group={group} routeColumn={routeColumn} ctx={ctx} />
+  );
   return (
     <>
       {collected.length > 0 && (
@@ -120,28 +133,45 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
             <table className="table stack-on-phone meta-on-phone">
               <thead>
                 <tr>
-                  <th>{t('sources.col.name')}</th>
-                  <th className="col-mid panel-hide phone-hide">{t('sources.col.type')}</th>
+                  <SortHeader sort={sort} column="name">
+                    {t('sources.col.name')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="type" className="col-mid panel-hide phone-hide">
+                    {t('sources.col.type')}
+                  </SortHeader>
                   <th>{t('sources.col.connection')}</th>
-                  {routeColumn && <th className="col-low panel-hide">{t('sources.col.route')}</th>}
-                  <th className="num">{t('clusters.col.lastSuccess')}</th>
-                  <th>{t('clusters.col.state')}</th>
+                  {routeColumn && (
+                    <SortHeader sort={sort} column="route" className="col-low panel-hide">
+                      {t('sources.col.route')}
+                    </SortHeader>
+                  )}
+                  <SortHeader sort={sort} column="success" first="desc" className="num">
+                    {t('clusters.col.lastSuccess')}
+                  </SortHeader>
+                  <SortHeader sort={sort} column="state">
+                    {t('clusters.col.state')}
+                  </SortHeader>
                 </tr>
               </thead>
-              {/* A body a group: a link to one cluster or cloud scrolls to its rows. */}
-              {collected.map((group) => (
-                <tbody key={group.key} id={`source-group:${group.key}`} className="source-group">
-                  {group.sources.map((source) => (
-                    <SourceRow
-                      key={source.id}
-                      source={source}
-                      group={group}
-                      routeColumn={routeColumn}
-                      ctx={ctx}
-                    />
-                  ))}
+              {sort.current ? (
+                // A sorted list is one body: its order runs across clusters and clouds.
+                <tbody>
+                  {sort
+                    .rows(
+                      collected.flatMap((group) =>
+                        group.sources.map((source) => ({ source, group })),
+                      ),
+                    )
+                    .map(({ source, group }) => row(source, group))}
                 </tbody>
-              ))}
+              ) : (
+                // A body a group: a link to one cluster or cloud scrolls to its rows.
+                collected.map((group) => (
+                  <tbody key={group.key} id={`source-group:${group.key}`} className="source-group">
+                    {group.sources.map((source) => row(source, group))}
+                  </tbody>
+                ))
+              )}
             </table>
           </div>
         </Panel>

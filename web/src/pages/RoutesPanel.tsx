@@ -11,6 +11,7 @@ import { sshHostHint, useSshHosts } from '../sshHosts';
 import { Panel } from '../ui';
 import { StatusLabel } from '../ui/Status';
 import type { Ctx } from './shared';
+import { where } from './util';
 
 const STATUS: Record<CollectionNode['status'], string> = {
   ok: 'ready',
@@ -104,7 +105,7 @@ function RouteEditor({
             name="ssh_alias"
             list="route-ssh-hosts"
             defaultValue={node?.ssh_alias ?? ''}
-            placeholder="lab-gateway"
+            placeholder={t('common.example', { value: 'lab-gateway' })}
             pattern="[a-zA-Z0-9][a-zA-Z0-9._-]*"
             required
           />
@@ -122,7 +123,7 @@ function RouteEditor({
             <input
               name="command"
               defaultValue={node?.command ?? 'computedeck'}
-              placeholder="~/.local/bin/computedeck"
+              placeholder={t('common.example', { value: '~/.local/bin/computedeck' })}
             />
           </label>
         )}
@@ -238,6 +239,8 @@ export function RoutesPanel({ ctx, onChange }: { ctx: Ctx; onChange: () => Promi
       }
     >
       {confirmation}
+      {/* One line on what a route is; each kind explains itself in the editor. */}
+      <p className="panel-note">{t('routes.hint', { where: where(ctx) })}</p>
       {editing && !ctx.demo && (
         <RouteEditor
           key={editing.node?.id ?? 'new'}

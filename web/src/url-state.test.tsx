@@ -9,7 +9,7 @@ import { registerWebPlugin } from './plugins';
 import { api } from './api';
 import { setLocale, t } from './i18n';
 import { jobElapsed, jobReason, jobWaiting } from './jobFacts';
-import { failureExplanation } from './failures';
+import { exitCode, failureExplanation } from './failures';
 import { relativeTime } from './domain';
 import { serverDashboard, serverDemo } from './test-server';
 import { routeParams, setRouteParams } from './useRouteParam';
@@ -162,7 +162,8 @@ it('links to a failed attempt separately from the current job list', async () =>
   expect(callout.querySelector('p:last-child')?.textContent).toBe(jobReason(failed, driver)!.next);
   expect(dialog.textContent).not.toContain('What happened');
   expect(dialog.textContent).not.toContain('Next step');
-  expect(dialog.textContent).toContain(failed.exit_code!);
+  // The exit as the list shows it: in words, or the scheduler's own code for a job it ended.
+  expect(dialog.querySelector('.figures')!.textContent).toContain(exitCode(failed).text);
   // A scheduler code, when reported, sits beside the state in the header, not in the body.
   expect(dialog.querySelector('.drawer-code')?.textContent ?? null).toBe(failed.reason || null);
 });
@@ -274,6 +275,14 @@ it.each(['en', 'zh-CN'] as const)(
         .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
     );
     expect(routeParams().get('job')).toBe(data.jobs[0].id);
+    // From an element, one button leads back to its array.
+    const back = [
+      ...container.querySelectorAll<HTMLButtonElement>('.drawer .drawer-actions button'),
+    ].filter((item) => item.textContent === t('drawer.array'));
+    expect(back).toHaveLength(1);
+    await act(async () => back[0].click());
+    expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
+    expect(routeParams().get('job')).toBeNull();
   },
 );
 
@@ -319,8 +328,12 @@ it('restores the array drawer, follows live membership, and explains a missing a
   data = serverDashboard({ ...data, jobs: [{ ...example, name: 'Updated sweep' }] });
   await act(async () => vi.advanceTimersByTimeAsync(10000));
   expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(1);
-  expect(container.querySelector('.array-detail > p')?.textContent).toBe(
+  // The pane is named by how many elements it lists; its text leads with their states.
+  expect(container.querySelector('.array-detail')?.getAttribute('aria-label')).toBe(
     t('jobs.array.elements', { count: 1 }),
+  );
+  expect(container.querySelector('.array-detail > .figures')?.textContent).toBe(
+    `${t('status.RUNNING')}1`,
   );
   expect(container.querySelector('#detail-title')?.textContent).toContain('Updated sweep');
   data = serverDashboard({ ...data, jobs: [] });
@@ -920,12 +933,10 @@ it.each(['jobs?state=pending', 'cloud?q=box'])(
       check(i);
       expect(rows[i].scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
     }
-    for (const modifier of ['ctrlKey', 'metaKey']) {
-      container.querySelector<HTMLElement>('#detail-title')!.focus();
-      await act(async () =>
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', [modifier]: true })),
-      );
-      expect(document.activeElement).toBe(container.querySelector('main .search input'));
-    }
+    container.querySelector<HTMLElement>('#detail-title')!.focus();
+    await act(async () =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', cancelable: true })),
+    );
+    expect(document.activeElement).toBe(container.querySelector('main .search input'));
   },
 );

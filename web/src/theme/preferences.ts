@@ -53,4 +53,51 @@ export function saveDensity(density: Density) {
 export function initializeAppearance() {
   applyTheme(readTheme());
   document.documentElement.dataset.density = readDensity();
+  document.documentElement.dataset.sidebar = readSidebarCollapsed() ? 'collapsed' : 'expanded';
+  // Another tab changed the look: follow it, so what is shown is what is stored.
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'computedeck.theme') {
+      applyTheme(readTheme());
+      window.dispatchEvent(new Event(THEME_EVENT));
+    } else if (event.key === 'computedeck.density')
+      document.documentElement.dataset.density = readDensity();
+  });
+}
+
+/** The desktop sidebar: full, or a rail of icons that leaves the tables more room. */
+export function readSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem('computedeck.sidebar') === 'collapsed';
+  } catch {
+    return false;
+  }
+}
+export function saveSidebarCollapsed(collapsed: boolean) {
+  document.documentElement.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
+  try {
+    localStorage.setItem('computedeck.sidebar', collapsed ? 'collapsed' : 'expanded');
+  } catch {
+    /* Keep the choice for this page even without storage. */
+  }
+}
+
+/**
+ * Shortcuts made of one plain key (G then J, R, ?). They can be switched off on a device where
+ * speech input or another tool types characters; shortcuts with a modifier always work.
+ */
+export function readKeyShortcuts(): boolean {
+  try {
+    return localStorage.getItem('computedeck.shortcuts') !== 'off';
+  } catch {
+    return true;
+  }
+}
+export const SHORTCUTS_EVENT = 'computedeck:shortcuts';
+export function saveKeyShortcuts(enabled: boolean) {
+  try {
+    localStorage.setItem('computedeck.shortcuts', enabled ? 'on' : 'off');
+  } catch {
+    /* Without storage the default applies again on the next visit. */
+  }
+  window.dispatchEvent(new Event(SHORTCUTS_EVENT));
 }

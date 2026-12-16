@@ -31,8 +31,10 @@ needs no administrator access and no agent on the clusters.
   connection checks that name the step and the machine that failed.
 - **Sources you cannot reach directly.** Reach a cluster through a jump host or a
   collection machine, so ComputeDeck can run on your laptop. Add-source forms suggest
-  host aliases from your `~/.ssh/config`. The interface is in English and Chinese, on a
-  desktop or a phone.
+  host aliases from your `~/.ssh/config`.
+- **Quick to get around.** Press ⌘K (Ctrl K) and type part of a job, machine, cluster,
+  page or action to open it; `?` lists the keyboard shortcuts. The interface is in English
+  and Chinese, light or dark, on a desktop or a phone.
 
 <table>
   <tr>
@@ -147,6 +149,8 @@ and Team messages tools start switched off.
 
 ## Roadmap
 
+- **In progress:** a command palette, keyboard shortcuts, a sidebar that folds to a rail,
+  sortable tables, a phone tab bar and pages where the main figure leads.
 - **1.0:** the first stable release: one table of sources, a shorter path from a
   request to a place to run it, and an interface with fewer words on every page.
 - **0.8:** routes through a jump host or collection machine so ComputeDeck
@@ -155,8 +159,8 @@ and Team messages tools start switched off.
   checked in CI.
 - **Next:** the first tagged release with a wheel on the Releases page, then PyPI once
   Trusted Publishing is set up; the first release of the official plugins.
-- **Later:** a command palette and one place to add and repair connections; beta
-  integrations graduate after testing on live systems.
+- **Later:** one place to add and repair connections; beta integrations graduate after
+  testing on live systems.
 
 Plans may change. Past releases are in the [changelog](CHANGELOG.md).
 
@@ -165,7 +169,7 @@ Plans may change. Past releases are in the [changelog](CHANGELOG.md).
 | Term | Meaning |
 |---|---|
 | Source | One connection that is collected: a cluster login, a cloud API account or an SSH machine. |
-| Cluster or platform | A group of resources under **Clusters & clouds** and in the group filter. |
+| Cluster or platform | A group of resources: a row under **Clusters & clouds** on the Overview, a card on **Clusters** or a platform on **Cloud and machines**, and a choice in the group filter. |
 | Route | How ComputeDeck reaches a source: directly from this computer, through a jump host, or collected by a collection machine. A routed login names its route in the **Route** column. |
 | Jump host | A machine your SSH connections pass through, as with `ssh -J`. Nothing is installed on it; your keys and SSH configuration are used. |
 | Collection machine | A machine with ComputeDeck installed that collects sources for you with its own keys, credentials and network. |

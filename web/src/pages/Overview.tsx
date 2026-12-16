@@ -1,6 +1,7 @@
 import { ClockText } from '../data/ClockText';
 import { useId, useState } from 'react';
-import { X } from 'lucide-react';
+import { ChevronRight, Cloud, Server, Terminal, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { Attention } from '../types';
 import { UnmeasuredLinks } from './UnmeasuredLinks';
 import { attentionText } from '../health';
@@ -98,66 +99,73 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
           }
         />
       </div>
-      <AttentionSection ctx={ctx} issues={issues} />
-      <Panel
-        title={
-          <>
-            {t('overview.jobs')}
-            {/* A partial count is its own trigger: it opens whose jobs are not counted. */}
-            <span className="count">
-              {missingJobs.length > 0 && allJobs.length > 0 ? (
-                <JobsMissingNote
-                  ctx={ctx}
-                  missing={missingJobs}
-                  staleRows={visibleJobs.some((job) => stale.has(job.source_id))}
-                  staleCount={visibleJobs.filter((job) => stale.has(job.source_id)).length}
-                  value={jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)}
-                />
-              ) : (
-                jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)
-              )}
-            </span>
-          </>
-        }
-        actions={
-          <a className="link" href={routeHash('jobs')}>
-            {t('overview.allJobs')}
-          </a>
-        }
-      >
-        <JobsTable
-          jobs={jobRows}
-          groups={ctx.groups}
-          onOpen={ctx.openJob}
-          onOpenArray={ctx.openArray}
-          stale={stale}
-          empty={
-            missingJobs.length ? (
-              <JobsNotCollected
-                groups={ctx.groups}
-                missing={missingJobs}
-                partial={hasClusters && missingJobs.length < clusterLogins}
-              />
-            ) : (
-              <Empty
-                title={t('overview.jobs.empty')}
-                text={hasClusters ? undefined : t('overview.jobs.emptyHint')}
-              />
-            )
-          }
-        />
-      </Panel>
-      <ActivityTeaser key={String(demo)} ctx={ctx} />
-      <Panel
-        title={t('overview.sources')}
-        actions={
-          <a className="link" href={routeHash('sources')}>
-            {t('overview.manageSources')}
-          </a>
-        }
-      >
-        <GroupsTable ctx={ctx} />
-      </Panel>
+      {/* What needs you and what is running lead; capacity and history sit beside them. */}
+      <div className="overview-grid">
+        <div className="overview-main">
+          <AttentionSection ctx={ctx} issues={issues} />
+          <Panel
+            title={
+              <>
+                {t('overview.jobs')}
+                {/* A partial count is its own trigger: it opens whose jobs are not counted. */}
+                <span className="count">
+                  {missingJobs.length > 0 && allJobs.length > 0 ? (
+                    <JobsMissingNote
+                      ctx={ctx}
+                      missing={missingJobs}
+                      staleRows={visibleJobs.some((job) => stale.has(job.source_id))}
+                      staleCount={visibleJobs.filter((job) => stale.has(job.source_id)).length}
+                      value={jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)}
+                    />
+                  ) : (
+                    jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)
+                  )}
+                </span>
+              </>
+            }
+            actions={
+              <a className="link" href={routeHash('jobs')}>
+                {t('overview.allJobs')}
+              </a>
+            }
+          >
+            <JobsTable
+              jobs={jobRows}
+              groups={ctx.groups}
+              onOpen={ctx.openJob}
+              onOpenArray={ctx.openArray}
+              stale={stale}
+              empty={
+                missingJobs.length ? (
+                  <JobsNotCollected
+                    groups={ctx.groups}
+                    missing={missingJobs}
+                    partial={hasClusters && missingJobs.length < clusterLogins}
+                  />
+                ) : (
+                  <Empty
+                    title={t('overview.jobs.empty')}
+                    text={hasClusters ? undefined : t('overview.jobs.emptyHint')}
+                  />
+                )
+              }
+            />
+          </Panel>
+        </div>
+        <div className="overview-side">
+          <Panel
+            title={t('overview.sources')}
+            actions={
+              <a className="link" href={routeHash('sources')}>
+                {t('overview.manageSources')}
+              </a>
+            }
+          >
+            <GroupsTable ctx={ctx} />
+          </Panel>
+          <ActivityTeaser key={String(demo)} ctx={ctx} />
+        </div>
+      </div>
       {asides.map((plugin) => {
         const Aside = plugin.overview!;
         return (
@@ -284,24 +292,28 @@ function SetupGuide({ ctx }: { ctx: Ctx }) {
   const ssh = ctx.drivers.some((driver) => driver.name === 'ssh');
   const choices: {
     key: string;
+    icon: LucideIcon;
     title: string;
     text: string;
     open: () => void;
   }[] = [
     {
       key: 'cluster',
+      icon: Server,
       title: t('setup.cluster'),
       text: names('cluster'),
       open: () => ctx.configure(undefined, { kind: 'cluster' }),
     },
     {
       key: 'cloud',
+      icon: Cloud,
       title: t('setup.cloud'),
       text: names('cloud'),
       open: () => ctx.configure(undefined, { kind: 'cloud' }),
     },
     {
       key: 'machine',
+      icon: Terminal,
       title: t('setup.machine'),
       text: t('setup.machineHint'),
       // Without the SSH driver a machine can still be entered by hand.
@@ -315,8 +327,10 @@ function SetupGuide({ ctx }: { ctx: Ctx }) {
       <div className="type-cards setup-cards">
         {choices.map((choice) => (
           <button key={choice.key} className="type-card" onClick={choice.open}>
+            <choice.icon size={20} strokeWidth={1.75} aria-hidden="true" />
             <strong>{choice.title}</strong>
             <span>{choice.text}</span>
+            <ChevronRight className="go" size={16} aria-hidden="true" />
           </button>
         ))}
       </div>

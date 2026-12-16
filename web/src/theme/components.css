@@ -96,6 +96,11 @@
     min-height: 44px !important;
     min-width: 44px !important;
   }
+  /* A figure that opens its sources keeps the full target but stays in its line and column. */
+  button.partial {
+    margin-block: -12px;
+    text-align: inherit;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

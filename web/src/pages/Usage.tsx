@@ -33,6 +33,8 @@ const RANGES = [
   { value: '7d', hours: 168 },
   { value: '30d', hours: 720 },
 ];
+/** A figure that is not there: a quiet dash, so the largest type never announces missing data. */
+const NONE = <span className="muted">—</span>;
 
 export function UsagePage({ ctx }: { ctx: Ctx }) {
   const { data, demo, groups } = ctx;
@@ -44,7 +46,7 @@ export function UsagePage({ ctx }: { ctx: Ctx }) {
     RANGES.find((item) => item.value === range)?.hours ??
     { '24': 24, '72': 168, '168': 168, '3d': 168 }[range] ??
     24;
-  const pct = (value: number | null) => (value == null ? '—' : Math.round(value));
+  const pct = (value: number | null) => (value == null ? NONE : Math.round(value));
   const activeGroups = groups.filter(
     (group) => group.sources.some((source) => source.enabled) || !group.sources.length,
   );
@@ -87,7 +89,7 @@ export function UsagePage({ ctx }: { ctx: Ctx }) {
         />
       </div>
       {spend?.applies && Object.keys(spend.rates).length > 0 && (
-        <div className="stats">
+        <div className="stats money">
           {Object.entries(spend.rates).flatMap(([currency, rate], _, all) => {
             const suffix = all.length > 1 ? ` · ${currency}` : '';
             const partial = !!spend.unpriced.length;
@@ -571,29 +573,31 @@ export function UsageHistory({
         : coverage(gpu ? { ...value, observed: value.gpuObserved } : value, seconds);
   return (
     <div className="usage-history">
-      <div className="stats">
+      <div className="stats money">
         {totals.flatMap((total, index) => {
           const label = t(index ? 'usage.sevenDays' : 'usage.today');
           const note = coverage(
             total,
             (weekEnd - (index ? weekEnd - 168 * HOUR : today.getTime())) / 1000,
           );
-          return (currencies.length ? currencies : ['']).map((currency) => (
-            <Stat
-              key={`${index}-${currency}`}
-              label={currencies.length > 1 ? `${label} · ${currency}` : label}
-              value={
-                // A period that was not observed in full: the figure opens how much was.
-                <UnmeasuredLinks
-                  value={currency ? spendText(total, currency) : emptySpend(total)}
-                  items={[]}
-                  ctx={ctx}
-                  label={note && total.observed > 0 ? note : undefined}
-                  note={note && total.observed > 0 ? note : undefined}
-                />
-              }
-            />
-          ));
+          // A period that was not observed in full: its figure or reason opens how much was.
+          const partly = note && total.observed > 0 ? note : undefined;
+          const opening = (value: string) => (
+            <UnmeasuredLinks value={value} items={[]} ctx={ctx} label={partly} note={partly} />
+          );
+          return (currencies.length ? currencies : ['']).map((currency) => {
+            // Without a figure the tile shows a quiet dash; why is the small line beneath it.
+            const gap =
+              currency && total.observed && total.spendKnown ? undefined : emptySpend(total);
+            return (
+              <Stat
+                key={`${index}-${currency}`}
+                label={currencies.length > 1 ? `${label} · ${currency}` : label}
+                value={gap ? NONE : opening(spendText(total, currency))}
+                hint={gap && opening(gap)}
+              />
+            );
+          });
         })}
       </div>
       {range && <div className="usage-range">{range}</div>}

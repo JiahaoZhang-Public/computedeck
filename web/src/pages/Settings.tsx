@@ -5,7 +5,15 @@ import { errorText, isLocale, locales, t } from '../i18n';
 import { relativeTime } from '../domain';
 import { readClock, saveClock, type Clock } from '../format';
 import { Panel, Status } from '../ui';
-import { readTheme, readDensity, saveTheme, saveDensity, THEME_EVENT } from '../theme/preferences';
+import {
+  readTheme,
+  readDensity,
+  saveKeyShortcuts,
+  saveTheme,
+  saveDensity,
+  THEME_EVENT,
+} from '../theme/preferences';
+import { useKeyShortcuts } from '../shortcuts';
 import type { Theme, Density } from '../theme/preferences';
 import type { Ctx } from './shared';
 
@@ -16,6 +24,8 @@ export function SettingsPage({ ctx }: { ctx: Ctx }) {
   return (
     // One column of sections: a heading, then each field's label over its control.
     <div className="settings">
+      {/* What a newcomer changes first leads; thresholds and the service follow. */}
+      <AppearanceSettings ctx={ctx} />
       {panels.map((plugin) => {
         const Settings = plugin.settings!;
         return (
@@ -28,10 +38,9 @@ export function SettingsPage({ ctx }: { ctx: Ctx }) {
         key={`${data.low_use_settings?.threshold}:${data.low_use_settings?.window_minutes}`}
         ctx={ctx}
       />
-      <AppearanceSettings ctx={ctx} />
       <Panel>
         <div className="setting-row">
-          <span>{t('settings.ssh')}</span>
+          <span>{t('settings.sshAliases')}</span>
           <button className="button" onClick={() => void ctx.showSSH()}>
             {remote ? t('settings.ssh.previewDownload') : t('settings.ssh.preview')}
           </button>
@@ -69,15 +78,17 @@ export function SettingsPage({ ctx }: { ctx: Ctx }) {
           </div>
           <div>
             <dt>{t('settings.service.polling')}</dt>
-            <dd>{health ? (health.polling ? t('common.on') : t('common.off')) : '—'}</dd>
+            <dd>
+              {health ? (health.polling ? t('common.on') : t('settings.service.pollingOff')) : '—'}
+            </dd>
           </div>
           <div>
             <dt>{t('settings.service.include')}</dt>
             <dd>
               {health
                 ? health.ssh_installed
-                  ? t('common.installed')
-                  : t('common.notInstalled')
+                  ? t('settings.service.includeOn')
+                  : t('settings.service.includeOff')
                 : '—'}
             </dd>
           </div>
@@ -193,6 +204,7 @@ function AppearanceSettings({ ctx }: { ctx: Ctx }) {
   }, []);
   const [density, setDensity] = useState(readDensity);
   const [clock, setClock] = useState(readClock);
+  const shortcuts = useKeyShortcuts();
   return (
     <Panel title={t('settings.appearance')}>
       <div className="setting-row">
@@ -209,6 +221,25 @@ function AppearanceSettings({ ctx }: { ctx: Ctx }) {
           {(['system', 'light', 'dark'] as const).map((value) => (
             <option key={value} value={value}>
               {t(`settings.theme.${value}`)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="setting-row">
+        <label htmlFor="settings-language">{t('settings.language')}</label>
+        <select
+          id="settings-language"
+          className="select"
+          aria-label={t('settings.language')}
+          value={ctx.pendingLocale ?? ctx.locale}
+          aria-busy={!!ctx.pendingLocale}
+          onChange={(event) => {
+            if (isLocale(event.target.value)) ctx.changeLocale(event.target.value);
+          }}
+        >
+          {locales.map((item) => (
+            <option key={item.value} value={item.value}>
+              {item.label}
             </option>
           ))}
         </select>
@@ -250,23 +281,17 @@ function AppearanceSettings({ ctx }: { ctx: Ctx }) {
         </select>
       </div>
       <div className="setting-row">
-        <label htmlFor="settings-language">{t('settings.language')}</label>
+        <label htmlFor="appearance-shortcuts">{t('shortcuts.single')}</label>
         <select
-          id="settings-language"
-          className="select"
-          aria-label={t('settings.language')}
-          value={ctx.pendingLocale ?? ctx.locale}
-          aria-busy={!!ctx.pendingLocale}
-          onChange={(event) => {
-            if (isLocale(event.target.value)) ctx.changeLocale(event.target.value);
-          }}
+          id="appearance-shortcuts"
+          aria-describedby="appearance-shortcuts-hint"
+          value={shortcuts ? 'on' : 'off'}
+          onChange={(event) => saveKeyShortcuts(event.target.value === 'on')}
         >
-          {locales.map((item) => (
-            <option key={item.value} value={item.value}>
-              {item.label}
-            </option>
-          ))}
+          <option value="on">{t('common.on')}</option>
+          <option value="off">{t('common.off')}</option>
         </select>
+        <small id="appearance-shortcuts-hint">{t('shortcuts.singleHint')}</small>
       </div>
     </Panel>
   );

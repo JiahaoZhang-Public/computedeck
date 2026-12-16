@@ -101,8 +101,8 @@ class LambdaCloudDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Lambda Cloud", "zh-CN": "Lambda Cloud"},
         description={
-            "en": "Instances, prices and SSH endpoints from the Lambda Cloud API.",
-            "zh-CN": "通过 Lambda Cloud API 读取实例、单价和 SSH 端点。",
+            "en": "Instances and their prices.",
+            "zh-CN": "实例和单价。",
         },
         details={
             "en": "Lists instances with an API key that the service on {where} can read. "
