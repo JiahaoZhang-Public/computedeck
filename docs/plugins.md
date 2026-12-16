@@ -36,6 +36,12 @@ below 1.0, such as `requires=">=0.3,<0.9"`, does not load on 1.0 until the bound
 widened (for example `requires=">=0.3,<2"`, with the matching pip dependency and
 marketplace entry), after testing against 1.0.
 
+ComputeDeck 2.0 also keeps `PLUGIN_API = 1` and `WEB_API = 1`: it changes the interface, not
+the contracts. A plugin whose upper bound is below 2.0, such as `requires=">=0.3,<2"`,
+does not load on 2.0 until the bound is widened (for example `requires=">=0.3,<3"`, with
+the matching pip dependency and marketplace entry), after testing against 2.0. A plugin
+made with `computedeck plugin new` on 2.0 is given `<3`.
+
 The 0.7 additions are optional per-GPU readings, run-start and spend fields,
 [usage rollups](#observed-usage-rollups-07),
 [low-use hints and settings](#low-gpu-use-additions-07), Slurm queue estimates,

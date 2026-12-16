@@ -149,8 +149,9 @@ and Team messages tools start switched off.
 
 ## Roadmap
 
-- **In progress:** a command palette, keyboard shortcuts, a sidebar that folds to a rail,
-  sortable tables, a phone tab bar and pages where the main figure leads.
+- **2.0:** a command palette and keyboard shortcuts, a sidebar that folds to a rail, sortable
+  tables, a phone tab bar, pages where the main figure leads, repeated failures as one row,
+  usage by login and a next step for every failing source.
 - **1.0:** the first stable release: one table of sources, a shorter path from a
   request to a place to run it, and an interface with fewer words on every page.
 - **0.8:** routes through a jump host or collection machine so ComputeDeck

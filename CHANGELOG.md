@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-16)
 
+- A new way to move through the interface, on the same service. The configuration format, command line, saved data and plugin interfaces (`PLUGIN_API = 1`, `WEB_API = 1`) of 1.0 carry over unchanged, and the HTTP API only gains opt-in fields. A plugin that declares an upper bound below 2.0, such as `requires=">=0.3,<2"`, must widen it (for example to `<3`) before it loads.
 - Make the main information lead. Lists and tables sit on cards above a quieter canvas, headline figures are larger, column labels and the cells that only describe a row are quieter than its name and numbers, and the smallest text is one size larger throughout. On wide screens the Overview is a two-column dashboard: what needs attention and the current jobs, with clusters and recent activity beside them.
 - Open anything from one field. Press **⌘K** (**Ctrl K**) or the search button in the top bar and type part of a page, job, machine, source, cluster or action; recent choices come first. Actions include refreshing, adding a source, switching theme, language and density, and copying a link to the current view.
 - Move around from the keyboard: **G** then a letter goes to a page, **/** focuses the page's search, **R** collects now, **[** collapses the sidebar, **J** and **K** step through a list, and **?** lists every shortcut. Shortcuts made of a single key can be switched off in that list or in Settings; **⌘K** always works. A search field's hint is now **/**, and **⌘K** no longer focuses it.
