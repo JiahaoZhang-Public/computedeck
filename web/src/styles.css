@@ -433,6 +433,10 @@ kbd,
 .health-row a {
   font-size: 13px;
 }
+/* What failed and what to do read as text; the times after them stay quiet. */
+.health-row .lead {
+  color: var(--text);
+}
 @media (max-width: 1280px) {
   .health-pill {
     max-width: 240px;

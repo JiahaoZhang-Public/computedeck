@@ -111,6 +111,13 @@ export function Layers({
           busy={refreshing || needsToken}
           refresh={refresh}
           close={() => setHealthOpen(false)}
+          nodes={nodes}
+          server={remote ? serverName : undefined}
+          configure={(source) => {
+            // Example data answers with why nothing opens; the panel stays for that.
+            if (!demo) setHealthOpen(false);
+            configure(source);
+          }}
           addSource={
             !demo && !needsToken && data && data.sources.length === 0
               ? () => {
@@ -262,6 +269,7 @@ export function Layers({
                 pause={() => ctx.pauseSource(diagnosisSource)}
                 snooze={snoozeItems(ctx, diagnosisSource.id)}
                 nodes={ctx.nodes}
+                server={remote ? serverName : undefined}
                 close={() => setModal(null)}
                 collecting={data?.collecting?.includes(diagnosisSource.id)}
                 demo={demo}

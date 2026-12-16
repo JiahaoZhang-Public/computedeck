@@ -9,6 +9,8 @@ import { dateTime, money } from './domain';
 import { driverInfo, fieldValue, primaryField } from './drivers';
 import { formatMessage, localized, t } from './i18n';
 import { sourceState } from './labels';
+import { sourceFailure } from './sourceHelp';
+import { NextStepLine } from './ui/NextStepLine';
 import { LazyMenuButton } from './pages/LazyMenu';
 import { Status } from './ui';
 import type { CollectionNode, DriverInfo, Source } from './types';
@@ -23,6 +25,7 @@ export function SourceDiagnosis({
   demo,
   drivers,
   nodes = [],
+  server,
   collecting = false,
   configure,
   addLogin,
@@ -36,6 +39,8 @@ export function SourceDiagnosis({
   demo: boolean;
   drivers: DriverInfo[];
   nodes?: CollectionNode[];
+  /** The service's machine, when this page is open on another one. */
+  server?: string;
   collecting?: boolean;
   configure?: () => void;
   /** A cluster takes further logins; the form opens with this cluster filled in. */
@@ -59,6 +64,7 @@ export function SourceDiagnosis({
   const reference = primary ? fieldValue(source, primary.key) : '';
   const route = nodes.find((node) => node.id === source.node);
   const busy = active || !!inFlight[source.id];
+  const step = sourceFailure(source, nodes, server)?.step;
   const menu = [
     ...(collect
       ? [
@@ -159,7 +165,11 @@ export function SourceDiagnosis({
                 <div className="callout red">
                   <p className="lead">{why}</p>
                   {/* The error is the scheduler's or SSH's own words; this is what to do with it. */}
-                  <p>{t('sources.errorNext')}</p>
+                  {step ? (
+                    <NextStepLine step={step} edit={configure} />
+                  ) : (
+                    <p>{t('sources.errorNext')}</p>
+                  )}
                 </div>
               )
             );

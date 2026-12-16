@@ -49,6 +49,11 @@ step explains what to check next. A suggested SSH command runs `true` only. Conf
 host key with its administrator before updating `known_hosts`; do not disable host checks.
 Closing the diagnosis cancels the active request. Opening the diagnosis alone runs no checks.
 
+For an error with a known fix, the health panel and the source's details name the next step
+under the error, before any check is run: the `ssh <alias>` login to repeat once in a terminal
+(through the source's route when it has one), where an unreadable key belongs, or a link to
+the settings that need correcting. The remote's own words stay behind the error line.
+
 Use **Edit connection or credential reference** to change the source. Update the secret in
 its configured credential store; the dashboard only stores the reference. A successful
 reference lookup proves that the service can read it, not that the provider accepts it.
@@ -57,4 +62,5 @@ After saving, the form waits for a new collection and reports that result separa
 
 中文：连接检查逐步显示结果，失败步骤提供对应建议。密码或密钥在其原有存储中更新，
 来源只保存引用。保存配置、读取凭据、认证成功与采集恢复是不同结果；修改后以新一轮采集
-为准。关闭诊断会取消当前检查，打开诊断本身不会发起连接。
+为准。关闭诊断会取消当前检查，打开诊断本身不会发起连接。已知原因的错误会在健康面板和来源详情中
+直接给出下一步，例如在终端运行一次 `ssh <别名>`。

@@ -2,13 +2,43 @@ import { ClockText } from './data/ClockText';
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import { dateTime, relativeTime } from './domain';
-import { formatMessage, t } from './i18n';
+import { t } from './i18n';
 import { groupsOf, sourceLabel } from './groups';
 import { collectionOverdue, computeHealth, nextAttemptText } from './health';
 import { Status } from './ui';
+import { NextStepLine } from './ui/NextStepLine';
+import { sourceFailure } from './sourceHelp';
 import { Popover } from './layers/Popover';
 import { captureOpener } from './layers/stack';
-import type { Dashboard } from './types';
+import type { CollectionNode, Dashboard, Source } from './types';
+
+/** What failed, then what to do; the remote's own words stay one click away. */
+function Failure({
+  failure,
+  edit,
+  leave,
+}: {
+  failure: ReturnType<typeof sourceFailure>;
+  edit?: () => void;
+  leave: () => void;
+}) {
+  if (!failure) return null;
+  return (
+    <>
+      {failure.detail ? (
+        <details>
+          <summary>{failure.line || t('health.details')}</summary>
+          <p>{failure.detail}</p>
+        </details>
+      ) : (
+        <p className="lead">{failure.line}</p>
+      )}
+      {failure.step && (
+        <NextStepLine step={failure.step} className="lead" edit={edit} leave={leave} />
+      )}
+    </>
+  );
+}
 
 export function HealthPanel({
   state,
@@ -17,6 +47,9 @@ export function HealthPanel({
   refresh,
   close,
   addSource,
+  nodes,
+  server,
+  configure,
 }: {
   state: ReturnType<typeof computeHealth>;
   data: Dashboard | null;
@@ -24,6 +57,11 @@ export function HealthPanel({
   refresh: (sourceId?: string) => Promise<void>;
   close: () => void;
   addSource?: () => void;
+  /** Routes, for the command that repeats a routed source's login. */
+  nodes?: CollectionNode[];
+  /** The service's machine, when this page is open on another one. */
+  server?: string;
+  configure?: (source: Source) => void;
 }) {
   const [anchor] = useState(() => captureOpener() ?? document.body);
   const groups = groupsOf(data ?? { sources: [], instances: [] });
@@ -42,6 +80,11 @@ export function HealthPanel({
         <strong>{sourceLabel(groups, source)}</strong>
         <Status state={sourceStatus} />
       </div>
+      <Failure
+        failure={sourceFailure(source, nodes, server)}
+        edit={configure && (() => configure(source))}
+        leave={close}
+      />
       <p title={source.last_success ?? ''}>
         <ClockText>
           {() =>
@@ -73,12 +116,6 @@ export function HealthPanel({
               ` · ${t('health.backoff', { count: source.failures })}`}
           </p>
         )}
-      {source.error && (
-        <details>
-          <summary>{t('health.details')}</summary>
-          <p>{formatMessage(source.error)}</p>
-        </details>
-      )}
       {(['jobs', 'nodes', 'instances'] as const)
         .filter((inventory) => !source.capabilities.includes(inventory))
         .map((inventory) => {
