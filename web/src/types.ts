@@ -557,3 +557,10 @@ export interface UsageRollups {
     >;
   }[];
 }
+
+/** Opt-in breakdowns of the same range, in the rollup shape: `groups` is keyed by a login
+ * (a source id, or a platform key for machines without one) or by "cluster/account". */
+export interface UsageBreakdowns {
+  login: UsageRollups;
+  account: UsageRollups;
+}

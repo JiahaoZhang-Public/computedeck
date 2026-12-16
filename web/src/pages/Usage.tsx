@@ -15,12 +15,12 @@ import {
   runDuration,
   runningHours,
 } from '../domain';
-import { findGroup } from '../groups';
+import { findGroup, sourceLabel } from '../groups';
 import { Chips, Empty, Panel, RankedBars, Stat } from '../ui';
 import { setRouteParams, useRouteParam } from '../useRouteParam';
 import { usageDays, usageTotal, mergeUnrecordedDays } from '../usage';
 import type { UsageTotal } from '../usage';
-import type { Instance, UsageRollups } from '../types';
+import type { Instance, UsageBreakdowns, UsageRollups } from '../types';
 import type { ChartData } from '../chart/types';
 import { absoluteTime } from '../format';
 import { HistoryPanel } from './HistoryPanel';
@@ -204,39 +204,37 @@ export function UsagePage({ ctx }: { ctx: Ctx }) {
           <Empty title={spend?.unpriced.length ? t('status.unknown') : t('cost.none')} />
         )}
       </Panel>
-      <Panel title={t('usage.overRange')}>
-        <UsageRange
-          key={String(demo)}
-          ctx={ctx}
-          hours={hours}
-          range={
-            // A time range is a small segmented control, beside the tables it governs: the
-            // today and seven-day totals above it keep their own periods.
-            <div className="segmented">
-              <Chips
-                label={t('chart.range')}
-                value={String(hours)}
-                onChange={(value) =>
-                  setRouteParams({
-                    range: RANGES.find((item) => item.hours === Number(value))!.value,
-                    end: null,
-                  })
-                }
-                options={RANGES.map((item) => ({
-                  value: String(item.hours),
-                  label: t(
-                    item.hours === 24
-                      ? 'chart.range.day'
-                      : item.hours === 168
-                        ? 'chart.range.week'
-                        : 'usage.month',
-                  ),
-                }))}
-              />
-            </div>
-          }
-        />
-      </Panel>
+      <UsageRange
+        key={String(demo)}
+        ctx={ctx}
+        hours={hours}
+        range={
+          // A time range is a small segmented control in the heading of the section it
+          // governs: the today and seven-day totals sit above that section, with their own periods.
+          <div className="segmented">
+            <Chips
+              label={t('chart.range')}
+              value={String(hours)}
+              onChange={(value) =>
+                setRouteParams({
+                  range: RANGES.find((item) => item.hours === Number(value))!.value,
+                  end: null,
+                })
+              }
+              options={RANGES.map((item) => ({
+                value: String(item.hours),
+                label: t(
+                  item.hours === 24
+                    ? 'chart.range.day'
+                    : item.hours === 168
+                      ? 'chart.range.week'
+                      : 'usage.month',
+                ),
+              }))}
+            />
+          </div>
+        }
+      />
     </>
   );
 }
@@ -302,7 +300,7 @@ function InstanceCosts({ ctx, items }: { ctx: Ctx; items: Instance[] }) {
 }
 
 /** Part of a period was not observed: a mark on the figure, its share in the name. */
-type HistoryResponse = { chart?: ChartData; rollups: UsageRollups };
+type HistoryResponse = { chart?: ChartData; rollups: UsageRollups; breakdowns?: UsageBreakdowns };
 
 function UsageRange({ ctx, hours, range }: { ctx: Ctx; hours: number; range: ReactNode }) {
   const [result, setResult] = useState<
@@ -337,7 +335,7 @@ function UsageRange({ ctx, hours, range }: { ctx: Ctx; hours: number; range: Rea
     }
   }, [hours, ctx.demo]);
   const latest = ctx.data.history.at(-1)?.at;
-  const chartRequest = `/history?hours=${hours}&rollup=1&chart=1&demo=${ctx.demo}${end ? `&end=${encodeURIComponent(end)}` : ''}`;
+  const chartRequest = `/history?hours=${hours}&rollup=1&breakdown=1&chart=1&demo=${ctx.demo}${end ? `&end=${encodeURIComponent(end)}` : ''}`;
   useEffect(() => {
     const id = ++requestId.current;
     loading.current = true;
@@ -383,80 +381,81 @@ function UsageRange({ ctx, hours, range }: { ctx: Ctx; hours: number; range: Rea
   );
   if (!result)
     return (
-      <>
-        {/* The range can be changed while a slow one is still loading or has failed. */}
-        <div className="usage-range usage-range-alone">{range}</div>
+      // The range can be changed while a slow one is still loading or has failed.
+      <Panel title={t('usage.overRange')} actions={range}>
         {failure || (
           <div className="chart-loading">
             <p>{t('chart.loading')}</p>
             <DataState state="loading" rows={2} rowHeight={120} />
           </div>
         )}
-      </>
+      </Panel>
     );
   return (
     <>
       {!ctx.demo && !end && result.chart && (
         <HistoryClock bucketSeconds={result.chart.bucket_seconds} onBucket={refreshChart} />
       )}
-      {failure}
       <UsageHistory
         rollups={result.rollups}
         week={result.week}
+        breakdowns={result.breakdowns}
         hours={result.hours}
         ctx={ctx}
         range={range}
-      />
-      <HistoryPanel
-        busy={settledRange !== chartRequest}
-        controls={
-          result.chart && (
-            <>
-              <button
-                className="button"
-                type="button"
-                aria-label={t(hours === 24 ? 'chart.previousHours' : 'chart.previousDays', {
-                  count: hours === 24 ? hours : hours / 24,
-                })}
-                ref={previousButton}
-                onClick={() => pageWindow(-1)}
-              >
-                {t(hours === 24 ? 'chart.previousHours' : 'chart.previousDays', {
-                  count: hours === 24 ? hours : hours / 24,
-                })}
-              </button>
-              <button
-                className="button"
-                type="button"
-                aria-label={t(hours === 24 ? 'chart.nextHours' : 'chart.nextDays', {
-                  count: hours === 24 ? hours : hours / 24,
-                })}
-                disabled={!end}
-                onClick={() => pageWindow(1, true)}
-              >
-                {t(hours === 24 ? 'chart.nextHours' : 'chart.nextDays', {
-                  count: hours === 24 ? hours : hours / 24,
-                })}
-              </button>
-              {end && (
+        notice={failure}
+      >
+        <HistoryPanel
+          busy={settledRange !== chartRequest}
+          controls={
+            result.chart && (
+              <>
                 <button
                   className="button"
                   type="button"
-                  onClick={() => {
-                    previousButton.current?.focus();
-                    setEnd('');
-                  }}
+                  aria-label={t(hours === 24 ? 'chart.previousHours' : 'chart.previousDays', {
+                    count: hours === 24 ? hours : hours / 24,
+                  })}
+                  ref={previousButton}
+                  onClick={() => pageWindow(-1)}
                 >
-                  {t('chart.latest')}
+                  {t(hours === 24 ? 'chart.previousHours' : 'chart.previousDays', {
+                    count: hours === 24 ? hours : hours / 24,
+                  })}
                 </button>
-              )}
-            </>
-          )
-        }
-        data={result.chart}
-        onPage={pageWindow}
-        onRange={(range) => setRouteParams({ range, end: null })}
-      />
+                <button
+                  className="button"
+                  type="button"
+                  aria-label={t(hours === 24 ? 'chart.nextHours' : 'chart.nextDays', {
+                    count: hours === 24 ? hours : hours / 24,
+                  })}
+                  disabled={!end}
+                  onClick={() => pageWindow(1, true)}
+                >
+                  {t(hours === 24 ? 'chart.nextHours' : 'chart.nextDays', {
+                    count: hours === 24 ? hours : hours / 24,
+                  })}
+                </button>
+                {end && (
+                  <button
+                    className="button"
+                    type="button"
+                    onClick={() => {
+                      previousButton.current?.focus();
+                      setEnd('');
+                    }}
+                  >
+                    {t('chart.latest')}
+                  </button>
+                )}
+              </>
+            )
+          }
+          data={result.chart}
+          onPage={pageWindow}
+          onRange={(range) => setRouteParams({ range, end: null })}
+        />
+      </UsageHistory>
     </>
   );
 }
@@ -495,20 +494,108 @@ function spendText(total: UsageTotal, currency: string) {
   return `${total.spendPartial ? '≥ ' : '≈ '}${money(total.spend[currency] ?? 0, currency, total.spendPartial)}`;
 }
 
+/** GPU-hours of the range for each login, or each scheduler account: who used the time. */
+function UsageBy({
+  breakdowns,
+  start,
+  end,
+  ctx,
+  format,
+}: {
+  breakdowns: UsageBreakdowns;
+  start: number;
+  end: number;
+  ctx: Ctx;
+  format: (value: number, partial: boolean) => string;
+}) {
+  const [choice, setChoice] = useRouteParam('by', 'login');
+  const keys = (data: UsageRollups) => [
+    ...new Set(
+      data.buckets
+        .filter((bucket) => Date.parse(bucket.end) > start)
+        .flatMap((bucket) => Object.keys(bucket.groups)),
+    ),
+  ];
+  // Accounts are offered only when a scheduler reported one in this range.
+  const accounts = keys(breakdowns.account);
+  const by = choice === 'account' && accounts.length ? 'account' : 'login';
+  const removed = (name: string) => t('usage.removedGroup', { name });
+  const group = (key: string) =>
+    findGroup(ctx.groups, key)?.label ?? removed(key.replace(/^platform:/, ''));
+  const label = (key: string) => {
+    if (by === 'account') {
+      const cut = key.indexOf('/');
+      return `${group(key.slice(0, cut))} · ${key.slice(cut + 1)}`;
+    }
+    // A login is a source; a machine added by hand has none and keeps its platform's name.
+    const source = ctx.data.sources.find((item) => item.id === key);
+    return source ? sourceLabel(ctx.groups, source) : group(key);
+  };
+  const rows = by === 'account' ? accounts : keys(breakdowns.login);
+  return (
+    <>
+      <div className="usage-by">
+        <h3>{t(by === 'account' ? 'usage.byAccount' : 'usage.byLogin')}</h3>
+        {accounts.length > 0 && (
+          <div className="segmented">
+            <Chips
+              label={t('usage.gpuHours')}
+              value={by}
+              onChange={setChoice}
+              options={[
+                { value: 'login', label: t('sources.col.login') },
+                { value: 'account', label: t('job.account') },
+              ]}
+            />
+          </div>
+        )}
+      </div>
+      {rows.length ? (
+        <RankedBars
+          format={format}
+          items={rows.map((key) => {
+            const total = usageTotal(breakdowns[by], start, end, key);
+            const currencies = total.spendKnown ? Object.keys(total.spend).sort() : [];
+            return {
+              key,
+              label: label(key),
+              value: total.gpuHours,
+              partial: total.gpuPartial,
+              // Spend where a price was observed; no figure is not a claim of no cost.
+              note: currencies.map((currency) => spendText(total, currency)).join(' · '),
+            };
+          })}
+        />
+      ) : (
+        <p>{t('usage.notRecorded')}</p>
+      )}
+    </>
+  );
+}
+
 /** Daily panels share the same hourly server integrals as the today/seven-day totals. */
 export function UsageHistory({
   rollups,
   week = rollups,
+  breakdowns,
   hours,
   ctx,
   range,
+  notice,
+  children,
 }: {
   rollups: UsageRollups;
   week?: UsageRollups;
+  /** The same range by login and by account; absent, that section is left out. */
+  breakdowns?: UsageBreakdowns;
   hours: number;
   ctx: Ctx;
-  /** The control that picks the period of the tables below it. */
+  /** The control that picks the period of everything in the panel. */
   range?: ReactNode;
+  /** A failed refresh, above the figures it could not replace. */
+  notice?: ReactNode;
+  /** The chart of the same range. */
+  children?: ReactNode;
 }) {
   const end = Date.parse(rollups.end),
     start = end - hours * HOUR;
@@ -572,7 +659,8 @@ export function UsageHistory({
         ? t('usage.notMeasured')
         : coverage(gpu ? { ...value, observed: value.gpuObserved } : value, seconds);
   return (
-    <div className="usage-history">
+    <>
+      {/* Fixed periods, named in their labels: outside the panel the range control heads. */}
       <div className="stats money">
         {totals.flatMap((total, index) => {
           const label = t(index ? 'usage.sevenDays' : 'usage.today');
@@ -600,104 +688,112 @@ export function UsageHistory({
           });
         })}
       </div>
-      {range && <div className="usage-range">{range}</div>}
-      <h3>{t('usage.gpuHours')}</h3>
-      {keys.length ? (
-        <div className="table-wrap">
-          <table className="table usage-table">
-            <thead>
-              <tr>
-                <th>{t('usage.col.day')}</th>
-                {keys.map((key) => (
-                  <th key={key} className="num">
-                    {findGroup(ctx.groups, key)?.label ??
-                      t('usage.removedGroup', { name: key.replace(/^platform:/, '') })}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((day) => (
-                <tr key={day.start}>
-                  <td>{dayLabel(day)}</td>
-                  {keys.map((key) => {
-                    const value = usageTotal(rollups, day.start, day.end, key);
-                    return (
-                      <td
-                        key={key}
-                        className="num"
-                        title={cellNote(value, (day.end - day.start) / 1000, true)}
-                      >
-                        {hoursText(value)}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <th scope="row">{t('usage.col.total')}</th>
-                {keys.map((key) => (
-                  <td key={key} className="num">
-                    {hoursText(usageTotal(rollups, start, end, key))}
-                  </td>
-                ))}
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      ) : (
-        <p>{t('usage.notRecorded')}</p>
-      )}
-      <h3>{t('usage.estimatedSpend')}</h3>
-      {currencies.length ? (
-        <div className="table-wrap">
-          <table className="table usage-table">
-            <thead>
-              <tr>
-                <th>{t('usage.col.day')}</th>
-                {currencies.map((currency) => (
-                  <th key={currency} className="num">
-                    {currency}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((day) => {
-                const value = usageTotal(rollups, day.start, day.end);
-                return (
-                  <tr key={day.start}>
-                    <td>{dayLabel(day)}</td>
-                    {currencies.map((currency) => (
-                      <td
-                        key={currency}
-                        className="num"
-                        title={cellNote(value, (day.end - day.start) / 1000)}
-                      >
-                        {spendText(value, currency)}
+      <Panel title={t('usage.overRange')} actions={range}>
+        {notice}
+        <div className="usage-history">
+          <h3>{t('usage.gpuHours')}</h3>
+          {keys.length ? (
+            <div className="table-wrap">
+              <table className="table usage-table">
+                <thead>
+                  <tr>
+                    <th>{t('usage.col.day')}</th>
+                    {keys.map((key) => (
+                      <th key={key} className="num">
+                        {findGroup(ctx.groups, key)?.label ??
+                          t('usage.removedGroup', { name: key.replace(/^platform:/, '') })}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((day) => (
+                    <tr key={day.start}>
+                      <td>{dayLabel(day)}</td>
+                      {keys.map((key) => {
+                        const value = usageTotal(rollups, day.start, day.end, key);
+                        return (
+                          <td
+                            key={key}
+                            className="num"
+                            title={cellNote(value, (day.end - day.start) / 1000, true)}
+                          >
+                            {hoursText(value)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th scope="row">{t('usage.col.total')}</th>
+                    {keys.map((key) => (
+                      <td key={key} className="num">
+                        {hoursText(usageTotal(rollups, start, end, key))}
                       </td>
                     ))}
                   </tr>
-                );
-              })}
-            </tbody>
-            <tfoot>
-              <tr>
-                <th scope="row">{t('usage.col.total')}</th>
-                {currencies.map((currency) => (
-                  <td key={currency} className="num">
-                    {spendText(usageTotal(rollups, start, end), currency)}
-                  </td>
-                ))}
-              </tr>
-            </tfoot>
-          </table>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
+            <p>{t('usage.notRecorded')}</p>
+          )}
+          {breakdowns && (
+            <UsageBy breakdowns={breakdowns} start={start} end={end} ctx={ctx} format={number} />
+          )}
+          <h3>{t('usage.estimatedSpend')}</h3>
+          {currencies.length ? (
+            <div className="table-wrap">
+              <table className="table usage-table">
+                <thead>
+                  <tr>
+                    <th>{t('usage.col.day')}</th>
+                    {currencies.map((currency) => (
+                      <th key={currency} className="num">
+                        {currency}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((day) => {
+                    const value = usageTotal(rollups, day.start, day.end);
+                    return (
+                      <tr key={day.start}>
+                        <td>{dayLabel(day)}</td>
+                        {currencies.map((currency) => (
+                          <td
+                            key={currency}
+                            className="num"
+                            title={cellNote(value, (day.end - day.start) / 1000)}
+                          >
+                            {spendText(value, currency)}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th scope="row">{t('usage.col.total')}</th>
+                    {currencies.map((currency) => (
+                      <td key={currency} className="num">
+                        {spendText(usageTotal(rollups, start, end), currency)}
+                      </td>
+                    ))}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
+            <p>{emptySpend(usageTotal(rollups, start, end))}</p>
+          )}
         </div>
-      ) : (
-        <p>{emptySpend(usageTotal(rollups, start, end))}</p>
-      )}
-    </div>
+        {children}
+      </Panel>
+    </>
   );
 }

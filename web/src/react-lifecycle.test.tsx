@@ -667,9 +667,9 @@ describe('history lifecycle', () => {
     request.mockResolvedValue(historyResult([sample(2)]));
     await render(<UsagePage ctx={usageContext()} />);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
-      '/history?hours=24&rollup=1&chart=1&demo=false',
+      '/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false',
       '/history?hours=168&rollup=1&demo=false',
-      '/history?hours=24&rollup=1&chart=1&demo=false',
+      '/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false',
       '/history?hours=168&rollup=1&demo=false',
     ]);
     const plot = container.querySelector<HTMLDivElement>('.chart-plot')!;
@@ -705,7 +705,7 @@ describe('history lifecycle', () => {
       request.mockResolvedValue(historical);
       await render(<UsagePage ctx={usageContext()} />);
       expect(request.mock.calls.slice(0, 2).map(([path]) => path)).toEqual([
-        `/history?hours=24&rollup=1&chart=1&demo=false&end=${encodeURIComponent(end)}`,
+        `/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false&end=${encodeURIComponent(end)}`,
         '/history?hours=168&rollup=1&demo=false',
       ]);
       const previous = container.querySelector<HTMLButtonElement>('.chart-tools button')!;

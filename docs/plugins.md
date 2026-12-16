@@ -1108,6 +1108,32 @@ preceding-observation lookback uses the same 1800-second cap. Hourly
 buckets are UTC; daily displays use local dates and prorate boundary buckets.
 These are estimates over observed time, not billing records.
 
+### Usage by login and account (additive)
+
+`GET /api/history?breakdown=1` adds `breakdowns` to the response; without it, `hours`,
+`points`, `rollups` and `chart` are exactly as before. `breakdowns.login` and
+`breakdowns.account` each have the shape of `rollups` (`start`, `end`, hourly `buckets`
+with `at`, `end`, `observed_seconds` and `groups`, with the same fields, hold, partial
+flags and `null` meaning) for the same range and end, so the same client code totals them.
+In `login`, `groups` is keyed by source id, or by the `platform:<name>` group key for
+machines that belong to no source. In `account`, it is keyed `<cluster_id>/<account>`
+(split at the first `/`; a cluster id never contains one) and `spend` is always empty.
+`observed_seconds` there counts only time recorded with that breakdown.
+
+New stored history points add `by_login`, with the entries of `by_group` for each enabled
+source (scheduler logins with one cluster and username share the first one's entry), and
+`by_account`, `{cluster_id: {account: GPUs}}` for the running jobs of each cluster with an
+enabled login. Both are omitted from `points` and the dashboard, like `by_group`. Older
+rows have neither and are read as before; nothing is backfilled, and `SCHEMA_VERSION`,
+`PLUGIN_API` and `WEB_API` are unchanged. See
+[metrics](metrics.md#usage--cost-now-and-over-range) for what the figures cover.
+
+中文：`/api/history?breakdown=1` 在响应中增加 `breakdowns`，不带该参数时响应与原来完全相同。
+`breakdowns.login` 与 `breakdowns.account` 的结构与 `rollups` 相同，范围和终点也一致；
+`login` 的 `groups` 以来源 ID（无来源的机器用 `platform:<名称>`）为键，`account` 以
+`<cluster_id>/<账户>` 为键且不含费用。新历史点增加 `by_login` 与 `by_account`，旧记录
+没有这两项，仍按原样读取，不回填，各接口与数据版本不变。
+
 ### Low GPU use additions (0.7)
 
 API and schema versions stay unchanged. `instance_samples` is created with

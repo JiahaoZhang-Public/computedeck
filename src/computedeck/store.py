@@ -15,7 +15,17 @@ from . import drivers, nodes
 from .drivers.base import job_time, node_health_fields, validate_row
 from .drivers.cloud import instance_lifecycle, provider_console_url
 from .errors import SourceError, checked
-from .history import HOLD_SECONDS, chart_history, chart_observation, group_history, rollup_history
+from .history import (
+    BREAKDOWNS,
+    HOLD_SECONDS,
+    account_history,
+    breakdown_history,
+    chart_history,
+    chart_observation,
+    group_history,
+    login_history,
+    rollup_history,
+)
 from .low_use import low_use
 from .summary import PROBE_INTERVAL as PROBE_INTERVAL
 from .summary import fresh, freshness, summarize, timestamp
@@ -1188,7 +1198,7 @@ class Store:
             if row is not None and timestamp(row["at"]) is None:
                 self._skip("history", at, "no valid at")
             elif row is not None:
-                rows.append({key: value for key, value in row.items() if key != "by_group"})
+                rows.append({key: value for key, value in row.items() if key not in BREAKDOWNS})
         if len(rows) <= max_points:
             return rows
         bucket = hours * 3600 / max_points
@@ -1199,8 +1209,8 @@ class Store:
         # A sliding window can overlap an extra absolute bucket; keep the newest ones.
         return [kept[index] for index in sorted(kept)[-max_points:]]
 
-    def history_rollups(self, hours: int) -> dict[str, Any]:
-        end = datetime.now(UTC)
+    def _usage_points(self, hours: int, end: datetime) -> list[dict[str, Any]]:
+        """Raw points of the range, with the one before it that may still hold across its start."""
         since = end - timedelta(hours=hours, seconds=HOLD_SECONDS)
         points = []
         for at, data in self.db.execute(
@@ -1210,7 +1220,15 @@ class Store:
             row = self._read("history", at, data, {"at": str})
             if row is not None and timestamp(row["at"]) is not None:
                 points.append(row)
-        return rollup_history(points, hours, end=end)
+        return points
+
+    def history_rollups(self, hours: int, end: datetime | None = None) -> dict[str, Any]:
+        end = end or datetime.now(UTC)
+        return rollup_history(self._usage_points(hours, end), hours, end=end)
+
+    def history_breakdowns(self, hours: int, end: datetime | None = None) -> dict[str, Any]:
+        end = end or datetime.now(UTC)
+        return breakdown_history(self._usage_points(hours, end), hours, end=end)
 
     def history_chart(self, hours: int, end: datetime, current: datetime) -> dict[str, Any]:
         points = []
@@ -1244,6 +1262,8 @@ class Store:
             "gpu_utilization": summary["utilization"],
             "coverage_count": summary["covered"],
             "by_group": group_history(dashboard),
+            "by_login": login_history(dashboard),
+            "by_account": account_history(dashboard),
             "chart_coverage": chart_observation(dashboard),
         }
         with self.db:

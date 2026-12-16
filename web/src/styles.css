@@ -3168,14 +3168,11 @@ td.wrap {
   margin: 20px 0 8px;
   font-size: 14px;
 }
-/* The range control sits with the tables it governs, under the fixed-period totals. */
-.usage-range {
+/* A grouping control shares the line of the heading it changes. */
+.usage-by {
   display: flex;
-  justify-content: flex-end;
-  margin: 16px 0 -12px;
-}
-.usage-range-alone {
-  margin: 0;
+  justify-content: space-between;
+  align-items: baseline;
 }
 .usage-table tfoot :is(th, td) {
   padding-block: 10px;

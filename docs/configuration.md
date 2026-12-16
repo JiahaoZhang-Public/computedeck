@@ -206,7 +206,8 @@ The URL preserves view choices without storing credentials:
 - Usage & cost: `#/usage?range=24h`, `7d` or `30d`; old numeric history ranges
   (`24` → `24h`; `72`, `3d`, `168` → `7d`) map to offered chips. The range applies
   to observed history, not current figures. `#/usage?end=<ISO with timezone>` selects
-  the chart window ending at that time.
+  the chart window ending at that time. `by=account` shows GPU-hours by scheduler account
+  instead of by login, when the range has accounts.
 - Tools: `#/toolbox?tab=market`; searches use `q` or `market-q`.
 
 The route IDs and parameter values from 0.7 remain valid, including `state=pending`

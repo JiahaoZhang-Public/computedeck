@@ -783,6 +783,8 @@ const zhCN: Record<keyof typeof en, string> = {
   'usage.removedGroup': '{name}（已移除）',
   'usage.coverage': '已观察到此时段的 {percent}%',
   'usage.gpuHours': 'GPU 小时',
+  'usage.byLogin': '各登录身份的 GPU 小时',
+  'usage.byAccount': '各账户的 GPU 小时',
   'usage.estimatedSpend': '估算费用',
   'usage.gpu': 'GPU 平均利用率',
   'usage.cpu': 'CPU 平均利用率',

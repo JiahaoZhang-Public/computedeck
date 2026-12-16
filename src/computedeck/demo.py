@@ -11,7 +11,7 @@ from .drivers.aws_ec2 import parse_instances as parse_ec2_instances
 from .drivers.base import cluster_state, node_health_fields, requires_partition
 from .drivers.runpod import parse_pods
 from .drivers.ssh_host import parse_machine
-from .history import chart_observation, group_history
+from .history import BREAKDOWNS, account_history, chart_observation, group_history, login_history
 from .identity import assign_slots, group_keys
 from .low_use import low_use
 from .summary import fresh, freshness, summarize
@@ -29,6 +29,8 @@ _SOURCES = [
     ("example:cluster-d-alice", "Cluster D", "slurm", "example:cluster-d", "alice"),
 ]
 _GPU = {"example:cluster-a": "A100 80GB", "example:cluster-b": "H100"}
+# Scheduler accounts by project (the first word of a job's name); the rest use the lab's own.
+_ACCOUNTS = {"speech-asr": "speech-lab", "vit-pretrain": "vision-lab"}
 _JOBS = [
     # source, name, state, gpus, gpu %, cpu %, elapsed
     ("example:cluster-a-alice", "llm-sft / lr sweep", "RUNNING", 4, 86, 62, "12:42:18"),
@@ -115,7 +117,7 @@ def _job(index: int, spec: tuple[Any, ...], observed: str) -> dict[str, Any]:
         "cluster_id": cluster_id,
         "name": name,
         "user": source_id.rsplit("-", 1)[1],
-        "account": "demo-lab",
+        "account": _ACCOUNTS.get(name.split(" ", 1)[0], "demo-lab"),
         "partition": "gpu",
         "qos": "long" if gpus >= 8 else "normal",
         "state": state,
@@ -132,6 +134,17 @@ def _job(index: int, spec: tuple[Any, ...], observed: str) -> dict[str, Any]:
         "memory_utilization": 58 if gpu is not None else None,
         "observed_at": observed,
     }
+
+
+def _shares(total: int, weights: list[int]) -> list[int]:
+    """Whole GPUs in proportion to the weights; cumulative rounding keeps their sum."""
+    shares, cumulative, previous = [], 0, 0
+    for weight in weights:
+        cumulative += weight
+        scaled = round(cumulative * total / sum(weights)) if sum(weights) else 0
+        shares.append(scaled - previous)
+        previous = scaled
+    return shares
 
 
 def demo_history(hours: int, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -180,6 +193,20 @@ def demo_history(hours: int, data: dict[str, Any] | None = None) -> list[dict[st
     # Derive breakdowns from each point without changing the fleet trace: groups
     # become unknown at the same gap onsets, and newly added machines appear then.
     source_groups = {source["id"]: source["cluster_id"] for source in data["sources"]}
+    logins = login_history(data)
+    accounts = account_history(data)
+    # A login's share of its cluster: what it holds now, or held when last collected.
+    weights = {
+        source["id"]: sum(
+            job["gpu_count"] or 0
+            for job in data["jobs"]
+            if job["source_id"] == source["id"] and job["state"] == "RUNNING"
+        )
+        if logins[source["id"]]["known_allocated"] is None
+        else logins[source["id"]]["known_allocated"]
+        for source in data["sources"]
+        if source["id"] in logins
+    }
     for point in points:
         at = datetime.fromisoformat(point["at"])
         age_hours = (current - at).total_seconds() / 3600
@@ -227,6 +254,50 @@ def demo_history(hours: int, data: dict[str, Any] | None = None) -> list[dict[st
                     None if group["unknown_allocation_sources"] else group["known_allocated"]
                 )
             point["by_group"] = groups
+            # Logins and accounts share out their group's GPUs, so every breakdown adds up
+            # to the same total; a login is unknown from its own last collection.
+            point["by_login"] = {}
+            for key, group in groups.items():
+                members = [s for s in data["sources"] if s["cluster_id"] == key and s["enabled"]]
+                if len(members) < 2:
+                    point["by_login"][members[0]["id"] if members else key] = dict(group)
+                    continue
+                current_members = [
+                    s
+                    for s in members
+                    if s not in gaps or at < datetime.fromisoformat(s["last_success"])
+                ]
+                shares = dict(
+                    zip(
+                        (s["id"] for s in current_members),
+                        _shares(
+                            group["known_allocated"] or 0,
+                            [weights[s["id"]] for s in current_members],
+                        ),
+                        strict=True,
+                    )
+                )
+                for source in members:
+                    known = shares.get(source["id"])
+                    point["by_login"][source["id"]] = {
+                        **logins[source["id"]],
+                        "allocated": known,
+                        "known_allocated": known,
+                        "unknown_allocation_sources": int(known is None),
+                    }
+            point["by_account"] = {
+                key: {
+                    name: share
+                    for name, share in zip(
+                        names,
+                        _shares(groups[key]["known_allocated"] or 0, list(names.values())),
+                        strict=True,
+                    )
+                    if share
+                }
+                for key, names in accounts.items()
+                if key in groups
+            }
     points = [
         p
         for p in points
@@ -757,7 +828,7 @@ def dashboard() -> dict[str, Any]:
             wait_samples.append(sample)
     data["wait_history"] = summarize_waits(sources, wait_samples, now=current)
     data["history"] = [
-        {k: v for k, v in p.items() if k != "by_group"} for p in demo_history(24, data)
+        {k: v for k, v in p.items() if k not in BREAKDOWNS} for p in demo_history(24, data)
     ]
     data["attention"] = attention.derive(
         data,

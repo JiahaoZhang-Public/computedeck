@@ -10,6 +10,20 @@ from .summary import PROBE_INTERVAL, RUNNING, fresh, ssh_sampled_at
 HOLD_SECONDS = 1800
 
 
+# What a history point holds beyond the fleet's own figures; never part of chart points.
+BREAKDOWNS = ("by_group", "by_login", "by_account")
+
+
+def _sample(scope: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "allocated": scope["allocated"],
+        "known_allocated": scope["known_allocated"],
+        "unknown_allocation_sources": scope["unknown_allocation_sources"],
+        "spend": scope["spend"]["rates"],
+        "spend_unknown": len(scope["spend"]["unpriced"]),
+    }
+
+
 def group_history(data: dict[str, Any]) -> dict[str, Any]:
     source_ids = {source["id"] for source in data["sources"]}
     active = {source["cluster_id"] for source in data["sources"] if source["enabled"]}
@@ -19,16 +33,63 @@ def group_history(data: dict[str, Any]) -> dict[str, Any]:
         if item["source_id"] not in source_ids
     )
     return {
-        key: {
-            "allocated": group["allocated"],
-            "known_allocated": group["known_allocated"],
-            "unknown_allocation_sources": group["unknown_allocation_sources"],
-            "spend": group["spend"]["rates"],
-            "spend_unknown": len(group["spend"]["unpriced"]),
-        }
-        for key, group in data["summary"]["groups"].items()
-        if key in active
+        key: _sample(group) for key, group in data["summary"]["groups"].items() if key in active
     }
+
+
+def login_history(data: dict[str, Any]) -> dict[str, Any]:
+    """The same figures for each enabled login, keyed by source id.
+
+    Scheduler logins with one cluster and username list the same jobs, so they count once,
+    under the first of them. Machines that belong to no login keep their platform's key and
+    figures, so the logins add up to the groups.
+    """
+    result: dict[str, Any] = {}
+    twins: dict[tuple[str, str], str] = {}
+    for source in data["sources"]:
+        if not source["enabled"]:
+            continue
+        key = source["id"]
+        if source["kind"] == "cluster" and source["username"]:
+            key = twins.setdefault((source["cluster_id"], source["username"]), key)
+        sample = _sample(data["summary"]["sources"][source["id"]])
+        # Of two twins, the one that knows more: a stale listing knows nothing.
+        if key not in result or _known(sample) > _known(result[key]):
+            result[key] = sample
+    clusters = {source["cluster_id"] for source in data["sources"]}
+    result.update((key, group) for key, group in group_history(data).items() if key not in clusters)
+    return result
+
+
+def _known(sample: dict[str, Any]) -> tuple[bool, int]:
+    known = sample["known_allocated"]
+    return sample["allocated"] is not None, -1 if known is None else known
+
+
+def account_history(data: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """GPUs of current running jobs by scheduler account, for each cluster with an enabled
+    login. Jobs without an account or a GPU count are left out; the cluster's own figure
+    says when its job lists are incomplete."""
+    kinds = {source["id"]: source["kind"] for source in data["sources"] if source["enabled"]}
+    clusters = {s["id"]: s["cluster_id"] for s in data["sources"]}
+    result: dict[str, dict[str, int]] = {
+        clusters[source_id]: {} for source_id, kind in kinds.items() if kind == "cluster"
+    }
+    current = set(data["summary"]["jobs"]["current_ids"])
+    counted = set()
+    for job in data["jobs"]:
+        if (
+            job["id"] in current
+            and job["id"] not in counted
+            and kinds.get(job["source_id"]) == "cluster"
+            and job.get("state", "").upper() in RUNNING
+            and job.get("account")
+            and job.get("gpu_count") is not None
+        ):
+            counted.add(job["id"])
+            accounts = result[clusters[job["source_id"]]]
+            accounts[job["account"]] = accounts.get(job["account"], 0) + job["gpu_count"]
+    return result
 
 
 def rollup_history(
@@ -37,7 +98,9 @@ def rollup_history(
     *,
     end: datetime | None = None,
     bucket_seconds: int = 3600,
+    by: str = "by_group",
 ) -> dict[str, Any]:
+    """Hourly integrals of one breakdown of the points; ``groups`` holds its keys."""
     end = end or datetime.now(UTC)
     start = end - timedelta(hours=hours)
     gap = timedelta(seconds=HOLD_SECONDS)
@@ -58,7 +121,7 @@ def rollup_history(
             datetime.fromisoformat(points[index + 1]["at"]) if index + 1 < len(points) else end
         )
         left, right = max(start, at), min(end, next_at, at + gap)
-        if "by_group" not in point:
+        if by not in point:
             continue  # Pre-upgrade points have no breakdown, including known zeroes.
         while left < right:
             hour = datetime.fromtimestamp(
@@ -68,7 +131,7 @@ def rollup_history(
             seconds = (stop - left).total_seconds()
             bucket = buckets[hour]
             bucket["observed_seconds"] += seconds
-            for key, sample in point["by_group"].items():
+            for key, sample in point[by].items():
                 group = bucket["groups"].setdefault(
                     key,
                     {
@@ -106,6 +169,56 @@ def rollup_history(
             group["gpu_partial"] |= missing
             group["spend_partial"] |= missing
     return {"start": start.isoformat(), "end": end.isoformat(), "buckets": list(buckets.values())}
+
+
+def account_points(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Points with one ``by_account`` sample per cluster and account, keyed "cluster/account".
+
+    An account named anywhere in the points holds no GPUs while its cluster is listed
+    without it: a known zero, not a gap. What the cluster's own figure does not know (a
+    login that is not current, a job without a GPU count), its accounts do not know either.
+    """
+    names = {
+        (cluster, account)
+        for point in points
+        for cluster, accounts in point.get("by_account", {}).items()
+        for account in accounts
+    }
+    result = []
+    for point in points:
+        if "by_account" not in point:
+            result.append({"at": point["at"]})
+            continue
+        samples = {}
+        for cluster, account in names:
+            group = point.get("by_group", {}).get(cluster)
+            if group is None or cluster not in point["by_account"]:
+                continue
+            known = (
+                None
+                if group["known_allocated"] is None
+                else point["by_account"][cluster].get(account, 0)
+            )
+            samples[f"{cluster}/{account}"] = {
+                "allocated": None if group["allocated"] is None else known,
+                "known_allocated": known,
+                "unknown_allocation_sources": group["unknown_allocation_sources"],
+                "spend": {},
+                "spend_unknown": 0,
+            }
+        result.append({"at": point["at"], "by_account": samples})
+    return result
+
+
+def breakdown_history(
+    points: list[dict[str, Any]], hours: int, *, end: datetime | None = None
+) -> dict[str, Any]:
+    """Usage by login and by scheduler account, each in the shape of ``rollup_history``."""
+    end = end or datetime.now(UTC)
+    return {
+        "login": rollup_history(points, hours, end=end, by="by_login"),
+        "account": rollup_history(account_points(points), hours, end=end, by="by_account"),
+    }
 
 
 def chart_observation(data: dict[str, Any], *, current: datetime | None = None) -> dict[str, Any]:

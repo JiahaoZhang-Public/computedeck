@@ -46,7 +46,7 @@ from .demo import demo_chart_history
 from .demo import now as demo_now
 from .errors import SourceError, message
 from .events import CHANGE_TYPES, GAP_TYPES, TYPES, filter_events, group_events
-from .history import chart_history, rollup_history
+from .history import BREAKDOWNS, breakdown_history, chart_history, rollup_history
 from .records import (
     InstanceInput,
     SettingsInput,
@@ -432,13 +432,14 @@ def create_app(
         demo: bool = False,
         rollup: bool = False,
         chart: bool = False,
+        breakdown: bool = False,
         end: datetime | None = None,
     ) -> dict[str, Any]:
         """Chart points, with optional raw-observation rollups (up to 30 days)."""
         points = demo_history(hours) if demo else store().history(hours)
         result = {
             "hours": hours,
-            "points": [{k: v for k, v in point.items() if k != "by_group"} for point in points],
+            "points": [{k: v for k, v in point.items() if k not in BREAKDOWNS} for point in points],
         }
         if end is not None and end.tzinfo is None:
             raise HTTPException(422, message("chart_end_invalid"))
@@ -455,11 +456,19 @@ def create_app(
                 if demo
                 else store().history_chart(hours, right, current)
             )
+        # One end for both, so a breakdown's periods are exactly the rollups' periods.
+        observed = datetime.fromisoformat(points[-1]["at"]) if demo else datetime.now(UTC)
         if rollup:
             result["rollups"] = (
-                rollup_history(points, hours, end=datetime.fromisoformat(points[-1]["at"]))
+                rollup_history(points, hours, end=observed)
                 if demo
-                else store().history_rollups(hours)
+                else store().history_rollups(hours, observed)
+            )
+        if breakdown:
+            result["breakdowns"] = (
+                breakdown_history(points, hours, end=observed)
+                if demo
+                else store().history_breakdowns(hours, observed)
             )
         return result
 

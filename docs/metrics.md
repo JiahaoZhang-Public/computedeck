@@ -731,10 +731,39 @@ Values following ≥ are rounded down to the displayed precision. Historical gro
 no longer configured carry a “removed” label.
 Daily spend and the **Spend today** / **Spend, last 7 days** tiles are **estimated from hourly prices
 observed while ComputeDeck was collecting, not a bill**. The two headline totals use
-the last seven days, independent of the selected range. They exclude collection
+the last seven days, independent of the selected range, so they sit above the **Over time**
+panel; the range control is in that panel's heading and changes everything in it: the daily
+tables, the bars by login and the chart. They exclude collection
 gaps and do not reconstruct provider billing, storage charges or prices before
 observation. They are separate from each instance's start-time-based estimate.
-The example includes two currencies, a collection gap and pre-upgrade history. Its per-group GPU counts sum to each chart point’s known allocation, and groups become unknown when their collection failed. Source gaps start at the last successful collection; an unprobed machine starts contributing unknown usage only after it was added, and an unknown GPU reading only from its observation time. Groups containing only machines not yet added are absent from earlier points.
+
+**GPU-hours by login** answers "by whom" for the selected range: one bar per login, ranked,
+with the same integrals, 30-minute hold, lower bounds and unknowns as the tables above it.
+A login is one enabled source: a scheduler login (its own running jobs), a cloud account
+(its held instances) or an SSH machine (which counts every user's GPUs on that machine, as
+**GPUs in use** does). Two scheduler logins with the same cluster and username list the
+same jobs and count once. Machines added by hand have no login and appear under their
+platform, so the bars add up to the cluster and platform columns. A login's estimated
+spend is printed under its bar only when a price was observed for it; no figure there is
+not a claim of no cost. The top eight are shown, then Other. A login that has since been
+removed keeps its recorded hours under its source id, marked “removed”.
+
+When a scheduler reports accounts, **Account** switches the bars to **GPU-hours by
+account**, one per cluster and account (Slurm account, PBS `Account_Name`, LSF project,
+Kubernetes namespace), and keeps the choice in the link (`by=account`). It counts the GPUs
+of the configured logins' running jobs under each job's account, not the account's use by
+other people. An account is a known zero while its cluster is listed without a job of it,
+and no more certain than its cluster: while any login of the cluster is not current, or a
+running job has no GPU count, every account of that cluster is a lower bound. Jobs without
+an account, cloud instances and machines are not in this view, so it can add up to less
+than the cluster columns. Prices belong to instances, never to jobs, so accounts carry no spend.
+
+Both breakdowns begin with the first sample recorded after upgrading: history points from
+before then hold cluster and platform figures only, and nothing in them says which login or
+account held a GPU. Until a whole range has been recorded this way, its bars read as lower
+bounds (“≥ n”), or **Not recorded** when none of it has; earlier usage is never
+reconstructed or split in proportion.
+The example includes two currencies, a collection gap and pre-upgrade history, three usernames on one cluster and three scheduler accounts. Its per-group GPU counts sum to each chart point’s known allocation, each group's logins and accounts sum to that group, and groups become unknown when their collection failed, as a login does from its own last collection. Source gaps start at the last successful collection; an unprobed machine starts contributing unknown usage only after it was added, and an unknown GPU reading only from its observation time. Groups containing only machines not yet added are absent from earlier points.
 
 ## 用量与费用：当前与所选时间范围
 
@@ -758,9 +787,30 @@ The example includes two currencies, a collection gap and pre-upgrade history. I
 暂停期间也保持缺失。手动添加的平台分组仍会记录。
 费用覆盖率仍只表示采集时长，不保证所有价格均已知。
 ≥ 后的数值按显示精度向下取整。已移除的历史分组标注「已移除」。
-今日与最近七天的估算固定使用最近七天的数据，不随范围切换改变；这些数值仅来自采集期间观察到
+今日与最近七天的估算固定使用最近七天的数据，不随范围切换改变，因此位于「历史用量」面板
+上方；范围切换位于该面板标题处，面板内的每日表格、按登录身份的条形图和趋势图都随它变化。
+这些数值仅来自采集期间观察到
 的小时价格，并非账单，不补算采集间断、存储费或采集前价格，与实例本次运行估算分开。
-示例包含两种币种、采集中断及升级前历史。每个点的分组 GPU 数量之和与曲线的已知用量一致，分组在采集失败时才变为未知。来源空档从最后一次成功采集开始；未探测机器仅在添加后计入未知用量，未知 GPU 读数仅从其观测时间开始计入。仅包含尚未添加机器的组不会出现在更早的采样中。
+
+「各登录身份的 GPU 小时」回答所选范围内“谁用了多少”：每个登录身份一条，按用量排序，积分方式、
+30 分钟保持上限、下界与未知的含义都与上方表格相同。一个登录身份就是一个启用的来源：调度器
+登录（只含它自己的运行作业）、云平台账号（其持有的实例）或 SSH 机器（与「使用中的 GPU」
+一样，包含该机器上所有用户的 GPU）。同一集群、同一用户名的两个调度器登录看到相同的作业，
+只计一次。手动添加的机器没有登录身份，按所属平台显示，因此各条之和等于集群和平台各列。
+只有观察到价格时才在条形下方显示该登录身份的估算费用；不显示并不表示没有费用。显示前八项，
+其余归入「其他」。已移除的登录身份以来源 ID 保留已记录的用量，并标注「已移除」。
+
+调度器报告账户时，可切换为「各账户的 GPU 小时」，按集群和账户（Slurm account、PBS
+`Account_Name`、LSF project、Kubernetes 命名空间）各一条，选择保存在链接中（`by=account`）。
+它统计已配置登录的运行作业在各账户下占用的 GPU，不是该账户下其他人的用量。集群已采集
+但没有某账户的作业时，该账户为已知的零；账户不会比所在集群更确定：只要该集群有登录不是
+当前数据，或有运行作业缺少 GPU 数量，该集群的所有账户都只是下界。没有账户的作业、云实例和
+机器不在此视图中，因此合计可能小于集群各列。价格属于实例而非作业，账户不显示费用。
+
+两种拆分都从升级后记录的第一个采样开始：此前的历史点只有集群和平台的数值，无法得知哪个
+登录身份或账户占用了 GPU。在整个范围都按此方式记录之前，条形显示为下界（“≥ n”），完全
+没有记录时显示「未记录」；更早的用量不会被重建，也不会按比例拆分。
+示例包含两种币种、采集中断及升级前历史，同一集群上有三个用户名，另有三个调度器账户。每个点的分组 GPU 数量之和与曲线的已知用量一致，各组的登录身份与账户之和等于该组，分组在采集失败时才变为未知，登录身份则从其最后一次成功采集起变为未知。来源空档从最后一次成功采集开始；未探测机器仅在添加后计入未知用量，未知 GPU 读数仅从其观测时间开始计入。仅包含尚未添加机器的组不会出现在更早的采样中。
 
 ## Sustained low GPU use
 

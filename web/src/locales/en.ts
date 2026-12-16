@@ -827,6 +827,8 @@ const en = {
   'usage.removedGroup': '{name} (removed)',
   'usage.coverage': '{percent}% of this period observed',
   'usage.gpuHours': 'GPU-hours',
+  'usage.byLogin': 'GPU-hours by login',
+  'usage.byAccount': 'GPU-hours by account',
   'usage.estimatedSpend': 'Estimated spend',
   'usage.gpu': 'Average GPU utilization',
   'usage.cpu': 'Average CPU utilization',

@@ -10,7 +10,7 @@ import { setLocale, t } from './i18n';
 import { UsageHistory, UsagePage } from './pages/Usage';
 import type { Ctx } from './pages/shared';
 import { RankedBars } from './ui';
-import type { UsageRollups } from './types';
+import type { UsageBreakdowns, UsageRollups } from './types';
 import { usageDays, usageTotal, mergeUnrecordedDays } from './usage';
 import { serverDemo } from './test-server';
 import { setRouteParams } from './useRouteParam';
@@ -56,6 +56,64 @@ function rollups(): UsageRollups {
       },
     ],
   };
+}
+type Sample = UsageRollups['buckets'][number]['groups'][string];
+/** One fully observed hour for each key: exact figures unless a sample says otherwise. */
+function split(groups: Record<string, Partial<Sample>>): UsageRollups {
+  return {
+    start: new Date(end - hour).toISOString(),
+    end: new Date(end).toISOString(),
+    buckets: [
+      {
+        at: new Date(end - hour).toISOString(),
+        end: new Date(end).toISOString(),
+        observed_seconds: 3600,
+        groups: Object.fromEntries(
+          Object.entries(groups).map(([key, sample]) => [
+            key,
+            {
+              gpu_hours: 0,
+              gpu_observed_seconds: 3600,
+              spend: {},
+              observed_seconds: 3600,
+              gpu_partial: false,
+              spend_partial: false,
+              spend_known: true,
+              ...sample,
+            },
+          ]),
+        ),
+      },
+    ],
+  };
+}
+function breakdowns(account: Record<string, Partial<Sample>> = {}): UsageBreakdowns {
+  return {
+    login: split({
+      'example:cluster-b-alice': { gpu_hours: 12 },
+      'example:cluster-a-alice': { gpu_hours: 8 },
+      'example:cluster-a-bob': { gpu_hours: 2.5, gpu_partial: true },
+      // Collected, never measured: unknown, not zero.
+      'example:cluster-c-alice': { gpu_hours: null, gpu_observed_seconds: 0, gpu_partial: true },
+      'example:runpod-runpod': { gpu_hours: 3, spend: { USD: 1.04 }, spend_partial: true },
+      // A machine added by hand has no login; an unknown price is not a known zero.
+      'platform:lab workstation': { gpu_hours: 1, spend: { EUR: 0.4 } },
+      'example:ec2': { gpu_hours: 1, spend_known: false },
+      'old-cluster-dana': { gpu_hours: 0 },
+    }),
+    account: split(account),
+  };
+}
+/** The ranked rows under the by-login or by-account heading: name, value, hatching, note. */
+function bars(html: Element, heading: string) {
+  const title = [...html.querySelectorAll('h3')].find((h3) => h3.textContent === heading);
+  expect(title).toBeTruthy();
+  return [...title!.parentElement!.nextElementSibling!.querySelectorAll('li')].map((row) => ({
+    name: row.querySelector('.with-mark > span:last-child')!.textContent,
+    value: row.querySelector('.ranked-value')!.textContent,
+    partial: !!row.querySelector('.ranked-track.partial'),
+    note: row.querySelector('.ranked-note')?.textContent,
+  }));
 }
 function context(): Ctx {
   const data = structuredClone(demo);
@@ -413,7 +471,7 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
       try {
         await act(async () => root.render(<UsagePage ctx={context()} />));
         expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
-          `/history?hours=24&rollup=1&chart=1&demo=false${suffix}`,
+          `/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false${suffix}`,
           '/history?hours=168&rollup=1&demo=false',
         ]);
       } finally {
@@ -438,7 +496,7 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
       try {
         await act(async () => root.render(<UsagePage ctx={ctx} />));
         expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
-          `/history?hours=${hours}&rollup=1&chart=1&demo=false`,
+          `/history?hours=${hours}&rollup=1&breakdown=1&chart=1&demo=false`,
         ]);
         expect(host.querySelector('.panel .panel')).toBeNull();
         expect(host.querySelector('.usage-trend h3')?.textContent).toBe(t('chart.heading'));
@@ -510,6 +568,153 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     // A figure needs no line beneath it.
     html = history(rollups());
     expect(stat(html, `${t('usage.sevenDays')} · USD`).querySelector('.stat-hint')).toBeNull();
+  });
+
+  it('ranks GPU-hours by login for the range, with spend where a price was observed', () => {
+    setLocale(locale);
+    const ctx = context();
+    ctx.locale = locale;
+    window.history.replaceState(null, '', '/#/usage');
+    const html = dom(
+      renderToStaticMarkup(
+        <UsageHistory rollups={rollups()} breakdowns={breakdowns()} hours={1} ctx={ctx} />,
+      ),
+    );
+    expect(bars(html, t('usage.byLogin'))).toEqual([
+      { name: 'Cluster B · alice', value: '12', partial: false, note: undefined },
+      { name: 'Cluster A · alice', value: '8', partial: false, note: undefined },
+      { name: 'RunPod', value: '3', partial: false, note: `≥ ${money(1.04, 'USD')}` },
+      { name: 'Cluster A · bob', value: '≥ 2.5', partial: true, note: undefined },
+      { name: 'Lab workstation', value: '1', partial: false, note: `≈ ${money(0.4, 'EUR')}` },
+      { name: 'Example EC2', value: '1', partial: false, note: undefined },
+      {
+        name: t('usage.removedGroup', { name: 'old-cluster-dana' }),
+        value: '0',
+        partial: false,
+        note: undefined,
+      },
+      { name: 'Cluster C · alice', value: '—', partial: true, note: undefined },
+    ]);
+    // No scheduler reported an account in this range: the second grouping is not offered.
+    expect(html.querySelector('.usage-by [role="tab"]')).toBeNull();
+    expect(html.textContent).not.toContain(t('usage.byAccount'));
+    // Without breakdowns (an older response) the section is left out, not shown empty.
+    const plain = dom(
+      renderToStaticMarkup(<UsageHistory rollups={rollups()} hours={1} ctx={ctx} />),
+    );
+    expect(plain.textContent).not.toContain(t('usage.byLogin'));
+  });
+
+  it('reads a range recorded before logins were as not recorded, and a partly recorded one as a lower bound', () => {
+    setLocale(locale);
+    const ctx = context();
+    const empty = { login: split({}), account: split({}) };
+    let html = dom(
+      renderToStaticMarkup(
+        <UsageHistory rollups={rollups()} breakdowns={empty} hours={1} ctx={ctx} />,
+      ),
+    );
+    const title = [...html.querySelectorAll('h3')].find(
+      (h3) => h3.textContent === t('usage.byLogin'),
+    )!;
+    expect(title.parentElement!.nextElementSibling!.textContent).toBe(t('usage.notRecorded'));
+    // The same hour inside a two-hour range: the first hour has no login samples.
+    const data = breakdowns();
+    html = dom(
+      renderToStaticMarkup(
+        <UsageHistory rollups={rollups()} breakdowns={data} hours={2} ctx={ctx} />,
+      ),
+    );
+    const rows = bars(html, t('usage.byLogin'));
+    expect(rows[0]).toMatchObject({ name: 'Cluster B · alice', value: '≥ 12', partial: true });
+    expect(rows.find((row) => row.name === 'RunPod')?.note).toBe(`≥ ${money(1.04, 'USD')}`);
+    expect(rows.every((row) => row.value === '—' || row.value!.startsWith('≥ '))).toBe(true);
+  });
+
+  it('offers accounts as a second grouping only when the range has them, and keeps the choice in the link', async () => {
+    setLocale(locale);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    window.history.replaceState(null, '', '/#/usage?range=24h');
+    const data = breakdowns({
+      'example:cluster-b/vision-lab': { gpu_hours: 8 },
+      'example:cluster-a/demo-lab': { gpu_hours: 6.5, gpu_partial: true },
+      'old-cluster/demo-lab': { gpu_hours: null, gpu_observed_seconds: 0, gpu_partial: true },
+    });
+    const host = document.createElement('div'),
+      root = createRoot(host);
+    const ctx = context();
+    ctx.locale = locale;
+    const render = () =>
+      act(async () =>
+        root.render(<UsageHistory rollups={rollups()} breakdowns={data} hours={1} ctx={ctx} />),
+      );
+    try {
+      await render();
+      const tabs = () => [...host.querySelectorAll<HTMLElement>('.usage-by [role="tab"]')];
+      expect(tabs().map((tab) => tab.textContent)).toEqual([
+        t('sources.col.login'),
+        t('job.account'),
+      ]);
+      expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+      expect(bars(host, t('usage.byLogin'))).toHaveLength(8);
+      await act(async () => tabs()[1].click());
+      expect(window.location.hash).toContain('by=account');
+      expect(bars(host, t('usage.byAccount'))).toEqual([
+        { name: 'Cluster B · vision-lab', value: '8', partial: false, note: undefined },
+        { name: 'Cluster A · demo-lab', value: '≥ 6.5', partial: true, note: undefined },
+        {
+          name: `${t('usage.removedGroup', { name: 'old-cluster' })} · demo-lab`,
+          value: '—',
+          partial: true,
+          note: undefined,
+        },
+      ]);
+      // A link that asks for accounts falls back to logins when the range has none.
+      data.account = split({});
+      await render();
+      expect(tabs()).toHaveLength(0);
+      expect(bars(host, t('usage.byLogin'))).toHaveLength(8);
+      await act(async () => setRouteParams({ by: null }));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('heads the ranged section with its range control and keeps the fixed-period totals outside it', async () => {
+    setLocale(locale);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    window.history.replaceState(null, '', '/#/usage?range=7d');
+    vi.mocked(api).mockResolvedValue({
+      points: [],
+      rollups: rollups(),
+      breakdowns: breakdowns({ 'example:cluster-a/demo-lab': { gpu_hours: 1 } }),
+    });
+    const host = document.createElement('div'),
+      root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePage ctx={context()} />));
+      const section = panel(host, t('usage.overRange'))!;
+      // The switch is in the heading of the panel whose tables, bars and chart follow it.
+      expect(
+        [...section.querySelectorAll('.panel-header [role="tab"]')].map((tab) => tab.textContent),
+      ).toEqual([t('chart.range.day'), t('chart.range.week'), t('usage.month')]);
+      expect(section.querySelector('.panel-header [aria-selected="true"]')?.textContent).toBe(
+        t('chart.range.week'),
+      );
+      for (const heading of [t('usage.gpuHours'), t('usage.byLogin'), t('usage.estimatedSpend')])
+        expect([...section.querySelectorAll('h3')].map((h3) => h3.textContent)).toContain(heading);
+      expect(section.querySelector('.usage-trend')).not.toBeNull();
+      // Today and the last seven days name their own periods and sit before that panel.
+      for (const label of [t('usage.today'), t('usage.sevenDays')]) {
+        const value = tile(host, `${label} · USD`)!;
+        expect(section.contains(value)).toBe(false);
+        expect(
+          value.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it.each([
