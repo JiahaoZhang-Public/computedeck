@@ -31,6 +31,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
 
     for module in (api, demo, store, summary):
         monkeypatch.setattr(module, "datetime", Clock)
+    # This clock moves the example data too, so the example clock is not held still here.
+    monkeypatch.delenv("COMPUTEDECK_DEMO_NOW", raising=False)
     return current
 
 
