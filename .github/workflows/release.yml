@@ -59,9 +59,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      # The notes are written outside the checkout: a file left in it would be packed into
+      # the sdist.
       - name: Validate the tag and extract release notes
         id: release
-        run: python3 scripts/release_check.py . "$RELEASE_TAG" v --notes release-notes.md >> "$GITHUB_OUTPUT"
+        run: python3 scripts/release_check.py . "$RELEASE_TAG" v --notes "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_OUTPUT"
       - name: Keep prereleases off PyPI
         if: inputs.publish == 'pypi' && steps.release.outputs.stable != 'true'
         run: |
@@ -85,7 +87,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-notes
-          path: release-notes.md
+          path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
 
   github-release:

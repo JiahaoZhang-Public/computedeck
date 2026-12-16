@@ -158,8 +158,8 @@ and Team messages tools start switched off.
   runs on your laptop, connection checks that name the failing hop, a redesigned and
   quieter interface with detail on demand, a phone layout, and release packages built and
   checked in CI.
-- **Next:** the first tagged release with a wheel on the Releases page, then PyPI once
-  Trusted Publishing is set up; the first release of the official plugins.
+- **Next:** a release on PyPI once Trusted Publishing is set up; the first release of the
+  official plugins.
 - **Later:** one place to add and repair connections; beta integrations graduate after
   testing on live systems.
 
