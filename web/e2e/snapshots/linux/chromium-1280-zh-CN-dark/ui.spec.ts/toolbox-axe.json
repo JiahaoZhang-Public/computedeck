@@ -1,0 +1,14 @@
+[
+  {
+    "rule": "label-content-name-mismatch",
+    "target": [
+      "#tool-details-chat"
+    ]
+  },
+  {
+    "rule": "label-content-name-mismatch",
+    "target": [
+      "#tool-details-notify"
+    ]
+  }
+]
