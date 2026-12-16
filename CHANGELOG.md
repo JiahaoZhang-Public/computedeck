@@ -26,6 +26,7 @@
 - Start Settings with Appearance, one preference a row with its control on the right. The service's own lines say what they mean: "Off · collects only on Refresh", "SSH aliases in ~/.ssh/config: Not added".
 - Show a quiet dash with the reason beneath it where Usage has no figure, instead of the reason at headline size.
 - Move along a row of filter tabs with the arrow keys, Home and End.
+- In forced-colours mode, underline a time or a partial figure with a solid line instead of a dotted one, which browsers draw differently from one load to the next.
 - See who used the GPU time on Usage. **GPU-hours by login** ranks every login for the chosen range, with its estimated spend where a price was observed, and **Account** switches to scheduler accounts when a scheduler reports them (`by=account` in the link). Both start with the first sample collected after upgrading: earlier history holds cluster totals only, so a range that reaches further back reads as a lower bound ("≥ n") or **Not recorded**, never as a split that was not measured. `GET /api/history?breakdown=1` returns the same figures; other responses and saved history are unchanged.
 - Put the Usage range control in the heading of the **Over time** panel, which it changes as a whole, and the today and seven-day spend totals above that panel, where they keep their own periods.
 - Let plugins add actions to the command palette: `commands` in a web plugin's registration lists them while the plugin is on. The field is additive; `WEB_API` stays 1 and earlier versions ignore it.

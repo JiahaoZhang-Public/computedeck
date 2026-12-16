@@ -70,7 +70,8 @@
 }
 /* The dots under a time or a partial figure are a background, not a text decoration: Chromium
    rasterises a dotted decoration differently from one load to the next, which the screenshot
-   gate rejects. Forced colours drop background images, so that mode keeps the decoration. */
+   gate rejects. Forced colours drop background images, so that mode underlines with a solid
+   line, which is drawn the same every time. */
 .display-time > button > time,
 button.partial > span {
   background: linear-gradient(to right, var(--dots, currentColor) 50%, transparent 0) left bottom /
@@ -166,7 +167,7 @@ button.partial > span {
   .display-time > button > time,
   button.partial > span {
     background: none;
-    text-decoration: underline dotted;
+    text-decoration: underline;
     text-underline-offset: 3px;
   }
   .identity-swatch {
