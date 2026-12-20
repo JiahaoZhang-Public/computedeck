@@ -40,6 +40,7 @@ def job_line(**changes: str) -> str:
         "NumNodes": "2",
         "NodeList": "node-[01-02]",
         "TimeUsed": "1:20:00",
+        "TimeLimit": "02:30:00",
         "SubmitTime": "2026-01-05T07:00:00+0400",
         "StartTime": "2026-01-05T08:00:00+0400",
         "Reason": "None",
@@ -510,6 +511,7 @@ async def test_collect_reads_jobs_nodes_qos_and_failures(monkeypatch: pytest.Mon
     )
     assert "--start" not in squeue.split()
     assert "SubmitTime" in squeue and "StartTime" in squeue
+    assert "TimeLimit:0" in squeue
     sacct = next(command for command in commands if " sacct " in command)
     assert sacct.startswith("env SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z sacct ")
     assert f"--user={user}" in sacct
@@ -1450,3 +1452,25 @@ def test_plugin_queue_fields_without_slurm_opt_in_remain_compatible(kind, tmp_pa
         saved = store.snapshot("cluster-a-alice")[kind]
         assert len(saved) == 1
         assert {key: saved[0][key] for key in row} == row
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [
+        ("1-02:30:00", "1-02:30:00"),
+        ("45:00", "45:00"),
+        ("UNLIMITED", None),
+        ("NOT_SET", None),
+        ("Partition_Limit", None),
+    ],
+)
+def test_queue_preserves_requested_limit_separately_from_elapsed(
+    limit: str, expected: str | None
+) -> None:
+    pending = slurm.parse_jobs(
+        job_line(State="PENDING", TimeUsed="00:00", TimeLimit=limit, StartTime="Unknown"),
+        SOURCE,
+    )[0]
+    assert pending["time_limit"] == expected
+    assert pending["elapsed"] == "00:00"
+    assert pending["started_at"] is None

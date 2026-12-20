@@ -40,6 +40,7 @@ _FIELDS = (
     "NumNodes",
     "NodeList",
     "TimeUsed",
+    "TimeLimit",
     "Reason",
     "tres-alloc",
     "tres-per-node",
@@ -205,6 +206,9 @@ def parse_jobs(
             "cpu_count": integer(row["NumCPUs"]),
             "node": None if row["NodeList"] in EMPTY | {"None assigned"} else row["NodeList"],
             "elapsed": row["TimeUsed"],
+            "time_limit": None
+            if row["TimeLimit"] in EMPTY | {"UNLIMITED", "NOT_SET", "Partition_Limit"}
+            else row["TimeLimit"],
             "submitted_at": job_time(row["SubmitTime"], default_zone=zone),
             # For pending jobs, StartTime is the estimate shown by `squeue --start`.
             "started_at": None if state == "PENDING" else start,

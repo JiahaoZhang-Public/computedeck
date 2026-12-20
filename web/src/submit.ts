@@ -113,7 +113,7 @@ export function jobPlanRequest(job: Job, nodes: ComputeNode[]): PlanRequest {
   const model = job.gpu_type;
   // A scheduler time limit is a requested ceiling. Elapsed and queue time are unrelated.
   const limit = job.time_limit?.trim() ?? '';
-  const seconds = /^(?:\d+-)?\d+:[0-5]\d:[0-5]\d$/.test(limit) ? elapsedSeconds(limit) : 0;
+  const seconds = /^(?:(?:\d+-)?\d+:)?[0-5]\d:[0-5]\d$/.test(limit) ? elapsedSeconds(limit) : 0;
   return {
     gpus: job.gpu_count != null && job.gpu_count >= 1 && job.gpu_count <= 1024 ? job.gpu_count : 1,
     gpuType: model && !model.includes(',') && gpuModels(nodes).includes(model) ? model : '',

@@ -388,6 +388,7 @@ describe('job time limits carried into a comparison', () => {
   it.each([
     ['1-02:30:00', '26.5'],
     ['00:15:00', '0.25'],
+    ['45:00', '0.75'],
     ['00:00:01', String(1 / 60)],
     ['00:00:00', null],
     ['UNLIMITED', null],
