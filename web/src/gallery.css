@@ -51,3 +51,10 @@
   align-items: center;
   gap: 8px;
 }
+
+.gallery-row > a {
+  min-width: var(--control-h);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+}

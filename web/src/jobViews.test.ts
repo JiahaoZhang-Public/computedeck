@@ -41,6 +41,19 @@ describe('experiment membership', () => {
     expect(summary.incomplete).toBe(true);
     expect(summary.failed).toBe(data.recent_failures!.length);
   });
+  it('keeps a member that disappeared distinct from a known failure', () => {
+    const lost = view({
+      kind: 'selection',
+      members: [
+        [first.source_id, 'not-in-the-queue'],
+        [first.source_id, first.id],
+      ],
+    });
+    const summary = summarizeView(lost, data, groups);
+    expect(summary.unseen).toBe(1);
+    expect(summary.failed).toBe(0);
+    expect(summary.running).toBe(1);
+  });
   it('carries tab and sort in a local link without publishing membership', () => {
     const link = viewLink(view({ kind: 'selection', members: [[first.source_id, first.id]] }));
     expect(link).toBe('#/jobs?view=First+run+%26+tuning&state=pending&sort=-gpu');

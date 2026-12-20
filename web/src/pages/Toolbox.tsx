@@ -81,7 +81,7 @@ function ToolTile({
         id={`tool-details-${tool.id}`}
         className="tool-tile-main"
         onClick={onOpen}
-        aria-label={t('toolbox.details', { name: localized(tool.name) })}
+        title={t('toolbox.details', { name: localized(tool.name) })}
       >
         <span className="tool-tile-text">
           <strong>{localized(tool.name)}</strong>

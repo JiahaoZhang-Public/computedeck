@@ -49,8 +49,9 @@ export function jobScope(scope: JobScope, groups: Group[]) {
   }
   const bySource = new Map<string, Set<string>>();
   for (const [source, id] of scope.members) {
-    if (!bySource.has(source)) bySource.set(source, new Set());
-    bySource.get(source)!.add(id);
+    const ids = bySource.get(source) ?? new Set<string>();
+    ids.add(id);
+    bySource.set(source, ids);
   }
   return {
     source: (source: Source) => bySource.has(source.id),
@@ -58,9 +59,20 @@ export function jobScope(scope: JobScope, groups: Group[]) {
   };
 }
 
-export function summarizeView(view: JobView, data: Dashboard, groups: Group[]) {
+export function missingMembers(scope: JobScope, jobs: Job[]) {
+  if (scope.kind !== 'selection') return [];
+  const listed = new Set(jobs.map((job) => JSON.stringify([job.source_id, job.id])));
+  return scope.members.filter((pair) => !listed.has(JSON.stringify(pair)));
+}
+
+export function summarizeView(
+  view: JobView,
+  data: Dashboard,
+  groups: Group[],
+  listing = listedJobs(data),
+) {
   const scope = jobScope(view.scope, groups);
-  const { jobs, stale } = listedJobs(data);
+  const { jobs, stale } = listing;
   const current = jobs.filter(scope.job);
   const observed = current.filter((job) => !stale.has(job.source_id));
   const recent = (data.recent_failures ?? []).filter(scope.job);
@@ -74,6 +86,7 @@ export function summarizeView(view: JobView, data: Dashboard, groups: Group[]) {
     pending: data.summary.jobs.pending_ids.filter((id) => active.has(id)).length,
     failed: recent.length,
     lastKnown: current.length - observed.length,
+    unseen: missingMembers(view.scope, [...current, ...recent]).length,
     incomplete: !sources.length || sources.some((source) => stale.has(source.id)),
     failuresPartial: !sources.length || sources.some((source) => !covered.has(source.id)),
   };

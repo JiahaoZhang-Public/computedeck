@@ -60,6 +60,7 @@ const en = {
   'plan.sampleTime': 'Capacity observed {time}',
   'plan.machineCost': 'Estimated machine cost for {hours} h: {amount}',
   'plan.machineNoPrice': 'No machine rate recorded',
+  'views.absent': 'Not observed · {count}',
   'live.jobsAdded': '{count} jobs joined the list',
   'live.health': 'Health: {status}',
   'live.jobsAdded.one': '1 job joined the list',

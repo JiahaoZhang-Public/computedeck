@@ -23,7 +23,9 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
   const [requestedTab, setTab] = useRouteParam('state', 'all');
   const tab = ['all', 'running', 'pending', 'failed'].includes(requestedTab) ? requestedTab : 'all';
   const sort = useSort('sort', jobSortValues(groups));
-  const clusters = groups.filter((item) => item.kind === 'cluster');
+  const clusters = groups.filter(
+    (item) => item.kind === 'cluster' && (!scope || item.sources.some(scope.source)),
+  );
   const inView = (clusterId: string) => group === 'all' || clusterId === group;
   const relevant = (source: (typeof data.sources)[number]) =>
     inView(source.cluster_id) && (!scope || scope.source(source));
@@ -81,6 +83,9 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
       />
     );
   const source = view?.scope.kind === 'prefix' ? logins[0] : undefined;
+  const failureCount = covered.length
+    ? jobCount(failures.length, view && partialCoverage ? 1 : 0)
+    : '—';
   return (
     <>
       {editing && (
@@ -157,7 +162,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
               value: 'failed',
               label: t('jobs.failed24h'),
               // Without a source of failure records, the number of failures is unknown.
-              count: covered.length ? failures.length : '—',
+              count: failureCount,
             },
           ]}
         />
@@ -165,7 +170,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
       <Panel>
         <div className="toolbar">
           <SearchBox ctx={ctx} placeholder={t('jobs.search')} />
-          {clusters.length > 1 && (
+          {(clusters.length > 1 || (view && group !== 'all')) && (
             <select
               className="chip"
               value={group}
@@ -188,9 +193,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
             <ResultCount
               value={
                 tab === 'failed'
-                  ? covered.length
-                    ? failures.length
-                    : '—'
+                  ? failureCount
                   : count(
                       shown,
                       tab === 'pending' ? 'pending' : tab === 'running' ? 'running' : 'all',
@@ -241,6 +244,8 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
                   <Empty title={t('jobs.empty.query')} />
                 ) : missing.length ? (
                   <JobsNotCollected groups={groups} missing={missing} partial={collected} />
+                ) : view ? (
+                  <Empty title={t('views.noMatches')} />
                 ) : (
                   <Empty
                     title={t('jobs.empty')}

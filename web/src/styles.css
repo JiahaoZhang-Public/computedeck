@@ -943,6 +943,7 @@ form > .form-error {
   font-weight: 500;
 }
 .stat-link {
+  text-decoration: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2826,10 +2827,9 @@ td.wrap {
   overflow-wrap: anywhere;
 }
 
-/* A row whose source no longer collects keeps its last reading, dimmed. */
-.stale-row .meter,
-.stale-row .status {
-  opacity: 0.45;
+/* A last observation keeps full text contrast and a neutral indicator. */
+.stale-row .status i {
+  background: var(--text-3);
 }
 
 /* A low-use mark sits before the GPU meter on the same line. */
@@ -2872,6 +2872,9 @@ td.wrap {
     text-align: left;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  .table.stack-on-phone td button.partial {
+    margin-block: 0;
   }
   .table.stack-on-phone td.fill {
     width: auto;
@@ -3659,11 +3662,17 @@ details[open] > summary::before,
 }
 
 /* Job membership can span many scheduler rows. Keep the editor actions in reach. */
+.page-jobs select {
+  max-width: 100%;
+}
 .view-members {
   max-height: 32vh;
   overflow: auto;
   overflow-wrap: anywhere;
   font: var(--type-small);
+}
+.form-grid .checkbox {
+  min-height: var(--control-h);
 }
 .view-members > *,
 .pinned-views > .toolbar {
@@ -3672,6 +3681,9 @@ details[open] > summary::before,
 }
 .pinned-views a {
   min-height: var(--control-h);
+  max-width: 100%;
+  white-space: normal;
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   overflow-wrap: anywhere;

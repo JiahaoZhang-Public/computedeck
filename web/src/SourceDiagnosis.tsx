@@ -183,6 +183,8 @@ export function SourceDiagnosis({
             const why =
               formatMessage(source.error) ||
               (collectionOverdue(source.next_due_at, active) ? t('health.overdueReason') : '');
+            if (!why && source.stale)
+              return <p className="callout amber">{t('connection.stale')}</p>;
             return (
               why && (
                 <div className="callout red">
@@ -198,7 +200,6 @@ export function SourceDiagnosis({
             );
           }}
         </ClockText>
-        {source.stale && !source.error && <p className="callout amber">{t('connection.stale')}</p>}
         {source.enabled && !source.last_success && !source.error && (
           <p className="panel-note">{t('connection.neverCollected')}</p>
         )}

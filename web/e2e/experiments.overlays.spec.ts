@@ -1,4 +1,6 @@
-import { expect, ready, test } from './fixtures';
+import AxeBuilder from '@axe-core/playwright';
+import { checkLayout } from './checks';
+import { expect, ready, test, wcagTags } from './fixtures';
 
 test('save, pin, reopen and remove a filtered experiment', async ({ page, locale }) => {
   const zh = locale === 'zh-CN';
@@ -7,6 +9,10 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
   const editor = page.getByRole('dialog');
   await expect(editor.locator('#view-name')).toBeFocused();
+  await expect(editor.locator('button[type=submit],button.primary').last()).toBeDisabled();
+  expect(
+    (await new AxeBuilder({ page }).withTags(wcagTags).include('dialog').analyze()).violations,
+  ).toEqual([]);
   await editor.locator('#view-name').fill('Training & validation');
   await expect(editor.locator('.view-members')).toContainText('llm-sft / ablation');
   await expect(editor.locator('.view-members')).not.toContainText('train-sweep');
@@ -19,6 +25,11 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await ready(page);
   const pins = page.locator('.pinned-views');
   await expect(pins).toContainText('Training & validation');
+  expect(await checkLayout(page)).toEqual([]);
+  expect(
+    (await new AxeBuilder({ page }).withTags(wcagTags).include('.pinned-views').analyze())
+      .violations,
+  ).toEqual([]);
   await pins.locator('a[href*="state=failed"]').click();
   const failure = page.locator('main [data-detail-key="failure"]');
   await expect(failure).toHaveCount(1);

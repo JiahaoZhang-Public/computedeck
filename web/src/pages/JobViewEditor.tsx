@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { listedJobs } from '../domain';
 import { groupLabel, sourceLabel } from '../groups';
 import { t } from '../i18n';
-import { jobScope } from '../jobViews';
+import { jobScope, matchesJobQuery, missingMembers } from '../jobViews';
 import type { JobScope, JobView } from '../jobViews';
 import { statusLabel } from '../labels';
 import { FocusView } from '../layers/Surface';
@@ -53,15 +53,18 @@ export function JobViewEditor({
         : { kind, query: query.trim(), group };
   const match = jobScope(scope, groups).job;
   const { jobs, stale } = listedJobs(data);
-  const choices = [...jobs, ...(data.recent_failures ?? [])];
+  // A requeued job can also appear in recent failures. Select its identity only once.
+  const live = new Set(jobs.map((job) => JSON.stringify([job.source_id, job.id])));
+  const choices = [
+    ...jobs,
+    ...(data.recent_failures ?? []).filter(
+      (job) => !live.has(JSON.stringify([job.source_id, job.id])),
+    ),
+  ];
+  const unavailable = missingMembers(scope, choices);
   const visible =
     kind === 'selection'
-      ? choices.filter((job) =>
-          [job.name, job.id, job.user, groupLabel(groups, job.cluster_id)]
-            .join(' ')
-            .toLowerCase()
-            .includes(search.trim().toLowerCase()),
-        )
+      ? choices.filter((job) => matchesJobQuery(job, search, groups))
       : choices.filter(match);
   const key = name.trim();
   const duplicate = views.some((item) => item !== view && item.name === key);
@@ -70,7 +73,7 @@ export function JobViewEditor({
       ? members.length > 0
       : kind === 'prefix'
         ? !!prefix.trim() && sources.some((item) => item.id === source)
-        : true;
+        : group === 'all' || sources.some((item) => item.cluster_id === group);
   function submit() {
     if (!key || duplicate || !validScope) return;
     const updated = {
@@ -216,7 +219,7 @@ export function JobViewEditor({
                   </span>
                 );
                 return kind === 'selection' ? (
-                  <label className="checkbox" key={job.id}>
+                  <label className="checkbox" key={JSON.stringify(id)}>
                     <input
                       type="checkbox"
                       checked={checked}
@@ -231,23 +234,23 @@ export function JobViewEditor({
                     {label}
                   </label>
                 ) : (
-                  <div key={job.id}>{label}</div>
+                  <div key={JSON.stringify(id)}>{label}</div>
                 );
               })}
               {kind === 'selection' &&
-                members
-                  .filter(([s, id]) => !choices.some((job) => job.source_id === s && job.id === id))
-                  .map(([s, id]) => (
-                    <label key={s + id} className="checkbox">
-                      <input
-                        type="checkbox"
-                        checked
-                        onChange={() => setMembers(members.filter(([a, b]) => a !== s || b !== id))}
-                      />
-                      {s} · {id} · {t('views.unseen')}
-                    </label>
-                  ))}
-              {!visible.length && <span className="muted">{t('views.noMatches')}</span>}
+                unavailable.map(([s, id]) => (
+                  <label key={JSON.stringify([s, id])} className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked
+                      onChange={() => setMembers(members.filter(([a, b]) => a !== s || b !== id))}
+                    />
+                    {s} · {id} · {t('views.unseen')}
+                  </label>
+                ))}
+              {!visible.length && !unavailable.length && (
+                <span className="muted">{t('views.noMatches')}</span>
+              )}
             </div>
           </div>
           {(error || duplicate) && (

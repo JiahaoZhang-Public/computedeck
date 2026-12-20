@@ -28,7 +28,8 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
   const { data, demo } = ctx;
   const summary = data.summary;
   // Current jobs first, then the last-known jobs of logins whose job list is not current.
-  const { jobs: allJobs, stale } = listedJobs(data);
+  const listing = listedJobs(data);
+  const { jobs: allJobs, stale } = listing;
   const jobRows = groupArrays(allJobs).slice(0, 8);
   const visibleJobs = jobRows.flatMap((row) => ('jobs' in row ? row.jobs : [row]));
   const missingJobs = jobsMissing(data);
@@ -107,7 +108,7 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
       <div className="overview-grid">
         <div className="overview-main">
           <AttentionSection ctx={ctx} issues={issues} jobs={allJobs} />
-          <PinnedViews ctx={ctx} />
+          <PinnedViews ctx={ctx} listing={listing} />
           <Panel
             title={
               <>
@@ -183,7 +184,7 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function PinnedViews({ ctx }: { ctx: Ctx }) {
+function PinnedViews({ ctx, listing }: { ctx: Ctx; listing: ReturnType<typeof listedJobs> }) {
   const { views } = useJobViews(ctx);
   const pinned = views.filter((view) => view.pinned);
   if (!pinned.length) return null;
@@ -198,7 +199,7 @@ function PinnedViews({ ctx }: { ctx: Ctx }) {
     >
       <div className="rows pinned-views">
         {pinned.map((view) => {
-          const stats = summarizeView(view, ctx.data, ctx.groups);
+          const stats = summarizeView(view, ctx.data, ctx.groups, listing);
           return (
             <div className="toolbar bare" key={view.name}>
               <a href={viewLink(view)}>
@@ -215,6 +216,9 @@ function PinnedViews({ ctx }: { ctx: Ctx }) {
               </a>
               {stats.lastKnown > 0 && (
                 <span className="muted">{t('views.known', { count: stats.lastKnown })}</span>
+              )}
+              {stats.unseen > 0 && (
+                <span className="muted">{t('views.absent', { count: stats.unseen })}</span>
               )}
               {(stats.incomplete || stats.failuresPartial) && (
                 <span className="muted">{t('views.partial')}</span>

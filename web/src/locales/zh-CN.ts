@@ -59,6 +59,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'plan.sampleTime': '容量观测于{time}',
   'plan.machineCost': '整机 {hours} 小时预计费用：{amount}',
   'plan.machineNoPrice': '未记录整机单价',
+  'views.absent': '未观测 · {count}',
   'live.jobsAdded': '{count} 个作业加入列表',
   'live.health': '健康状态：{status}',
   'live.jobsAdded.one': '1 个作业加入列表',
