@@ -149,6 +149,8 @@ and Team messages tools start switched off.
 
 ## Roadmap
 
+**[3.0 development plan](docs/3.0-roadmap.md)** · [Track progress](https://github.com/JiahaoZhang-Public/computedeck/projects) on job triage, saved experiments, recovery and resource decisions.
+
 - **2.0:** a command palette and keyboard shortcuts, a sidebar that folds to a rail, sortable
   tables, a phone tab bar, pages where the main figure leads, repeated failures as one row,
   usage by login and a next step for every failing source.
