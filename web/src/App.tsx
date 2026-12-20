@@ -889,6 +889,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     demo,
     remote,
     serverName,
+    disconnected: !!error && !needsToken,
     busy,
     group,
     query,

@@ -56,6 +56,8 @@ export type Ctx = {
   remote: boolean;
   /** Display name of the service host in remote mode. */
   serverName: string;
+  /** Last dashboard request failed. Retained jobs are only a snapshot. */
+  disconnected?: boolean;
   busy: boolean;
   group: Filter;
   setGroup: (group: Filter) => void;

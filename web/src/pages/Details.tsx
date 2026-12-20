@@ -371,6 +371,22 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
   const gpus = `${(pending ? gpu.requested : gpu.allocated) ?? '—'} × ${job.gpu_type || 'GPU'}`;
   const overview = (
     <>
+      {!historical && ctx.data.summary.jobs.missing_source_ids.includes(job.source_id) && (
+        <div className="callout amber">
+          <ClockText>
+            {() =>
+              t('triage.staleDetail', {
+                time: relativeTime(job.observed_at ?? source?.last_success),
+              })
+            }
+          </ClockText>
+          {source && (
+            <button className="link" onClick={() => ctx.diagnose(source)}>
+              {t('triage.check')}
+            </button>
+          )}
+        </div>
+      )}
       {event && <p className="panel-note">{t('event.recordedJob')}</p>}
       {unknownEnd && (
         <p className="callout">
