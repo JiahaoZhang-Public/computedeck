@@ -55,3 +55,39 @@ test('crowded queue: a grouped failure leads to the scheduler record', async ({ 
   await expect(page.locator('#detail-title')).toHaveText('train-sweep');
   await expect(page.locator('.failure-explanation')).toBeVisible();
 });
+
+test('the first issue names the last observed job and a metric opens its queue', async ({
+  page,
+  locale,
+}) => {
+  await page.goto('/?demo=true#/overview');
+  await ready(page);
+  const impact = page.locator('.attention .impact');
+  await expect(impact).toContainText('text-encoder / eval');
+  await expect(impact).toContainText(locale === 'zh-CN' ? '当前状态未知' : 'Current state unknown');
+  await expect(impact).toBeInViewport();
+  await page.locator('.stat-link[href="#/jobs?state=pending"]').click();
+  await expect(page).toHaveURL(/#\/jobs\?state=pending/);
+  await expect(page.locator('[data-detail-id="example:cluster-a:48214"]')).toBeVisible();
+});
+
+test('pinning a tool changes the sidebar on this device without losing search', async ({
+  page,
+  locale,
+}) => {
+  await page.goto('/?demo=true#/notify');
+  await ready(page);
+  const pin = locale === 'zh-CN' ? '固定到侧栏' : 'Pin to sidebar';
+  const unpin = locale === 'zh-CN' ? '取消固定' : 'Unpin from sidebar';
+  await page.getByRole('button', { name: pin, exact: true }).click();
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('.sidebar a[href="#/notify"]')).toHaveCount(1);
+  await expect(page.locator('.sidebar a[href="#/chat"]')).toHaveCount(0);
+  await page.keyboard.press('Control+k');
+  await page.locator('.palette input').fill(locale === 'zh-CN' ? '团队留言' : 'Team messages');
+  await expect(page.locator('.palette [role=option]').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: unpin, exact: true }).click();
+  await expect(page.locator('.sidebar a[href="#/chat"]')).toHaveCount(1);
+});

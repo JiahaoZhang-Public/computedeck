@@ -6,6 +6,8 @@ import {
   Monitor,
   Moon,
   PanelLeft,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -85,7 +87,30 @@ export function Frame({
   } = ctx;
   const pluginPages = pagesOf(plugins);
   const activePluginPage = pluginPages.find((item) => item.id === page);
-  const toolNav = enabledToolPages(tools);
+  const toolNav = [
+    ...enabledToolPages(tools).map((item) => ({ ...item, label: t(item.label) })),
+    ...pluginPages.map((item) => ({ ...item, label: labelText(item.label, locale) })),
+  ];
+  const [pins, setPins] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('computedeck.pins') ?? '[]');
+      return Array.isArray(saved) ? saved.filter((item) => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const pinned = toolNav.filter(({ id }) => pins.includes(id));
+  const activeTool = toolNav.find(({ id }) => id === page);
+  const pinLabel = t(pins.includes(page) ? 'nav.unpinTool' : 'nav.pinTool');
+  function togglePin() {
+    const next = pins.includes(page) ? pins.filter((id) => id !== page) : [...pins, page];
+    setPins(next);
+    try {
+      localStorage.setItem('computedeck.pins', JSON.stringify(next));
+    } catch {
+      // Storage can be disabled. The choice still applies to this session.
+    }
+  }
   const problems = data?.attention_count ?? data?.attention?.length ?? 0;
   const isDataPage = dataPages.includes(page);
   const collecting = !!data?.collecting?.length && !needsToken;
@@ -205,33 +230,20 @@ export function Frame({
               ))}
             </div>
           ))}
-          {toolNav.length + pluginPages.length > 0 && (
+          {toolNav.length > 0 && (
             <div className="nav-group">
-              <div className="nav-label">{t('nav.group.tools')}</div>
-              {toolNav.map(({ id, label, icon: Icon }) => (
+              <div className="nav-label">{t(pinned.length ? 'nav.pinned' : 'nav.group.tools')}</div>
+              {(pinned.length ? pinned : toolNav.slice(0, 3)).map(({ id, label, icon: Icon }) => (
                 <a
                   key={id}
                   href={routeHash(id)}
                   className={`nav-item ${page === id ? 'active' : ''}`}
                   aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? t(label) : undefined}
+                  title={collapsed ? label : undefined}
                   onClick={() => setSidebarOpen(false)}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{t(label)}</span>
-                </a>
-              ))}
-              {pluginPages.map(({ id, label, icon: Icon }) => (
-                <a
-                  key={id}
-                  href={routeHash(id)}
-                  className={`nav-item ${page === id ? 'active' : ''}`}
-                  aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? labelText(label, locale) : undefined}
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{labelText(label, locale)}</span>
+                  <span>{label}</span>
                 </a>
               ))}
             </div>
@@ -280,6 +292,16 @@ export function Frame({
             {/* What this page offers comes first, so the search and the health mark that
                 follow never move from page to page. */}
             {/* Example mode keeps the one action that says how to connect; it refuses politely. */}
+            {activeTool && (
+              <button
+                className="icon-button"
+                onClick={togglePin}
+                title={pinLabel}
+                aria-label={pinLabel}
+              >
+                {pins.includes(page) ? <PinOff size={16} /> : <Pin size={16} />}
+              </button>
+            )}
             {(!demo || page === 'sources') && pageActions[page]}
             {isDataPage && !unconfigured && (
               <>

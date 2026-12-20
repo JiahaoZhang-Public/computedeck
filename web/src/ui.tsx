@@ -1,3 +1,4 @@
+import { ArrowUpRight } from 'lucide-react';
 import { t } from './i18n';
 import type { ReactNode } from 'react';
 import type { Group } from './groups';
@@ -37,15 +38,24 @@ export function Stat({
   value,
   unit,
   hint,
+  href,
 }: {
   label: string;
+  href?: string;
   value: ReactNode;
   unit?: string;
   hint?: ReactNode;
 }) {
   return (
     <div className="stat">
-      <span className="stat-label">{label}</span>
+      {href ? (
+        <a className="stat-link" href={href}>
+          <span className="stat-label">{label}</span>
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+      ) : (
+        <span className="stat-label">{label}</span>
+      )}
       <span className="stat-value">
         {value}
         {unit && <small>{unit}</small>}

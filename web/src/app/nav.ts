@@ -21,29 +21,29 @@ import type { Tool } from '../types';
 
 export type NavItem = { id: CorePage; label: MessageKey; icon: LucideIcon };
 
-// The two pages that answer a question come first; the rest are named by what they hold.
+// Keep the daily destinations first, independent of how many tools are installed.
 export const navGroups: { label?: MessageKey; items: NavItem[] }[] = [
   {
     items: [
       { id: 'overview', label: 'nav.overview', icon: LayoutDashboard },
-      { id: 'plan', label: 'nav.plan', icon: Compass },
+      { id: 'jobs', label: 'nav.jobs', icon: ListChecks },
+      { id: 'resources', label: 'nav.clusters', icon: Server },
+      { id: 'usage', label: 'nav.usage', icon: Gauge },
+      { id: 'toolbox', label: 'nav.toolbox', icon: Puzzle },
     ],
   },
   {
     label: 'nav.group.compute',
     items: [
-      { id: 'jobs', label: 'nav.jobs', icon: ListChecks },
-      { id: 'activity', label: 'nav.activity', icon: History },
-      { id: 'resources', label: 'nav.clusters', icon: Server },
+      { id: 'plan', label: 'nav.plan', icon: Compass },
       { id: 'cloud', label: 'nav.cloud', icon: Cloud },
-      { id: 'usage', label: 'nav.usage', icon: Gauge },
     ],
   },
   {
     label: 'nav.group.manage',
     items: [
+      { id: 'activity', label: 'nav.activity', icon: History },
       { id: 'sources', label: 'nav.sources', icon: Cable },
-      { id: 'toolbox', label: 'nav.toolbox', icon: Puzzle },
     ],
   },
 ];
@@ -96,9 +96,13 @@ export function goKeyOf(page: Page) {
   return Object.keys(goKeys).find((key) => goKeys[key] === page);
 }
 
-/** Every page the sidebar lists, in its order, with the name it shows. */
+/** Keep the keyboard order stable as sidebar groups and pins change. */
 export function navEntries(tools: Tool[], plugins: WebPlugin[], locale: Locale) {
-  return [...navGroups.flatMap((group) => group.items), ...enabledToolPages(tools), settingsItem]
+  const keys = Object.values(goKeys);
+  const pages = navGroups
+    .flatMap((group) => group.items)
+    .sort((a, b) => keys.indexOf(a.id) - keys.indexOf(b.id));
+  return [...pages, ...enabledToolPages(tools), settingsItem]
     .map(({ id, label, icon }): { id: Page; label: string; icon: LucideIcon } => ({
       id,
       label: t(label),

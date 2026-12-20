@@ -1,6 +1,9 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Bookmark, Pencil } from 'lucide-react';
+import { jobScope, matchesJobQuery, useJobViews, viewLink, type JobView } from '../jobViews';
+import { JobViewEditor } from './JobViewEditor';
 import { useRouteParam } from '../useRouteParam';
-import { groupLabel } from '../groups';
+import { groupLabel, sourceLabel } from '../groups';
 import { t } from '../i18n';
 import { groupArrays, jobCount, jobsMissing, listedJobs } from '../domain';
 import { jobSortValues } from '../jobFacts';
@@ -9,54 +12,42 @@ import { useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
 import { ActivityPanel } from './Activity';
 import { FailuresTable, JobsMissingNote, JobsNotCollected, JobsTable, SearchBox } from './shared';
-import { matches } from './util';
 
 export function JobsPage({ ctx }: { ctx: Ctx }) {
   const { data, group, query, groups } = ctx;
+  const [viewName] = useRouteParam('view');
+  const { views, save } = useJobViews(ctx);
+  const view = views.find((item) => item.name === viewName);
+  const scope = view && jobScope(view.scope, groups);
+  const [editing, setEditing] = useState(false);
   const [requestedTab, setTab] = useRouteParam('state', 'all');
   const tab = ['all', 'running', 'pending', 'failed'].includes(requestedTab) ? requestedTab : 'all';
   const sort = useSort('sort', jobSortValues(groups));
   const clusters = groups.filter((item) => item.kind === 'cluster');
   const inView = (clusterId: string) => group === 'all' || clusterId === group;
-  // Logins without a current job list: their jobs are unknown, so counts are lower bounds.
-  const missing = jobsMissing(data).filter((source) => inView(source.cluster_id));
-  const collected = data.sources.some(
-    (source) =>
-      source.enabled &&
-      source.kind === 'cluster' &&
-      inView(source.cluster_id) &&
-      !missing.includes(source),
+  const relevant = (source: (typeof data.sources)[number]) =>
+    inView(source.cluster_id) && (!scope || scope.source(source));
+  const missing = jobsMissing(data).filter(relevant);
+  const logins = data.sources.filter(
+    (source) => source.enabled && source.kind === 'cluster' && relevant(source),
   );
+  const collected = logins.some((source) => !missing.includes(source));
   const { jobs: listed, stale } = listedJobs(data);
-  const scoped = listed.filter(
-    (job) =>
-      inView(job.cluster_id) &&
-      matches(
-        query,
-        job.name,
-        job.id,
-        job.array_id,
-        job.user,
-        job.qos,
-        job.partition,
-        job.node,
-        groupLabel(groups, job.cluster_id),
-      ),
-  );
+  const inScope = (job: (typeof listed)[number]) =>
+    inView(job.cluster_id) && (!scope || scope.job(job)) && matchesJobQuery(job, query, groups);
+  const scoped = listed.filter(inScope);
   const runningIds = new Set(data.summary.jobs.running_ids);
   const pendingIds = new Set(data.summary.jobs.pending_ids);
   const running = scoped.filter((job) => runningIds.has(job.id));
   const pending = scoped.filter((job) => pendingIds.has(job.id));
-  const covered = data.failure_history_sources ?? [];
-  const failures = (data.recent_failures ?? []).filter(
-    (job) =>
-      (group === 'all' || job.cluster_id === group) &&
-      matches(query, job.name, job.id, job.user, job.qos),
+  const covered = (data.failure_history_sources ?? []).filter((id) =>
+    logins.some((source) => source.id === id),
   );
+  const failures = (data.recent_failures ?? []).filter(inScope);
   const shown = tab === 'running' ? running : tab === 'pending' ? pending : scoped;
   const summary = group === 'all' ? data.summary : data.summary.groups[group];
   const count = (jobs: typeof scoped, state: 'all' | 'running' | 'pending') => {
-    if (!query && summary) {
+    if (!query && !scope && summary) {
       const known =
         state === 'all'
           ? summary.jobs.known
@@ -70,22 +61,87 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
   const hasClusters = data.sources.some((source) => source.kind === 'cluster' && source.enabled);
   // Failure records are an exception worth a line only when some logins do not provide them.
   const partialCoverage =
-    covered.length > 0 &&
-    data.sources.some(
-      (source) =>
-        source.kind === 'cluster' &&
-        source.enabled &&
-        inView(source.cluster_id) &&
-        !covered.includes(source.id),
-    );
+    covered.length > 0 && logins.some((source) => !covered.includes(source.id));
   const coverage = covered
     .map((id) => {
       const source = data.sources.find((item) => item.id === id);
       return source ? `${source.name} (${source.username})` : id;
     })
     .join(', ');
+  // A locally saved link must never silently broaden to all jobs on a different device.
+  if (viewName && !view)
+    return (
+      <Empty
+        title={t('views.unavailable')}
+        action={
+          <a className="button" href="#/jobs">
+            {t('views.all')}
+          </a>
+        }
+      />
+    );
+  const source = view?.scope.kind === 'prefix' ? logins[0] : undefined;
   return (
     <>
+      {editing && (
+        <JobViewEditor
+          ctx={ctx}
+          state={tab}
+          view={view}
+          views={views}
+          close={() => setEditing(false)}
+          save={(next: JobView[], selected?: JobView) => {
+            if (!save(next)) return false;
+            setEditing(false);
+            window.location.hash = selected ? viewLink(selected) : '#/jobs';
+            return true;
+          }}
+        />
+      )}
+      {views.length > 0 && (
+        <div className="toolbar bare">
+          <select
+            className="chip"
+            aria-label={t('views.list')}
+            value={viewName}
+            onChange={(e) => {
+              const choice = views.find((item) => item.name === e.target.value);
+              window.location.hash = choice ? viewLink(choice) : '#/jobs';
+            }}
+          >
+            <option value="">{t('views.all')}</option>
+            {views.map((item) => (
+              <option key={item.name} value={item.name}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          {view && (
+            <>
+              <span className="muted">
+                {view.scope.kind === 'prefix'
+                  ? [
+                      source ? sourceLabel(groups, source) : view.scope.source,
+                      view.scope.prefix + '…',
+                    ].join(' · ')
+                  : view.scope.kind === 'selection'
+                    ? t('views.selectedCount', { count: view.scope.members.length })
+                    : [
+                        view.scope.group === 'all'
+                          ? t('jobs.allClusters')
+                          : groupLabel(groups, view.scope.group),
+                        view.scope.query,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+              </span>
+              <a className="link toolbar-end" href="#/jobs">
+                {t('views.all')}
+              </a>
+            </>
+          )}
+        </div>
+      )}
       {/* Views of the list are page tabs under the title; filters sit in the toolbar. */}
       <div className="page-tabs">
         <Chips
@@ -125,6 +181,10 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
             </select>
           )}
           <span className="toolbar-end">
+            <button className="button small" onClick={() => setEditing(true)}>
+              {view ? <Pencil size={14} /> : <Bookmark size={14} />}
+              {t(view ? 'views.edit' : 'views.save')}
+            </button>
             <ResultCount
               value={
                 tab === 'failed'
@@ -208,17 +268,19 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
           </>
         )}
       </Panel>
-      <ActivityPanel
-        key={String(ctx.demo)}
-        sources={data.sources}
-        tools={ctx.tools}
-        demo={ctx.demo}
-        token={data.token}
-        onOpen={ctx.openEvent}
-        category="jobs"
-        cluster={group}
-        query={query}
-      />
+      {!view && (
+        <ActivityPanel
+          key={String(ctx.demo)}
+          sources={data.sources}
+          tools={ctx.tools}
+          demo={ctx.demo}
+          token={data.token}
+          onOpen={ctx.openEvent}
+          category="jobs"
+          cluster={group}
+          query={query}
+        />
+      )}
     </>
   );
 }

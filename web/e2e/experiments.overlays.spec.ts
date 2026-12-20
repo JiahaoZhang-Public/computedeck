@@ -1,0 +1,80 @@
+import { expect, ready, test } from './fixtures';
+
+test('save, pin, reopen and remove a filtered experiment', async ({ page, locale }) => {
+  const zh = locale === 'zh-CN';
+  await page.goto('/?demo=true#/jobs?q=llm-sft&group=example%3Acluster-a');
+  await ready(page);
+  await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
+  const editor = page.getByRole('dialog');
+  await expect(editor.locator('#view-name')).toBeFocused();
+  await editor.locator('#view-name').fill('Training & validation');
+  await expect(editor.locator('.view-members')).toContainText('llm-sft / ablation');
+  await expect(editor.locator('.view-members')).not.toContainText('train-sweep');
+  await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
+  await expect(page).toHaveURL(/view=Training\+%26\+validation/);
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('main .jobs-table tbody tr')).toHaveCount(2);
+  await page.goto('/?demo=true#/overview');
+  await ready(page);
+  const pins = page.locator('.pinned-views');
+  await expect(pins).toContainText('Training & validation');
+  await pins.locator('a[href*="state=failed"]').click();
+  const failure = page.locator('main [data-detail-key="failure"]');
+  await expect(failure).toHaveCount(1);
+  await failure.click();
+  await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  await editor.locator('#view-name').fill('My experiment');
+  await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
+  await expect(page).toHaveURL(/view=My\+experiment/);
+  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  await editor.getByRole('button', { name: zh ? '移除' : 'Remove', exact: true }).click();
+  await page
+    .locator('dialog.confirm-dialog')
+    .getByRole('button', { name: zh ? '移除' : 'Remove', exact: true })
+    .click();
+  await expect(page).toHaveURL(/#\/jobs$/);
+  await expect(
+    page.locator('select[aria-label="' + (zh ? '已保存的视图' : 'Saved views') + '"]'),
+  ).toHaveCount(0);
+});
+
+test('prefix views are scoped to one login and can be changed to an explicit selection', async ({
+  page,
+  locale,
+}) => {
+  const zh = locale === 'zh-CN';
+  await page.goto('/?demo=true#/jobs');
+  await ready(page);
+  await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.locator('#view-name').fill('Sweep');
+  await editor.locator('select').first().selectOption('prefix');
+  await editor.locator('select').last().selectOption('example:cluster-a-alice');
+  await editor
+    .getByRole('textbox', { name: zh ? '作业名前缀' : 'Job name prefix' })
+    .fill('vision /');
+  await expect(editor.locator('.view-members')).toContainText('vision / parameter sweep');
+  await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
+  await expect(page.locator('main [data-detail-key="array"]')).toHaveCount(1);
+  await expect(page.locator('main [data-detail-key="job"]')).toHaveCount(0);
+  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  await editor.locator('select').first().selectOption('selection');
+  for (const name of ['rl-agent / rollout', 'llm-sft / ablation']) {
+    await editor
+      .locator('.view-members label')
+      .filter({ hasText: name })
+      .getByRole('checkbox')
+      .check();
+  }
+  await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
+  await expect(page.locator('main [data-detail-key="job"]')).toHaveCount(2);
+  await expect(page.locator('main [data-detail-key="array"]')).toHaveCount(0);
+  await page.goto('/?demo=false#/jobs?view=Sweep');
+  await ready(page);
+  await expect(
+    page.getByText(zh ? '此设备上没有这个视图。' : 'This view is unavailable on this device.'),
+  ).toBeVisible();
+});
