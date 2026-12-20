@@ -22,6 +22,7 @@ import {
   jobTime,
   jobWaiting,
   queueEstimate,
+  startEstimateLabel,
 } from '../jobFacts';
 import { groupLabel } from '../groups';
 import { errorText, formatMessage, t } from '../i18n';
@@ -437,6 +438,9 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
                           ? 'job.queue.fairshareFailed'
                           : 'job.queue.fairshareUnknown',
                     )}
+              </p>
+              <p>
+                <ClockText>{() => startEstimateLabel(job)}</ClockText>
               </p>
             </>
           )}

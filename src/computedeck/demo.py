@@ -108,10 +108,11 @@ def _job(index: int, spec: tuple[Any, ...], observed: str) -> dict[str, Any]:
     cluster_id = source_id.rsplit("-", 1)[0]
     days, _, clock = elapsed.rpartition("-")
     hours, minutes, seconds = map(int, clock.split(":"))
-    started = datetime.fromisoformat(observed) - timedelta(
+    observed_at = datetime.fromisoformat(observed)
+    started = observed_at - timedelta(
         days=int(days or 0), hours=hours, minutes=minutes, seconds=seconds
     )
-    return {
+    job = {
         "id": f"{cluster_id}:{48210 + index}",
         "source_id": source_id,
         "cluster_id": cluster_id,
@@ -134,6 +135,9 @@ def _job(index: int, spec: tuple[Any, ...], observed: str) -> dict[str, Any]:
         "memory_utilization": 58 if gpu is not None else None,
         "observed_at": observed,
     }
+    if state == "PENDING":
+        job["expected_start_at"] = (observed_at + timedelta(hours=3, minutes=30)).isoformat()
+    return job
 
 
 def _shares(total: int, weights: list[int]) -> list[int]:

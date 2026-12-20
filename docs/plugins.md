@@ -42,6 +42,9 @@ does not load on 2.0 until the bound is widened (for example `requires=">=0.3,<3
 the matching pip dependency and marketplace entry), after testing against 2.0. A plugin
 made with `computedeck plugin new` on 2.0 is given `<3`.
 
+Pending Slurm jobs can include an optional `expected_start_at` estimate. Plugins
+should allow for older rows that omit the field. The plugin API version stays the same.
+
 The 0.7 additions are optional per-GPU readings, run-start and spend fields,
 [usage rollups](#observed-usage-rollups-07),
 [low-use hints and settings](#low-gpu-use-additions-07), Slurm queue estimates,
@@ -420,8 +423,11 @@ Rules that keep the numbers honest:
 - Jobs may add `submitted_at` and `started_at` as text or `None`. Offset-bearing
   timestamps identify an instant; scheduler timestamps without an offset remain text
   and must not be interpreted in the viewer's timezone. Missing fields on older rows
-  mean unknown. A pending Slurm `StartTime` is an estimate, not an actual start, and is
-  not stored as `started_at`.
+  mean unknown.
+- For pending Slurm jobs, keep `started_at` empty. The optional `expected_start_at`
+  holds an offset-bearing estimate or `None` when unavailable. Older snapshots can
+  omit the field. A hidden queue does not clear the user's own estimate. Never
+  use it as a lifecycle start. See [Slurm job times](drivers/slurm.md#job-requests-and-times).
 - Slurm pending jobs with Priority or Resources reasons may add `queue` (a list of
   `{partition, ahead, ties}`, or `None`), `fairshare` (a number from 0 to 1, or `None`),
   and `queue_unknown` (`private_data`, `failed`, or `None`). `ahead` and `ties` are

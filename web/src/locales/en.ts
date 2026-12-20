@@ -665,6 +665,20 @@ const en = {
   'job.queue.notCollected': 'Queue estimate: — · Not collected yet.',
   'job.queue.fairshareUnknown':
     'Fair-share: — · Not available, or not used by this scheduler’s priority policy.',
+  'job.startEstimate':
+    'Slurm estimates a start at {time} ({relative}). Reservations, preemption and backfill can change this estimate.',
+  'job.startEstimate.absolute':
+    'Slurm estimates a start at {time}. Reservations, preemption and backfill can change this estimate.',
+  'job.startEstimate.soon': 'in less than a minute',
+  'job.startEstimate.justPassed': 'less than a minute ago',
+  'job.startEstimate.inMinutes': 'in ~{count} min',
+  'job.startEstimate.inHours': 'in ~{count} h',
+  'job.startEstimate.inDays': 'in ~{count} d',
+  'job.startEstimate.minutesAgo': '~{count} min ago',
+  'job.startEstimate.hoursAgo': '~{count} h ago',
+  'job.startEstimate.daysAgo': '~{count} d ago',
+  'job.startEstimate.unknown': 'Slurm start estimate unavailable.',
+  'job.startEstimate.notCollected': 'Start estimate not yet collected.',
 
   // Clusters
   'clusters.empty': 'No clusters',

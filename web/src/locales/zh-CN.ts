@@ -633,6 +633,20 @@ const zhCN: Record<keyof typeof en, string> = {
   'job.queue.failed': '队列估计：— · 无法读取该值。',
   'job.queue.notCollected': '队列估计：— · 尚未采集。',
   'job.queue.fairshareUnknown': '公平共享因子：— · 数据不可用，或调度器的优先级策略未使用此因子。',
+  'job.startEstimate':
+    'Slurm 预计作业于 {time} 开始（{relative}）。资源预留、抢占和回填调度可能改变这个时间。',
+  'job.startEstimate.absolute':
+    'Slurm 预计作业于 {time} 开始。资源预留、抢占和回填调度可能改变这个时间。',
+  'job.startEstimate.soon': '不到 1 分钟后',
+  'job.startEstimate.justPassed': '刚刚过去',
+  'job.startEstimate.inMinutes': '约 {count} 分钟后',
+  'job.startEstimate.inHours': '约 {count} 小时后',
+  'job.startEstimate.inDays': '约 {count} 天后',
+  'job.startEstimate.minutesAgo': '约 {count} 分钟前',
+  'job.startEstimate.hoursAgo': '约 {count} 小时前',
+  'job.startEstimate.daysAgo': '约 {count} 天前',
+  'job.startEstimate.unknown': '暂时无法获取 Slurm 预计开始时间。',
+  'job.startEstimate.notCollected': '尚未采集 Slurm 预计开始时间。',
 
   'clusters.empty': '没有集群',
   'clusters.add': '添加集群',
