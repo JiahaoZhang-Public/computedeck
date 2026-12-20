@@ -95,11 +95,19 @@ requests multiplied by the requested node count when GPU accounting is unavailab
 An untyped GPU total takes precedence over its typed breakdown to avoid double counting.
 Missing or unrecognised resource information stays unknown; it is not treated as zero.
 
-The `squeue` command runs under `env SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z` and reads
-SubmitTime and StartTime. Offset-bearing times can be shown in the viewer's timezone;
-older or offset-free output remains explicitly labelled scheduler time. A pending job's
-StartTime is an estimate and is never stored as its actual `started_at`. Observed waiting
-time stops at the job's last collection, even when that sample becomes stale.
+The existing `squeue` query reads `SubmitTime` and `StartTime` with
+`SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z`. If a timestamp has no UTC offset, the
+collector uses the login node's current offset from `date +%z` in the same SSH
+call. That offset can differ across a daylight-saving transition. If the offset
+cannot be read, collection continues and offset-free times stay unknown.
+
+For a pending job, `StartTime` is the estimate shown by
+[`squeue --start`](https://slurm.schedmd.com/squeue.html#OPT_start). It requires
+Slurm's backfill scheduler. ComputeDeck stores the estimate in `expected_start_at`
+and leaves `started_at` empty. `N/A`, `Unknown` and empty values become `null`.
+The estimate comes from your own job listing, so it survives a hidden queue
+(`PrivateData=jobs` or `all`) or a failed partition query.
+Observed waiting time stops at the job's last collection, even when that sample becomes stale.
 
 Array elements such as `1234_7` carry `array_id=1234` and `array_index=7` in queue and
 accounting rows. Ranges, heterogeneous jobs and job steps are not inferred as elements.
@@ -168,7 +176,8 @@ become `ties`, separate from `ahead`; the drawer shows `ahead` to `ahead + ties`
 Reservations, preemption and backfill can change the order. Resources waits say they
 are next in line and waiting for nodes to free up only when both `ahead` and `ties`
 are zero for that partition; otherwise they show the same count or range as Priority
-waits. Neither message predicts a start time or changes Where-to-run rankings.
+waits. The drawer also shows [Slurm's estimated start](#job-requests-and-times)
+when available. These values do not change Where-to-run rankings.
 
 Other users' job ids exist only in the transient query/parser input: they are never
 stored, logged, returned in the dashboard or included in warnings. Only counts per

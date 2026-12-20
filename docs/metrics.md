@@ -874,8 +874,8 @@ GPUhub 在此不提供利用率，只能通过按需硬件检查获取单次读�
 ## Slurm queue estimates
 
 For your PENDING jobs waiting on Priority or Resources, the job drawer uses the
-partition queue from normal collection. “About N jobs ahead” is an estimate, not a
-start-time prediction: reservations, preemption and backfill can change the order.
+partition queue from normal collection. “About N jobs ahead” estimates queue position.
+Reservations, preemption and backfill can change the order.
 Only earlier Priority/Resources rows count; held, dependency and limit waits do not.
 Earlier equal-priority rows form an uncertainty range, shown as N to N+T, and each
 partition is shown separately. Resources waits say they are next in line, waiting
@@ -891,13 +891,19 @@ retained older observations. Hidden queues, unreadable output and jobs missing f
 the listing show “—” with a reason, never an invented zero. Older snapshots without
 queue fields say “Not collected yet”. Fair-share that is missing
 or not used by the policy also shows “—”. Only aggregate queue counts are retained;
-other users' job ids are never stored or logged. See the
-[Slurm driver](drivers/slurm.md#queue-estimates-and-fair-share) for the queries and limits.
+other users' job ids are never stored or logged.
+
+The drawer shows Slurm's estimated start in your timezone, with a relative time
+such as “in ~3 h”. This comes from your own job's `StartTime`, so it can appear
+even when the cluster hides other users' jobs. The estimate can change. Missing
+or unreadable estimates show as unavailable. Older snapshots without
+`expected_start_at` say the estimate has yet to be collected. See the
+[Slurm driver](drivers/slurm.md#job-requests-and-times) for timezone handling.
 
 ## Slurm 队列估计
 
 对于因 Priority 或 Resources 等待的 PENDING 作业，作业详情展示正常采集所得的分区队列。
-“前方约有 N 个作业”是估计，不是启动时间预测；资源预留、抢占和回填调度都可能改变顺序。
+“前方约有 N 个作业”表示估算的队列位置。资源预留、抢占和回填调度都可能改变顺序。
 只计算前方因 Priority 或 Resources 等待的作业，不计挂起、依赖或配额限制中的作业。
 前方优先级相同的作业单独形成 N 至 N+T 的范围，多分区分别展示。
 Resources 作业仅在该分区的前方作业数和同优先级作业数均为零时，说明已排在队首、等待节点释放资源；
@@ -909,6 +915,12 @@ Resources 作业仅在该分区的前方作业数和同优先级作业数均为�
 保留的旧观测也不会被当作新数据。集群隐藏队列、读取失败或列表中找不到作业时，展示“—”并解释原因，
 不会填成零。没有队列字段的旧快照显示“尚未采集”。因子缺失或调度策略未使用它时也展示“—”。
 只保留队列汇总数量，不保存或记录其他用户的作业 ID。
+
+详情面板按你的时区显示 Slurm 预计开始时间，并附上“约 3 小时后”这样的相对时间。
+预计时间取自你自己作业的 `StartTime`，即使集群隐藏其他用户的作业，也可以显示。
+预计时间可能变化。Slurm 未提供时间或时间无法解析时，面板会提示暂时无法获取。
+没有 `expected_start_at` 字段的旧快照会提示尚未采集。时区处理详见
+[Slurm 驱动说明](drivers/slurm.md#job-requests-and-times)。
 
 ## Typical wait from your job history
 

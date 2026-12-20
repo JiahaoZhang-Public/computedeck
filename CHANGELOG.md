@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Show Slurm's estimated start time beside queue position and fair-share for jobs waiting on Priority or Resources. The estimate remains visible when the cluster hides other users' jobs. It never counts as an actual start.
+- Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown.
+
 ## 2.0.0 (2026-12-16)
 
 - A new way to move through the interface, on the same service. The configuration format, command line, saved data and plugin interfaces (`PLUGIN_API = 1`, `WEB_API = 1`) of 1.0 carry over unchanged, and the HTTP API only gains opt-in fields. A plugin that declares an upper bound below 2.0, such as `requires=">=0.3,<2"`, must widen it (for example to `<3`) before it loads.

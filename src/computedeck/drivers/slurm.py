@@ -6,7 +6,7 @@ import re
 import shlex
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Literal
 
 from ..host_identity import host_address
@@ -65,6 +65,10 @@ _HISTORY_FIELDS = (
 )
 _FINISHED_FIELDS = (*_HISTORY_FIELDS, "Submit", "Start")
 HISTORY_MARKER = "COMPUTEDECK_TERMINAL_HISTORY"
+# Separates `date +%z` from squeue in the same SSH call. The login node's current
+# offset is how collection reads cluster-local times that Slurm prints without one.
+CLOCK_MARKER = "COMPUTEDECK_SLURM_CLOCK"
+_OFFSET = re.compile(r"^([+-])(\d{2})(\d{2})$")
 
 FAILURE_STATES = (
     "FAILED",
@@ -113,8 +117,41 @@ def gpus_tracked(nodes_output: str) -> bool:
     return re.search(r"(?:^|\s)CfgTRES=\S*gres/gpu", nodes_output, re.M) is not None
 
 
+def cluster_zone(clock: str) -> timezone | None:
+    """Login-node offset from `date +%z`, or None when that output is unreadable.
+
+    The last line shaped `+hhmm` or `-hhmm` wins. Hours above 14 or minutes of 60
+    or more are not a timezone. A daylight-saving change can make this current
+    offset differ from the offset that was in force at the printed local time.
+    """
+    zone: timezone | None = None
+    for line in clock.splitlines():
+        match = _OFFSET.fullmatch(line.strip())
+        if not match:
+            continue
+        sign, hours, minutes = match.groups()
+        hours_n, minutes_n = int(hours), int(minutes)
+        if hours_n > 14 or minutes_n >= 60:
+            continue
+        delta = timedelta(hours=hours_n, minutes=minutes_n)
+        zone = timezone(-delta if sign == "-" else delta)
+    return zone
+
+
+def split_squeue(output: str) -> tuple[timezone | None, str]:
+    """Split `date +%z`, the clock marker and the squeue listing from one SSH reply."""
+    clock, marker, jobs = output.partition(CLOCK_MARKER)
+    if not marker:
+        raise SourceError("unexpected_output", command="squeue")
+    return cluster_zone(clock), jobs.lstrip("\r\n")
+
+
 def parse_jobs(
-    output: str, source: dict[str, Any], *, tracked: bool = False
+    output: str,
+    source: dict[str, Any],
+    *,
+    tracked: bool = False,
+    zone: timezone | None = None,
 ) -> list[dict[str, Any]]:
     jobs: dict[str, dict[str, Any]] = {}
     observed_at = now()
@@ -147,6 +184,8 @@ def parse_jobs(
             count = gpu_count(row["tres-alloc"])
         array = re.fullmatch(r"(\d+)_(\d+)", row["JobArrayID"])
         job_id = f"{source['cluster_id']}:{row['JobArrayID']}"
+        state = row["State"].upper()
+        start = job_time(row["StartTime"], default_zone=zone)
         jobs[job_id] = {
             "id": job_id,
             "array_id": array[1] if array else None,
@@ -158,7 +197,7 @@ def parse_jobs(
             "account": row["Account"],
             "partition": row["Partition"],
             "qos": row["QOS"],
-            "state": row["State"].upper(),
+            "state": state,
             "gpu_count": count,
             "gpu_type": gpu_type(
                 ",".join(row[key] for key in ("tres-alloc", "tres-per-node", "tres-per-job"))
@@ -166,15 +205,17 @@ def parse_jobs(
             "cpu_count": integer(row["NumCPUs"]),
             "node": None if row["NodeList"] in EMPTY | {"None assigned"} else row["NodeList"],
             "elapsed": row["TimeUsed"],
-            "submitted_at": job_time(row["SubmitTime"]),
-            # squeue's StartTime for a pending job is an estimate, not an actual start.
-            "started_at": job_time(row["StartTime"]) if row["State"] != "PENDING" else None,
+            "submitted_at": job_time(row["SubmitTime"], default_zone=zone),
+            # For pending jobs, StartTime is the estimate shown by `squeue --start`.
+            "started_at": None if state == "PENDING" else start,
             "reason": None if row["Reason"] in EMPTY else row["Reason"],
             "gpu_utilization": None,
             "cpu_utilization": None,
             "memory_utilization": None,
             "observed_at": observed_at,
         }
+        if state == "PENDING":
+            jobs[job_id]["expected_start_at"] = start
     return list(jobs.values())
 
 
@@ -437,6 +478,8 @@ async def collect_queue(
         if "jobs" in private or "all" in private:
             for job in jobs:
                 job["queue_unknown"] = "private_data"
+            # Queue counts need other users' jobs, which this cluster hides.
+            # The user's own StartTime does not, so expected_start_at stays.
             return
         partitions = sorted(
             {
@@ -639,7 +682,9 @@ class SlurmDriver:
         # squeue's documented field suffix permits unpadded pipe-separated output.
         # https://slurm.schedmd.com/squeue.html
         output_format = ",".join(f"{field}:0\x1f" for field in _FIELDS)
-        command = shlex.join(
+        # Same SSH call: login-node offset, then the own-job listing. `;` lets
+        # squeue run when date(1) is missing; its exit status is still squeue's.
+        command = f"date +%z; echo {CLOCK_MARKER}; " + shlex.join(
             [
                 "env",
                 "SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z",
@@ -658,6 +703,7 @@ class SlurmDriver:
             raise SourceError("ssh_failed", str(error)) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
+        zone, job_output = split_squeue(job_output)
         batch = Batch(capabilities=["jobs"], history_window_seconds=86400)
         node_output = ""
         try:
@@ -667,7 +713,9 @@ class SlurmDriver:
             batch.capabilities.append("nodes")
         except (RuntimeError, TimeoutError, SourceError) as error:
             batch.warnings.append(_unavailable("nodes_unavailable", error))
-        jobs = batch.jobs = parse_jobs(job_output, source, tracked=gpus_tracked(node_output))
+        jobs = batch.jobs = parse_jobs(
+            job_output, source, tracked=gpus_tracked(node_output), zone=zone
+        )
         qos = {
             job["qos"]: {
                 "name": job["qos"],

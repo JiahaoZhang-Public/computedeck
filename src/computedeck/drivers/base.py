@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timezone
 from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -36,11 +36,13 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def job_time(value: Any) -> str | None:
+def job_time(value: Any, *, default_zone: timezone | None = None) -> str | None:
     if not isinstance(value, str):
         return None
     try:
         stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None and default_zone is not None:
+            stamp = stamp.replace(tzinfo=default_zone)
         return stamp.isoformat() if stamp.tzinfo is not None else None
     except ValueError:
         return None
@@ -95,6 +97,7 @@ TEXT_FIELDS = (
     "array_index",
     "submitted_at",
     "started_at",
+    "expected_start_at",
     "seen_running_since",
     "last_probe_attempt",
 )
@@ -186,7 +189,13 @@ def validate_row(row: dict[str, Any], *, complete: bool = False, instance: bool 
             number(value) is None or not isinstance(value, int | float) or value < 0
         ):
             raise ValueError(f"Invalid collection measurement: {key}")
-    for key in ("observed_at", "gpus_observed_at", "started_at", "seen_running_since"):
+    for key in (
+        "observed_at",
+        "gpus_observed_at",
+        "started_at",
+        "expected_start_at",
+        "seen_running_since",
+    ):
         if key == "started_at" and not instance:
             continue
         if row.get(key) is not None:
