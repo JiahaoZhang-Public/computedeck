@@ -132,11 +132,15 @@ function jobFilters(params: URLSearchParams) {
 
 export function jobPlanLink(job: Job, nodes: ComputeNode[], origin = '') {
   const request = jobPlanRequest(job, nodes);
-  const params = new URLSearchParams({ from: job.id, gpus: String(request.gpus) });
+  const query = new URLSearchParams(origin.split('?')[1]);
+  const params = new URLSearchParams({
+    from: job.id,
+    record: job.end || query.get('failure') === job.id ? 'failure' : 'job',
+    gpus: String(request.gpus),
+  });
   if (request.gpuType) params.set('model', request.gpuType);
   if (request.hours != null) params.set('hours', String(request.hours));
   if (origin.startsWith('#/jobs?')) {
-    const query = new URLSearchParams(origin.slice('#/jobs?'.length));
     if (query.get('job') === job.id || query.get('failure') === job.id) {
       const filters = jobFilters(query).toString();
       if (filters) params.set('filters', filters);
@@ -178,7 +182,7 @@ export function planPresets(data: Dashboard) {
     .sort((a, b) => recentTime(b) - recentTime(a))
     .filter((job) => {
       const request = jobPlanRequest(job, data.nodes);
-      const key = `${request.gpus}:${request.gpuType}`;
+      const key = `${request.gpus}:${request.gpuType}:${request.hours}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;

@@ -12,7 +12,7 @@ Open **Jobs** and select **Save view**. Enter a name and choose a rule.
 | Job name prefix | Following a recurring sweep under a single login | Only names starting with the prefix under that login match. Matching is case-sensitive. |
 | Select individual jobs | Combining particular runs from more than one source | The selection stays fixed. Edit the view to add or remove members. |
 
-Review the matching rows before saving. The preview includes last-known jobs and recent failures, so you can see whether a short prefix is too broad. A selected job that leaves the available records stays in the editor as **Not observed**. Its outcome is unknown.
+Review the matching rows before saving. The preview includes last-known jobs and recent failures, so you can see whether a short prefix is too broad. A selected job that leaves the available records stays in the editor as **Not observed**. Its outcome is unknown. If a selected login is removed or disabled, the remaining jobs stay visible and the counts indicate incomplete coverage.
 
 The saved tab and sort apply when you open the view by name. You can still change tabs or narrow a saved view using the search field. **All jobs** leaves the saved view. **Edit view** lets you change its name or membership, remove it, or unpin it. Removing a view leaves the underlying jobs alone.
 
@@ -26,7 +26,9 @@ If a source is stale, open its connection details to see the collection path and
 
 From a pending job or a scheduler-related failure, choose **Find another place**. The comparison can carry the GPU request, a recognized model and an observed time limit. Check the fields when a value is unknown. The time limit is a ceiling, and a historical wait is only a reference. An SSH machine estimate uses the price of the whole machine and the requested hours.
 
-**View original job** returns to the job with the previous experiment, filters and order. ComputeDeck can copy supported submission options. It never submits or cancels work.
+Switching presets replaces an inherited time limit with the new job’s limit. A custom duration that differs from the preset stays in the form. If the new job has no known limit, enter the required hours to check time constraints.
+
+**View original job** returns to the job with the previous experiment, filters and order. Comparing a failure still points to the failure record if the same job ID is requeued. ComputeDeck can copy supported submission options. It never submits or cancels work.
 
 ## Storage and links
 

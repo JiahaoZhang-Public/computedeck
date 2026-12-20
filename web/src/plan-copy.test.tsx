@@ -241,6 +241,51 @@ it('uses the newest node observation for submit flags on the best card and optio
   }
 });
 
+it('replaces inherited limits on preset changes and keeps a custom duration', async () => {
+  const job = ctx.data.jobs[0];
+  ctx.data.recent_failures = [];
+  ctx.data.jobs = [
+    { ...job, id: 'short', time_limit: '02:00:00' },
+    { ...job, id: 'long', time_limit: '08:00:00' },
+    { ...job, id: 'unknown', time_limit: null, gpu_count: 1 },
+  ];
+  await render();
+  const presets = host.querySelectorAll<HTMLButtonElement>('.plan-presets button');
+  expect(presets).toHaveLength(3);
+  await act(async () => presets[0].click());
+  expect(routeParams().get('hours')).toBe('2');
+  await act(async () => presets[1].click());
+  expect(routeParams().get('hours')).toBe('8');
+  await act(async () => presets[2].click());
+  expect(routeParams().has('hours')).toBe(false);
+  await act(async () => setRouteParams({ hours: '6' }));
+  await act(async () => presets[0].click());
+  expect(routeParams().get('hours')).toBe('6');
+});
+
+it('returns to a failure even when the scheduler has requeued the same ID', async () => {
+  const failure = ctx.data.recent_failures![0];
+  ctx.data.jobs.push({ ...ctx.data.jobs[0], id: failure.id, name: 'running again' });
+  window.history.replaceState(
+    null,
+    '',
+    '#/jobs?state=failed&failure=' + encodeURIComponent(failure.id),
+  );
+  await act(async () => root.render(<JobDetail job={failure} ctx={ctx} />));
+  const plan = host.querySelector<HTMLAnchorElement>('a[href^="#/plan"]')!.hash;
+  window.history.replaceState(null, '', plan);
+  await render();
+  expect(host.querySelector('.plan-from')!.textContent).toContain(failure.name);
+  const back = host.querySelector<HTMLAnchorElement>('.plan-origin a')!.hash;
+  expect(new URLSearchParams(back.split('?')[1]).get('failure')).toBe(failure.id);
+  ctx.data.recent_failures = [];
+  await render();
+  expect(host.querySelector('.plan-from')!.textContent).toContain(
+    t('plan.fromMissing', { id: failure.id }),
+  );
+  expect(host.querySelector('.plan-origin a')).toBeNull();
+});
+
 it('preset chips fill only the request and job context, leaving a typed run time', async () => {
   ctx.data.jobs[0].submitted_at = '2099-01-01T00:00:00Z';
   await act(async () => setRouteParams({ hours: '24' }));

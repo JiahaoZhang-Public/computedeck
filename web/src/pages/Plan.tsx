@@ -137,9 +137,12 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const { data } = ctx;
   const [from] = useRouteParam('from');
   const [filters] = useRouteParam('filters');
-  const clearFrom = () => setRouteParams({ from: null, filters: null });
-  const jobs = [...data.jobs, ...(data.recent_failures ?? [])];
-  const fromJob = jobs.find((job) => job.id === from);
+  const [record] = useRouteParam('record');
+  const clearFrom = () => setRouteParams({ from: null, record: null, filters: null });
+  // A requeued job can have the same scheduler ID as a recent failure.
+  const live = record === 'failure' ? undefined : data.jobs.find((job) => job.id === from);
+  const fromJob =
+    live ?? (record === 'job' ? undefined : data.recent_failures?.find((job) => job.id === from));
   const preset = fromJob ? jobPlanRequest(fromJob, data.nodes) : null;
   const [requestedGpus] = useRouteParam('gpus');
   const [format, setFormat] = useState<SubmitFormat>(() => {
@@ -293,20 +296,30 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
           <div className="plan-presets" role="group" aria-label={t('plan.presets')}>
             {presets.map((job) => {
               const next = jobPlanRequest(job, data.nodes);
+              const kind = data.recent_failures?.some((failure) => failure === job)
+                ? 'failure'
+                : 'job';
               return (
                 <button
-                  key={`${job.source_id}:${job.id}`}
+                  key={`${kind}:${job.source_id}:${job.id}`}
                   className="button small"
-                  aria-pressed={from === job.id}
+                  aria-pressed={fromJob === job}
+                  title={
+                    next.hours == null
+                      ? undefined
+                      : t('plan.walltimeFrom', { limit: job.time_limit })
+                  }
                   onClick={() => {
-                    // A preset sets what a job asked for; a run time already typed stays.
-                    if (from === job.id) clearFrom();
+                    // Only a custom duration carries over to another job.
+                    const custom = request.hours !== preset?.hours ? hours : '';
+                    if (fromJob === job) clearFrom();
                     else
                       changeRequest({
                         gpus: String(next.gpus),
                         model: next.gpuType,
-                        hours: hours || (next.hours == null ? null : String(next.hours)),
+                        hours: custom || (next.hours == null ? null : String(next.hours)),
                         from: job.id,
+                        record: kind,
                         filters: null,
                       });
                   }}
