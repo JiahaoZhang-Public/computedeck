@@ -121,12 +121,36 @@ export function jobPlanRequest(job: Job, nodes: ComputeNode[]): PlanRequest {
   };
 }
 
-export function jobPlanLink(job: Job, nodes: ComputeNode[]) {
+function jobFilters(params: URLSearchParams) {
+  const filters = new URLSearchParams();
+  for (const key of ['view', 'state', 'q', 'group', 'sort']) {
+    const value = params.get(key);
+    if (value) filters.set(key, value);
+  }
+  return filters;
+}
+
+export function jobPlanLink(job: Job, nodes: ComputeNode[], origin = '') {
   const request = jobPlanRequest(job, nodes);
   const params = new URLSearchParams({ from: job.id, gpus: String(request.gpus) });
   if (request.gpuType) params.set('model', request.gpuType);
   if (request.hours != null) params.set('hours', String(request.hours));
+  if (origin.startsWith('#/jobs?')) {
+    const query = new URLSearchParams(origin.slice('#/jobs?'.length));
+    if (query.get('job') === job.id || query.get('failure') === job.id) {
+      const filters = jobFilters(query).toString();
+      if (filters) params.set('filters', filters);
+    }
+  }
   return `#/plan?${params}`;
+}
+
+/** Only list filters can be restored. Never navigate to a supplied URL or open an unrelated layer. */
+export function originalJobLink(job: Job, failed: boolean, filters: string) {
+  const result = jobFilters(new URLSearchParams(filters));
+  if (failed) result.set('state', 'failed');
+  result.set(failed ? 'failure' : 'job', job.id);
+  return '#/jobs?' + result.toString();
 }
 
 export function planPresets(data: Dashboard) {

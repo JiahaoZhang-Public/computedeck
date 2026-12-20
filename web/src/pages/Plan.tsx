@@ -3,7 +3,7 @@ import { ClockText } from '../data/ClockText';
 import { Fragment, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { setRouteParams, useRouteParam } from '../useRouteParam';
-import { jobPlanRequest, jobWaitsHere, planPresets, submitFlags } from '../submit';
+import { jobPlanRequest, jobWaitsHere, originalJobLink, planPresets, submitFlags } from '../submit';
 import type { SubmitFormat } from '../submit';
 import { ChevronDown, Clock3, Copy, X } from 'lucide-react';
 import { locale, t } from '../i18n';
@@ -135,7 +135,9 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   // Machine eligibility expires with sample age even when no collection arrives.
   useClock();
   const { data } = ctx;
-  const [from, setFrom] = useRouteParam('from');
+  const [from] = useRouteParam('from');
+  const [filters] = useRouteParam('filters');
+  const clearFrom = () => setRouteParams({ from: null, filters: null });
   const jobs = [...data.jobs, ...(data.recent_failures ?? [])];
   const fromJob = jobs.find((job) => job.id === from);
   const preset = fromJob ? jobPlanRequest(fromJob, data.nodes) : null;
@@ -298,13 +300,14 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                   aria-pressed={from === job.id}
                   onClick={() => {
                     // A preset sets what a job asked for; a run time already typed stays.
-                    if (from === job.id) setFrom('');
+                    if (from === job.id) clearFrom();
                     else
                       changeRequest({
                         gpus: String(next.gpus),
                         model: next.gpuType,
                         hours: hours || (next.hours == null ? null : String(next.hours)),
                         from: job.id,
+                        filters: null,
                       });
                   }}
                 >
@@ -333,7 +336,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             <button
               className="icon-button"
               aria-label={t('plan.clearFrom')}
-              onClick={() => setFrom('')}
+              onClick={() => clearFrom()}
             >
               <X size={14} />
             </button>
@@ -355,14 +358,11 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             </span>
             <a
               className="link"
-              href={
-                '#/jobs?' +
-                new URLSearchParams(
-                  data.recent_failures?.some((failure) => failure === fromJob)
-                    ? { state: 'failed', failure: fromJob.id }
-                    : { job: fromJob.id },
-                )
-              }
+              href={originalJobLink(
+                fromJob,
+                !!data.recent_failures?.some((failure) => failure === fromJob),
+                filters,
+              )}
             >
               {t('plan.viewJob')}
             </a>

@@ -45,6 +45,7 @@ import {
 } from '../domain';
 import { directSSHCommand, routeJump } from '../connections';
 import { jobPlanLink } from '../submit';
+import { useHash } from '../routes';
 import { jobTerms } from '../labels';
 import { api } from '../api';
 import { Meter, Status } from '../ui';
@@ -296,6 +297,7 @@ function CommandRow({
 }
 
 export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: DeckEvent }) {
+  const origin = useHash();
   const gpu = jobGpuResources(job);
   const source = ctx.data.sources.find((source) => source.id === job.source_id);
   const driver = event?.data.driver ?? source?.driver ?? '';
@@ -331,7 +333,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
   const actions = (elsewhere || array) && (
     <div className="drawer-actions">
       {elsewhere && (
-        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes)}>
+        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes, origin)}>
           {t('plan.findAnother')}
         </a>
       )}

@@ -35,6 +35,14 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await expect(failure).toHaveCount(1);
   await failure.click();
   await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
+  const original = page.url();
+  await page.locator('.drawer-actions a[href^="#/plan"]').click();
+  await expect(page.locator('.plan-origin')).toBeVisible();
+  await page.reload();
+  await ready(page);
+  await page.locator('.plan-origin a').click();
+  await expect(page).toHaveURL(original);
+  await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
   await editor.locator('#view-name').fill('My experiment');

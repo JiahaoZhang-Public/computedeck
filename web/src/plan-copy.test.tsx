@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { money } from './domain';
 import { groupsOf } from './groups';
 import { setLocale, t } from './i18n';
 import { PlanPage } from './pages/Plan';
@@ -421,3 +422,30 @@ it.each(['en', 'zh-CN'] as const)(
     });
   },
 );
+
+it('estimates one whole machine and keeps missing prices explicit', async () => {
+  const instance = ctx.data.instances.find((item) => item.gpus?.length)!;
+  instance.gpus_observed_at = new Date().toISOString();
+  instance.hourly_cost = 1.5;
+  instance.currency = 'EUR';
+  window.history.replaceState(null, '', '#/plan?gpus=2&hours=4');
+  await render();
+  const machines = () => host.querySelector('.machine-options')!.textContent;
+  expect(machines()).toContain(t('plan.machineCost', { hours: 4, amount: money(6, 'EUR') }));
+  instance.hourly_cost = null;
+  await render();
+  expect(machines()).toContain(t('plan.machineNoPrice'));
+  expect(machines()).not.toContain(money(6, 'EUR'));
+});
+
+it('withholds the best estimate while showing a cached dashboard', async () => {
+  await render();
+  expect(host.querySelector('.plan-best')).not.toBeNull();
+  ctx.disconnected = true;
+  await render();
+  expect(host.querySelector('.plan-best')).toBeNull();
+  expect(host.textContent).toContain(t('plan.offline'));
+  ctx.disconnected = false;
+  await render();
+  expect(host.querySelector('.plan-best')).not.toBeNull();
+});

@@ -54,3 +54,16 @@ test('comparison keeps the observed time limit and returns to the requested job'
   await page.getByRole('link', { name: zh ? '查看原作业' : 'View original job' }).click();
   await expect(page.locator('#detail-title')).toHaveText('llm-sft / ablation');
 });
+
+test('a health check opened from a focused job search returns to the pill', async ({ page }) => {
+  await page.goto('/?demo=true#/jobs');
+  await ready(page);
+  const search = page.locator('main input[type=search], main .search input').first();
+  const pill = page.locator('.health-pill');
+  await search.focus();
+  await expect(search).toBeFocused();
+  await pill.click();
+  await expect(page.locator('#health-title')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(pill).toBeFocused();
+});

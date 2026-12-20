@@ -469,7 +469,12 @@ function HealthPill({
   return (
     <button
       className={`health-pill health-${healthState.quiet ? 'quiet' : healthState.level}`}
-      onClick={() => setHealthOpen(true)}
+      onClick={(event) => {
+        // A pointer click on WebKit can leave the previous field focused. Make
+        // the native dialog and the layer stack agree on where Escape returns.
+        event.currentTarget.focus({ preventScroll: true });
+        setHealthOpen(true);
+      }}
       aria-label={t('health.accessible', {
         title: t('health.title'),
         status: healthDescription,
