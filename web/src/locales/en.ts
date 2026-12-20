@@ -36,6 +36,8 @@ const en = {
   'views.unavailable': 'This view is unavailable on this device.',
   'views.pinned': 'Pinned experiments',
   'views.known': 'Last known · {count}',
+  'views.missingLogin':
+    'A login in this view is disabled or missing. Check Sources or edit the view.',
   'views.partial': 'Incomplete coverage',
   'views.from': 'From {name}',
   'connection.cached': 'Service unreachable. Showing data from {time}.',

@@ -95,6 +95,28 @@ test('prefix views are scoped to one login and can be changed to an explicit sel
   await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
   await expect(page.locator('main [data-detail-key="job"]')).toHaveCount(2);
   await expect(page.locator('main [data-detail-key="array"]')).toHaveCount(0);
+  // A disabled login should leave the other member visible without claiming a complete total.
+  await page.route('**/api/dashboard?*', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (!body.unchanged) {
+      const login = 'example:cluster-b-alice';
+      body.sources.find((source: { id: string }) => source.id === login).enabled = false;
+      body.jobs = body.jobs.filter((job: { source_id: string }) => job.source_id !== login);
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('main .result-count')).toContainText('≥ 1');
+  await expect(page.locator('main .panel-note[role=status]')).toContainText(
+    zh ? '已停用或移除' : 'disabled or missing',
+  );
+  await page.goto('/?demo=true#/overview');
+  await ready(page);
+  await expect(page.locator('.pinned-views a[href*="state=pending"]')).toContainText('≥ 1');
+  await expect(page.locator('.pinned-views')).toContainText(zh ? '未观测 · 1' : 'Not observed · 1');
+  await page.unroute('**/api/dashboard?*');
   await page.goto('/?demo=false#/jobs?view=Sweep');
   await ready(page);
   await expect(

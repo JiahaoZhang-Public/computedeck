@@ -54,6 +54,20 @@ describe('experiment membership', () => {
     expect(summary.failed).toBe(0);
     expect(summary.running).toBe(1);
   });
+  it('shows partial totals if a selected login has been removed', () => {
+    const scope = view({
+      kind: 'selection',
+      members: [
+        [first.source_id, first.id],
+        ['removed-login', 'missing-job'],
+      ],
+    });
+    const summary = summarizeView(scope, data, groups);
+    expect(summary.running).toBe(1);
+    expect(summary.unseen).toBe(1);
+    expect(summary.incomplete).toBe(true);
+    expect(summary.failuresPartial).toBe(true);
+  });
   it('carries tab and sort in a local link without publishing membership', () => {
     const link = viewLink(view({ kind: 'selection', members: [[first.source_id, first.id]] }));
     expect(link).toBe('#/jobs?view=First+run+%26+tuning&state=pending&sort=-gpu');

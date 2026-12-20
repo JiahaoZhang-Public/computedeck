@@ -37,6 +37,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'views.unavailable': '此设备上没有这个视图。',
   'views.pinned': '关注的实验',
   'views.known': '仅有上次记录 · {count}',
+  'views.missingLogin': '此视图中的登录来源已停用或移除，请检查来源或编辑视图。',
   'views.partial': '部分来源未覆盖',
   'views.from': '来自 {name}',
   'connection.cached': '服务暂时不可达，当前显示 {time} 的数据。',

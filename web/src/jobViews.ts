@@ -60,6 +60,14 @@ export function jobScope(scope: JobScope, groups: Group[]) {
   };
 }
 
+/** Disabled and removed logins no longer appear in the service's list of stale sources. */
+export function hasMissingLogin(scope: JobScope, enabledInView: Source[]) {
+  if (!enabledInView.length) return true;
+  if (scope.kind !== 'selection') return false;
+  const ids = new Set(enabledInView.map((source) => source.id));
+  return scope.members.some(([source]) => !ids.has(source));
+}
+
 export function missingMembers(scope: JobScope, jobs: Job[]) {
   if (scope.kind !== 'selection') return [];
   const listed = new Set(jobs.map((job) => JSON.stringify([job.source_id, job.id])));
@@ -82,14 +90,15 @@ export function summarizeView(
   const sources = data.sources.filter(
     (source) => source.kind === 'cluster' && source.enabled && scope.source(source),
   );
+  const missingLogin = hasMissingLogin(view.scope, sources);
   return {
     running: data.summary.jobs.running_ids.filter((id) => active.has(id)).length,
     pending: data.summary.jobs.pending_ids.filter((id) => active.has(id)).length,
     failed: recent.length,
     lastKnown: current.length - observed.length,
     unseen: missingMembers(view.scope, [...current, ...recent]).length,
-    incomplete: !sources.length || sources.some((source) => stale.has(source.id)),
-    failuresPartial: !sources.length || sources.some((source) => !covered.has(source.id)),
+    incomplete: missingLogin || sources.some((source) => stale.has(source.id)),
+    failuresPartial: missingLogin || sources.some((source) => !covered.has(source.id)),
   };
 }
 

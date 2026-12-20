@@ -1,6 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { Bookmark, Pencil } from 'lucide-react';
-import { jobScope, matchesJobQuery, useJobViews, viewLink, type JobView } from '../jobViews';
+import {
+  hasMissingLogin,
+  jobScope,
+  matchesJobQuery,
+  useJobViews,
+  viewLink,
+  type JobView,
+} from '../jobViews';
 import { JobViewEditor } from './JobViewEditor';
 import { useRouteParam } from '../useRouteParam';
 import { groupLabel, sourceLabel } from '../groups';
@@ -27,12 +34,12 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
     (item) => item.kind === 'cluster' && (!scope || item.sources.some(scope.source)),
   );
   const inView = (clusterId: string) => group === 'all' || clusterId === group;
-  const relevant = (source: (typeof data.sources)[number]) =>
-    inView(source.cluster_id) && (!scope || scope.source(source));
-  const missing = jobsMissing(data).filter(relevant);
-  const logins = data.sources.filter(
-    (source) => source.enabled && source.kind === 'cluster' && relevant(source),
+  const viewLogins = data.sources.filter(
+    (source) => source.enabled && source.kind === 'cluster' && (!scope || scope.source(source)),
   );
+  const logins = viewLogins.filter((source) => inView(source.cluster_id));
+  const missing = jobsMissing(data).filter((source) => logins.includes(source));
+  const missingLogin = !!view && hasMissingLogin(view.scope, viewLogins);
   const collected = logins.some((source) => !missing.includes(source));
   const { jobs: listed, stale } = listedJobs(data);
   const inScope = (job: (typeof listed)[number]) =>
@@ -58,7 +65,10 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
             : summary.known_pending;
       return jobCount(known, summary.jobs.missing_source_ids.length);
     }
-    return jobCount(jobs.filter((job) => !stale.has(job.source_id)).length, missing.length);
+    return jobCount(
+      jobs.filter((job) => !stale.has(job.source_id)).length,
+      missing.length || Number(missingLogin),
+    );
   };
   const hasClusters = data.sources.some((source) => source.kind === 'cluster' && source.enabled);
   // Failure records are an exception worth a line only when some logins do not provide them.
@@ -84,7 +94,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
     );
   const source = view?.scope.kind === 'prefix' ? logins[0] : undefined;
   const failureCount = covered.length
-    ? jobCount(failures.length, view && partialCoverage ? 1 : 0)
+    ? jobCount(failures.length, view && (partialCoverage || missingLogin) ? 1 : 0)
     : '—';
   return (
     <>
@@ -146,6 +156,11 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
             </>
           )}
         </div>
+      )}
+      {missingLogin && (
+        <p className="panel-note" role="status">
+          {t('views.missingLogin')}
+        </p>
       )}
       {/* Views of the list are page tabs under the title; filters sit in the toolbar. */}
       <div className="page-tabs">
