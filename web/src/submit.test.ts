@@ -383,3 +383,19 @@ it.each([8, 16])('sizes a %s-GPU submission only from the proven partition', (gp
   expect(result.text).toBe(`-q normal -p gpu -A research --nodes=${gpus / 4} --gres=gpu:4`);
   expect(result.notes).toEqual([]);
 });
+
+describe('job time limits carried into a comparison', () => {
+  it.each([
+    ['1-02:30:00', '26.5'],
+    ['00:15:00', '0.25'],
+    ['00:00:01', String(1 / 60)],
+    ['00:00:00', null],
+    ['UNLIMITED', null],
+    ['00:75:00', null],
+    [null, null],
+  ] as const)('uses only a positive, parseable ceiling (%s)', (limit, expected) => {
+    const { job, node } = fixture();
+    const target = jobPlanLink({ ...job, time_limit: limit, elapsed: '96:00:00' }, [node]);
+    expect(new URLSearchParams(target.split('?')[1]).get('hours')).toBe(expected);
+  });
+});

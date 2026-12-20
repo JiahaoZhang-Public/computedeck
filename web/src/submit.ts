@@ -1,4 +1,4 @@
-import { PENDING_STATES, sourceHasData } from './domain';
+import { elapsedSeconds, PENDING_STATES, sourceHasData } from './domain';
 import { t } from './i18n';
 import { gpuModels } from './plan';
 import type { PlanOption, PlanRequest } from './plan';
@@ -111,10 +111,13 @@ export function submitFlags(
 
 export function jobPlanRequest(job: Job, nodes: ComputeNode[]): PlanRequest {
   const model = job.gpu_type;
+  // A scheduler time limit is a requested ceiling. Elapsed and queue time are unrelated.
+  const limit = job.time_limit?.trim() ?? '';
+  const seconds = /^(?:\d+-)?\d+:[0-5]\d:[0-5]\d$/.test(limit) ? elapsedSeconds(limit) : 0;
   return {
     gpus: job.gpu_count != null && job.gpu_count >= 1 && job.gpu_count <= 1024 ? job.gpu_count : 1,
     gpuType: model && !model.includes(',') && gpuModels(nodes).includes(model) ? model : '',
-    hours: null,
+    hours: Number.isSafeInteger(seconds) && seconds > 0 ? Math.ceil(seconds / 60) / 60 : null,
   };
 }
 
@@ -122,6 +125,7 @@ export function jobPlanLink(job: Job, nodes: ComputeNode[]) {
   const request = jobPlanRequest(job, nodes);
   const params = new URLSearchParams({ from: job.id, gpus: String(request.gpus) });
   if (request.gpuType) params.set('model', request.gpuType);
+  if (request.hours != null) params.set('hours', String(request.hours));
   return `#/plan?${params}`;
 }
 

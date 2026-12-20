@@ -8,7 +8,7 @@ import type { SubmitFormat } from '../submit';
 import { ChevronDown, Clock3, Copy, X } from 'lucide-react';
 import { locale, t } from '../i18n';
 import type { MessageKey } from '../i18n';
-import { dateTime, relativeTime, sourceHasData, uniqueNodes } from '../domain';
+import { dateTime, money, relativeTime, sourceHasData, uniqueNodes } from '../domain';
 import { jobReason } from '../jobFacts';
 import {
   duration,
@@ -163,9 +163,13 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   // Resolve from-only links once; explicit inputs then survive polling and job expiry.
   useEffect(() => {
     if (fromJob && !requestedGpus) {
-      setRouteParams({ gpus: String(request.gpus), model: gpuType });
+      setRouteParams({
+        gpus: String(request.gpus),
+        model: gpuType,
+        hours: requestedHours || (preset?.hours == null ? null : String(preset.hours)),
+      });
     }
-  }, [fromJob, requestedGpus, request.gpus, gpuType]);
+  }, [fromJob, requestedGpus, request.gpus, gpuType, requestedHours, preset?.hours]);
   function changeRequest(values: Record<string, string | null>) {
     // Keep an empty edit from turning the URL back into an unresolved job link.
     setRouteParams({ model: gpuType, hours, ...values, gpus: values.gpus || String(gpus) });
@@ -220,7 +224,10 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const fitting = visible.filter((option) => !unfitVerdicts.includes(option.verdict));
   const unfit = visible.filter((option) => unfitVerdicts.includes(option.verdict));
   const first = visible[0];
-  const best = first && ['likely', 'possible'].includes(shownVerdict(first)) ? first : null;
+  const best =
+    !ctx.disconnected && first && ['likely', 'possible'].includes(shownVerdict(first))
+      ? first
+      : null;
   // Your own finished jobs on that login and QoS, when there are enough of them to say.
   const bestWait =
     best && waitRange(data.wait_history?.[best.source.id], best.qos ?? null, null, request.gpus);
@@ -239,6 +246,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const hasClusters = data.sources.some((source) => source.kind === 'cluster');
   return (
     <>
+      {ctx.disconnected && <p className="callout amber">{t('plan.offline')}</p>}
       <Panel>
         <form className="plan-form" onSubmit={(event) => event.preventDefault()}>
           <label>
@@ -272,7 +280,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             <input
               type="number"
               min="0"
-              step="0.5"
+              step="any"
               value={hours}
               placeholder={t('plan.anyRuntime')}
               onChange={(event) => changeRequest({ hours: event.target.value })}
@@ -295,6 +303,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                       changeRequest({
                         gpus: String(next.gpus),
                         model: next.gpuType,
+                        hours: hours || (next.hours == null ? null : String(next.hours)),
                         from: job.id,
                       });
                   }}
@@ -328,6 +337,35 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             >
               <X size={14} />
             </button>
+          </div>
+        )}
+        {fromJob && (
+          <div className="plan-origin toolbar bare">
+            <span className="muted grow">
+              {data.summary.jobs.missing_source_ids.includes(fromJob.source_id) && !fromJob.end && (
+                <span className="sub">{t('plan.snapshotFrom')}</span>
+              )}
+              {!gpuType && !preset?.gpuType && <span className="sub">{t('plan.modelNone')}</span>}
+              {preset?.hours != null && request.hours === preset.hours && (
+                <span className="sub">{t('plan.walltimeFrom', { limit: fromJob.time_limit })}</span>
+              )}
+              {preset?.hours == null && request.hours == null && (
+                <span className="sub">{t('plan.walltimeNone')}</span>
+              )}
+            </span>
+            <a
+              className="link"
+              href={
+                '#/jobs?' +
+                new URLSearchParams(
+                  data.recent_failures?.some((failure) => failure === fromJob)
+                    ? { state: 'failed', failure: fromJob.id }
+                    : { job: fromJob.id },
+                )
+              }
+            >
+              {t('plan.viewJob')}
+            </a>
           </div>
         )}
       </Panel>
@@ -367,6 +405,11 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                 </div>
               )}
             </dl>
+            {best.nodesObservedAt && (
+              <p className="muted" title={dateTime(best.nodesObservedAt)}>
+                {t('plan.sampleTime', { time: relativeTime(best.nodesObservedAt) })}
+              </p>
+            )}
             <SubmitCopy
               result={submissions.get(best.key)!}
               ctx={ctx}
@@ -494,6 +537,19 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                     <span className="sub">
                       {t('plan.machineFree', { free: unknown ? `≥ ${free}` : free, total })}
                     </span>
+                    {request.hours != null && request.hours > 0 && (
+                      <span className="sub">
+                        {instance.hourly_cost != null && instance.currency
+                          ? t('plan.machineCost', {
+                              hours: request.hours,
+                              amount: money(
+                                instance.hourly_cost * request.hours,
+                                instance.currency,
+                              ),
+                            })
+                          : t('plan.machineNoPrice')}
+                      </span>
+                    )}
                     {unknown > 0 && (
                       <span className="sub">{t('plan.machineUnknown', { count: unknown })}</span>
                     )}
