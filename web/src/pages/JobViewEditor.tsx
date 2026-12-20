@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { listedJobs } from '../domain';
 import { groupLabel, sourceLabel } from '../groups';
 import { t } from '../i18n';
@@ -8,7 +8,7 @@ import { statusLabel } from '../labels';
 import { FocusView } from '../layers/Surface';
 import { useConfirm } from '../layers/useConfirm';
 import { routeParams } from '../useRouteParam';
-import type { Ctx } from './shared';
+import { MoreJobs, type Ctx } from './shared';
 
 export function JobViewEditor({
   ctx,
@@ -43,6 +43,8 @@ export function JobViewEditor({
     initial?.kind === 'selection' ? initial.members : [],
   );
   const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(50);
+  const list = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [confirm, confirmation] = useConfirm();
   const scope: JobScope =
@@ -52,15 +54,15 @@ export function JobViewEditor({
         ? { kind, members }
         : { kind, query: query.trim(), group };
   const match = jobScope(scope, groups).job;
-  const { jobs, stale } = listedJobs(data);
-  // A requeued job can also appear in recent failures. Select its identity only once.
-  const live = new Set(jobs.map((job) => JSON.stringify([job.source_id, job.id])));
-  const choices = [
-    ...jobs,
-    ...(data.recent_failures ?? []).filter(
+  const { choices, stale } = useMemo(() => {
+    const { jobs, stale } = listedJobs(data);
+    // A requeued job can also appear in recent failures. Select its identity only once.
+    const live = new Set(jobs.map((job) => JSON.stringify([job.source_id, job.id])));
+    const history = (data.recent_failures ?? []).filter(
       (job) => !live.has(JSON.stringify([job.source_id, job.id])),
-    ),
-  ];
+    );
+    return { choices: [...jobs, ...history], stale };
+  }, [data]);
   const unavailable = missingMembers(scope, choices);
   const visible =
     kind === 'selection'
@@ -201,12 +203,13 @@ export function JobViewEditor({
                 : t('views.preview', { count: visible.length })}
             </strong>
             <div
+              ref={list}
               className="span-two view-members"
               tabIndex={0}
               role="region"
               aria-label={t('views.members')}
             >
-              {visible.map((job) => {
+              {visible.slice(0, limit).map((job) => {
                 const checked = match(job);
                 const id = [job.source_id, job.id] as [string, string];
                 const label = (
@@ -237,6 +240,11 @@ export function JobViewEditor({
                   <div key={JSON.stringify(id)}>{label}</div>
                 );
               })}
+              {visible.length > limit && (
+                <div className="toolbar bare">
+                  <MoreJobs list={list} limit={limit} setLimit={setLimit} />
+                </div>
+              )}
               {kind === 'selection' &&
                 unavailable.map(([s, id]) => (
                   <label key={JSON.stringify([s, id])} className="checkbox">

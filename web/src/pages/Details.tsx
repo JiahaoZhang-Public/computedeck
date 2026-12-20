@@ -50,7 +50,7 @@ import { jobTerms } from '../labels';
 import { api } from '../api';
 import { Meter, Status } from '../ui';
 import type { Ctx } from './shared';
-import { InstanceRunCost, JobsTable, MachineNodeNote } from './shared';
+import { InstanceRunCost, JobsTable, MachineNodeNote, MoreJobs } from './shared';
 import { snoozeItems } from './snooze';
 import { WaitHistory } from '../WaitHistory';
 import { typicalWait, waitSamples } from '../waitRange';
@@ -178,24 +178,7 @@ export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
       />
       {jobs.length > limit && (
         <div className="drawer-actions">
-          <button
-            className="button"
-            onClick={() => {
-              listRef.current?.focus();
-              setLimit(limit + 50);
-            }}
-          >
-            {t('jobs.array.showMore')}
-          </button>
-          <button
-            className="button"
-            onClick={() => {
-              listRef.current?.focus();
-              setLimit(Infinity);
-            }}
-          >
-            {t('jobs.array.showAll')}
-          </button>
+          <MoreJobs list={listRef} limit={limit} setLimit={setLimit} />
         </div>
       )}
     </div>

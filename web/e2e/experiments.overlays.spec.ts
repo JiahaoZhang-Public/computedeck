@@ -69,6 +69,10 @@ test('prefix views are scoped to one login and can be changed to an explicit sel
   await ready(page);
   await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
   const editor = page.getByRole('dialog');
+  const entries = editor.locator('.view-members strong');
+  await expect(entries).toHaveCount(50);
+  await editor.getByRole('button', { name: zh ? '显示全部' : 'Show all', exact: true }).click();
+  expect(await entries.count()).toBeGreaterThan(50);
   await editor.locator('#view-name').fill('Sweep');
   await editor.locator('select').first().selectOption('prefix');
   await editor.locator('select').last().selectOption('example:cluster-a-alice');

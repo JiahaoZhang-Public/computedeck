@@ -312,6 +312,32 @@ export function JobsMissingNote({
   );
 }
 
+/** Restore the list's focus before its last expansion removes the controls. */
+export function MoreJobs({
+  list,
+  limit,
+  setLimit,
+}: {
+  list: RefObject<HTMLDivElement | null>;
+  limit: number;
+  setLimit: (next: number) => void;
+}) {
+  function show(next: number) {
+    list.current?.focus({ preventScroll: true });
+    setLimit(next);
+  }
+  return (
+    <>
+      <button type="button" className="button" onClick={() => show(limit + 50)}>
+        {t('jobs.array.showMore')}
+      </button>
+      <button type="button" className="button" onClick={() => show(Infinity)}>
+        {t('jobs.array.showAll')}
+      </button>
+    </>
+  );
+}
+
 export function JobsTable({
   jobs,
   groups,

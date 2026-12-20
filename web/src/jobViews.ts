@@ -19,6 +19,7 @@ export type JobView = {
 };
 
 export function matchesJobQuery(job: Job, query: string, groups: Group[]) {
+  if (!query.trim()) return true;
   return matches(
     query,
     job.name,
