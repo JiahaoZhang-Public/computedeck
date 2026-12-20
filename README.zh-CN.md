@@ -133,7 +133,7 @@ uv run computedeck serve --open
 
 ## 路线图
 
-**[3.0 开发计划](docs/3.0-roadmap.md)** · 在[项目路线图](https://github.com/JiahaoZhang-Public/computedeck/projects)查看作业排查、实验视图、连接恢复和资源选择的进展。
+**[3.0 开发计划](docs/3.0-roadmap.md)** · [实验视图使用说明](docs/experiments.md) · 在[项目路线图](https://github.com/JiahaoZhang-Public/computedeck/projects)查看作业排查、实验视图、连接恢复和资源选择的进展。
 
 - **2.0：** 命令面板与键盘快捷键、可收起为图标栏的侧栏、可排序的表格、手机底部标签栏、
   让主要数字领先的页面、重复失败合并为一行、按登录身份统计用量，以及每个失败来源的下一步。

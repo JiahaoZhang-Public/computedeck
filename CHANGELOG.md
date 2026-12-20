@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Follow an experiment in Jobs using a saved filter, a login-specific name prefix or selected jobs. Pin the view to Overview and open counts to inspect individual failures.
+- See which work was last observed when collection falls behind. Trace the collection path and retry a lost connection without closing the inspector.
+- Compare a job with its observed time limit. Return to the original job and filters after editing the request. The existing Slurm listing now reads `TimeLimit`.
+- Pin frequently used tools, follow headline figures to their lists and navigate horizontally scrolling usage tables from the keyboard.
+
 - Show Slurm's estimated start time beside queue position and fair-share for jobs waiting on Priority or Resources. The estimate remains visible when the cluster hides other users' jobs. It never counts as an actual start.
 - Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown.
 
