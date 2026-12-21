@@ -3,6 +3,8 @@
 All sample outputs are hand-written from the documented formats and use fictional data.
 """
 
+import asyncio
+import subprocess
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -55,8 +57,8 @@ def job_line(**changes: str) -> str:
 
 
 def clocked(jobs: str, offset: str = "+0400") -> str:
-    """`date +%z` and the marker the collector expects in front of an squeue listing."""
-    return f"{offset}\n{slurm.CLOCK_MARKER}\n{jobs}"
+    """The listing and clock trailer returned in one SSH call."""
+    return f"{jobs}\n{slurm.CLOCK_MARKER}\n{offset}\n"
 
 
 def sacct_line(**changes: str) -> str:
@@ -506,9 +508,8 @@ async def test_collect_reads_jobs_nodes_qos_and_failures(monkeypatch: pytest.Mon
     squeue = next(command for command in commands if " squeue " in command)
     assert f"--user={user}" in squeue
     assert "--array" in squeue
-    assert squeue.startswith(
-        f"date +%z; echo {slurm.CLOCK_MARKER}; env SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z squeue "
-    )
+    assert squeue.startswith("env SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z squeue ")
+    assert squeue.index(slurm.CLOCK_MARKER) < squeue.index("date +%z")
     assert "--start" not in squeue.split()
     assert "SubmitTime" in squeue and "StartTime" in squeue
     assert "TimeLimit:0" in squeue
@@ -520,12 +521,7 @@ async def test_collect_reads_jobs_nodes_qos_and_failures(monkeypatch: pytest.Mon
     assert "--starttime=now-24hours" in sacct and "--endtime=now" in sacct
     assert "--state=" + ",".join(slurm.FAILURE_STATES) in sacct
     # Collection is read-only.
-    assert {command.split()[0] for command in commands} == {
-        "date",
-        "env",
-        "scontrol",
-        "sacctmgr",
-    }
+    assert {command.split()[0] for command in commands} == {"env", "scontrol", "sacctmgr"}
     for command in commands:
         assert not {"update", "create", "delete", "sbatch", "scancel"} & set(command.split())
 
@@ -1319,6 +1315,37 @@ async def test_private_data_keeps_own_start_estimates_and_actual_starts(queue_cl
     assert by_id["cluster-a:44"]["started_at"] == "2026-01-05T09:00:00+00:00"
 
 
+@pytest.mark.parametrize(("status", "offset"), [(0, "+0545"), (0, None), (13, "+0545")])
+async def test_squeue_preserves_ssh_command_match_and_exit_status(
+    queue_cluster, tmp_path: Path, status: int, offset: str | None
+) -> None:
+    await slurm.SlurmDriver().collect(SOURCE)
+    command = next(c for c in queue_cluster["commands"] if " squeue " in c)
+    # SSH Match command rules can select connection reuse by this prefix.
+    assert command.startswith("env SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z squeue ")
+    (tmp_path / "env").symlink_to("/usr/bin/env")
+    listing = tmp_path / "squeue"
+    listing.write_text('#!/bin/sh\nprintf "%s\\n" "$ROW"\nexit "$STATUS"\n')
+    listing.chmod(0o755)
+    if offset:
+        clock = tmp_path / "date"
+        clock.write_text(f"#!/bin/sh\necho {offset}\n")
+        clock.chmod(0o755)
+    row = job_line(Name=slurm.CLOCK_MARKER)
+    result = await asyncio.to_thread(
+        subprocess.run,
+        ["/bin/sh", "-c", command],
+        env={"PATH": str(tmp_path), "ROW": row, "STATUS": str(status)},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == status
+    if status == 0:
+        zone, jobs = slurm.split_squeue(result.stdout)
+        assert jobs.splitlines() == [row]
+        assert zone == (timezone(timedelta(hours=5, minutes=45)) if offset else None)
+
+
 async def test_offset_free_squeue_times_use_the_login_node_offset(queue_cluster) -> None:
     queue_cluster["clock"] = "+0800"
     queue_cluster["jobs"] = "\n".join(
@@ -1348,7 +1375,7 @@ async def test_offset_free_squeue_times_use_the_login_node_offset(queue_cluster)
     assert by_id["cluster-a:44"]["submitted_at"] == "2026-11-03T06:00:00+08:00"
     assert "expected_start_at" not in by_id["cluster-a:44"]
     squeue = next(command for command in queue_cluster["commands"] if " squeue " in command)
-    assert squeue.startswith(f"date +%z; echo {slurm.CLOCK_MARKER}; ")
+    assert squeue.index(" squeue ") < squeue.index(slurm.CLOCK_MARKER) < squeue.index("date +%z")
     assert "--start" not in squeue.split()
 
 

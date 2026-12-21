@@ -16,7 +16,7 @@ This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Pu
 - Compare a job with its observed time limit. Return to the original job and filters after editing the request. The existing Slurm listing now reads `TimeLimit`.
 - Pin frequently used tools, follow headline figures to their lists and navigate horizontally scrolling usage tables from the keyboard.
 - Show Slurm's estimated start time beside queue position and fair-share for jobs waiting on Priority or Resources. The estimate remains visible when the cluster hides other users' jobs. It never counts as an actual start.
-- Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown.
+- Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown. The listing keeps its original command prefix for SSH connection reuse.
 
 ## 2.0.0 (2026-12-16)
 

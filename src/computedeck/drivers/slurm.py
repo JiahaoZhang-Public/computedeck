@@ -140,11 +140,11 @@ def cluster_zone(clock: str) -> timezone | None:
 
 
 def split_squeue(output: str) -> tuple[timezone | None, str]:
-    """Split `date +%z`, the clock marker and the squeue listing from one SSH reply."""
-    clock, marker, jobs = output.partition(CLOCK_MARKER)
+    """Read the clock trailer without matching marker text inside job names."""
+    jobs, marker, clock = output.rpartition(f"\n{CLOCK_MARKER}\n")
     if not marker:
         raise SourceError("unexpected_output", command="squeue")
-    return cluster_zone(clock), jobs.lstrip("\r\n")
+    return cluster_zone(clock), jobs
 
 
 def parse_jobs(
@@ -686,9 +686,8 @@ class SlurmDriver:
         # squeue's documented field suffix permits unpadded pipe-separated output.
         # https://slurm.schedmd.com/squeue.html
         output_format = ",".join(f"{field}:0\x1f" for field in _FIELDS)
-        # Same SSH call: login-node offset, then the own-job listing. `;` lets
-        # squeue run when date(1) is missing; its exit status is still squeue's.
-        command = f"date +%z; echo {CLOCK_MARKER}; " + shlex.join(
+        # Keep the listing first for SSH Match command rules that select connection reuse.
+        command = shlex.join(
             [
                 "env",
                 "SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z",
@@ -701,6 +700,8 @@ class SlurmDriver:
                 output_format,
             ]
         )
+        # Report a failed listing even if date works. A missing clock only loses the offset.
+        command += f" && printf '\\n{CLOCK_MARKER}\\n' && (date +%z || true)"
         try:
             job_output = await ssh.run(alias, command, options)
         except ssh.SSHError as error:
