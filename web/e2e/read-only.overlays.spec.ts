@@ -46,8 +46,12 @@ test('read-only viewer reloads observations and saves views without writes', asy
   await expect(page.locator('.collection-path')).toContainText('Cluster A');
   await expect(page.locator('.source-diagnosis .drawer-actions')).toHaveCount(0);
   await page.keyboard.press('Escape');
+  // Closing a panel goes back in history. Let that navigation finish before changing pages.
+  await expect(page).toHaveURL(/#\/overview$/);
+  await expect(page.locator('.collection-path')).toHaveCount(0);
   await page.goto(viewer + 'jobs?q=llm-sft');
   await ready(page);
+  await expect(page.locator('main .jobs-table')).toContainText('llm-sft');
   await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
   await page.locator('#view-name').fill('Local only');
   await page
