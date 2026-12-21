@@ -683,6 +683,21 @@ for (const closing of ['Escape', 'button'] as const) {
   });
 }
 
+test('a tool opens from its tile and Back restores the filtered details', async ({ page }) => {
+  await page.goto('/?demo=true#/toolbox?q=notify');
+  await ready(page);
+  await page.locator('#tool-details-notify').click();
+  const detail = page.url();
+  await page.locator('.tool-drawer-actions a[href="#/notify"]').click();
+  await expect(page.locator('main.page-notify')).toBeVisible();
+  await expect(page).toHaveURL(/#\/notify$/);
+  await page.goBack();
+  await expect(page).toHaveURL(detail);
+  await expect(page.locator('#tool-title')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/toolbox\?q=notify$/);
+});
+
 test('Toolbox tab changes clear the addressed plugin and settings', async ({ page, locale }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await marketplaceFixture(page);

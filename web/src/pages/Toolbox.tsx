@@ -172,7 +172,7 @@ function ToolDrawer({
               </button>
             )}
             {tool.enabled && page && (
-              <a className="button" href={routeHash(page)} onClick={onClose}>
+              <a className="button" href={routeHash(page)}>
                 {t('toolbox.open', { name: localized(tool.name) })}
               </a>
             )}
