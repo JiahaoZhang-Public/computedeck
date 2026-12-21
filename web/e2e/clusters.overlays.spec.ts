@@ -3,10 +3,19 @@ import { expect, ready, test } from './fixtures';
 test('cluster capacity and personal GPU counts align even when a reading is missing', async ({
   page,
 }) => {
+  const name = 'Research computing cluster with a long display name';
+  await page.route('**/api/dashboard?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (!data.unchanged) data.sources[0].name = name;
+    await route.fulfill({ response, json: data });
+  });
   await page.goto('/?demo=true#/resources');
   await ready(page);
   const cards = page.locator('.cluster-card');
   await expect(cards).toHaveCount(4);
+  await expect(cards.first().locator('header')).toContainText(name);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
   const missing = page.getByRole('region', { name: 'Cluster C' });
   const down = page.getByRole('region', { name: 'Cluster D' });
   await expect(missing.locator('.cluster-hero')).toHaveText('—');

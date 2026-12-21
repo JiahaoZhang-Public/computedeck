@@ -115,9 +115,6 @@ kbd,
 .span-two {
   grid-column: 1 / -1;
 }
-.mobile-only {
-  display: none !important;
-}
 
 /* ---------- Shell ---------- */
 
@@ -617,6 +614,7 @@ kbd,
 }
 select.chip {
   width: auto;
+  max-width: 100%;
   padding-right: 8px;
   border-color: var(--border);
 }
@@ -2115,11 +2113,6 @@ button.partial:is(:hover, :focus-visible) > span {
 .capability.missing > span:nth-of-type(2) {
   color: var(--amber);
 }
-.group-kind {
-  font-weight: 400;
-  font-size: 12px;
-  margin-left: 4px;
-}
 .nowrap {
   white-space: nowrap;
 }
@@ -2766,9 +2759,6 @@ td.wrap {
 /* ---------- Responsive ---------- */
 
 @media (max-width: 860px) {
-  .mobile-only {
-    display: inline-grid !important;
-  }
   .sidebar {
     visibility: hidden;
     transform: translateX(-100%);
