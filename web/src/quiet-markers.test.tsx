@@ -8,6 +8,7 @@ import { jobCount } from './domain';
 import { groupsOf } from './groups';
 import { formatMessage, setLocale, t } from './i18n';
 import { CloudPage } from './pages/Cloud';
+import { ClustersPage } from './pages/Clusters';
 import { OverviewPage } from './pages/Overview';
 import type { Ctx } from './pages/shared';
 import { serverDemo } from './test-server';
@@ -111,6 +112,25 @@ const tile = (label: string) =>
   )!;
 
 describe.each(['en', 'zh-CN'] as const)('quiet markers in %s', (locale) => {
+  it('explains only the missing GPU count on a cluster card', async () => {
+    setLocale(locale);
+    const data = serverDemo();
+    const group = data.summary.groups['example:cluster-a'];
+    group.allocated = 0;
+    group.known_allocated = 0;
+    group.unmeasured = [];
+    await show(<ClustersPage ctx={context(data)} />);
+    const usage = host.querySelector('.cluster-card footer')!;
+    expect(usage.textContent).toContain(`${t('clusters.inUse')} 0`);
+    const button = usage.querySelector<HTMLButtonElement>('button')!;
+    const missing = group.queued_unmeasured;
+    const label = `${t('clusters.queued')} · ${t('unmeasured.count', { count: missing.length })}`;
+    expect(expectPartial(button, label)).toBe(`≥ ${group.known_requested}`);
+    const list = await open(button);
+    expect(list.querySelectorAll('li')).toHaveLength(missing.length);
+    expect(list.textContent).toContain(missing[0].subject.name);
+  });
+
   it('keeps a partial total as one marker that lists every unmeasured subject', async () => {
     setLocale(locale);
     const data = serverDemo();

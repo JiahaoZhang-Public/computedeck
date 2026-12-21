@@ -862,23 +862,11 @@ form > .form-error {
   box-shadow: none;
   color: var(--text-2);
 }
-.cluster-hero {
-  font-size: 24px;
-  line-height: 32px;
-  font-variant-numeric: tabular-nums;
-}
-.cluster-figure {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  color: var(--text-2);
-  font-size: 14px;
-}
 /* Allocated, free, on demand and unavailable GPUs in one bar. */
 .capacity-bar {
   display: flex;
-  gap: 2px;
-  height: 8px;
+  gap: 1px;
+  height: 6px;
   overflow: hidden;
   border-radius: 4px;
 }
@@ -922,15 +910,18 @@ form > .form-error {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 12px;
 }
-.stat {
+.stat,
+.cluster-card {
   display: grid;
-  align-content: start;
-  gap: 6px;
-  padding: 18px 20px;
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--r-pop);
   background: var(--surface);
+}
+.stat {
+  align-content: start;
+  gap: 6px;
+  padding: 18px 20px;
 }
 /* The figure is what the card says; its label only names it. */
 .stat-label {
@@ -1299,25 +1290,49 @@ button.partial:is(:hover, :focus-visible) > span {
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 12px;
 }
-/* Grouped, non-tabular content: a hairline card. */
 .cluster-card {
-  padding: 14px 16px;
-  display: grid;
-  gap: 10px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  padding: 16px;
+}
+.cluster-card header,
+.cluster-card footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 6px;
 }
 .cluster-card header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
 }
-/* A card's fact keeps its figure whole ("≥ 10 / ≥ 26"); a long label wraps instead. */
-.cluster-card .kv dd {
-  flex: none;
-  white-space: nowrap;
+.cluster-card dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+}
+.cluster-card dt,
+.cluster-card .status,
+.cluster-card footer {
+  font-size: 12px;
+}
+.cluster-card dt {
+  color: var(--text-3);
+}
+.cluster-card dd {
+  grid-row: 2;
+  font-size: 17px;
+  font-weight: 500;
+}
+.cluster-card dl > :nth-child(n + 3) {
+  text-align: right;
+}
+.cluster-hero {
+  font-size: 28px;
+  line-height: 32px;
+}
+.cluster-card footer {
+  grid-row: 4;
 }
 .kv {
   display: grid;

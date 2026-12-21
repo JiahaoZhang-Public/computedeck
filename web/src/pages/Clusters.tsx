@@ -74,60 +74,66 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="cluster-cards">
         {visible.map((item) => {
-          const row = groupSummary(data, item);
+          const { nodes, state, scoped: mine } = groupSummary(data, item);
           const tone =
-            row.state === 'unavailable' ? 'red-text' : row.state === 'degraded' ? 'amber-text' : '';
-          const mine = row.scoped;
+            state === 'unavailable' ? 'red-text' : state === 'degraded' ? 'amber-text' : '';
+          const usage = [
+            {
+              label: t('clusters.inUse'),
+              value: partialCount(mine.allocated, mine.known_allocated),
+              items: mine.unmeasured,
+            },
+            {
+              label: t('clusters.queued'),
+              value: partialCount(mine.requested, mine.known_requested),
+              items: mine.queued_unmeasured,
+            },
+          ];
           return (
-            <section className="panel cluster-card" key={item.key}>
+            <section className="panel cluster-card" aria-label={item.label} key={item.key}>
               <header>
                 <strong>{item.label}</strong>
-                <ClockText>{() => <Status state={groupSummary(data, item).state} />}</ClockText>
+                <Status
+                  state={state}
+                  label={state === 'ready' ? t('clusters.current') : undefined}
+                />
               </header>
-              {/* Free GPUs lead: "20 GPUs free", then what is allocated as one quiet line. */}
-              <div>
-                <div className="cluster-figure">
+              <dl>
+                <dt>{t('clusters.freeUnit', { count: nodes.unallocated ?? 0 })}</dt>
+                <dd>
                   <strong className={`cluster-hero ${tone}`}>
-                    {row.nodes.nodes ? (row.nodes.unallocated ?? '—') : '—'}
+                    {nodes.nodes ? (nodes.unallocated ?? '—') : '—'}
                   </strong>
-                  {row.nodes.nodes > 0 && (
-                    <span>{t('clusters.freeUnit', { count: row.nodes.unallocated ?? 0 })}</span>
-                  )}
-                </div>
-                {row.nodes.nodes > 0 && (
-                  <span className="sub">
-                    {t('clusters.allocatedOf', {
-                      allocated: row.nodes.allocated ?? '—',
-                      usable: partialCount(row.nodes.usable, row.nodes.known_usable),
-                    })}
-                  </span>
-                )}
-              </div>
-              <CapacityBar nodes={row.nodes} />
-              <dl className="kv">
-                <div>
-                  <dt>{t('clusters.nodes')}</dt>
-                  <dd>
-                    {row.nodes.nodes || '—'}
-                    {row.nodes.abnormal > 0 && (
-                      <span className={tone || 'amber-text'}>
-                        {' · '}
-                        {t('clusters.abnormal', { count: row.nodes.abnormal })}
+                </dd>
+                {nodes.nodes > 0 && (
+                  <>
+                    <dt>{t('overview.col.capacity')}</dt>
+                    <dd>
+                      {nodes.allocated ?? '—'}{' '}
+                      <span className="muted">
+                        / {partialCount(nodes.usable, nodes.known_usable)}
                       </span>
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t('clusters.mine')}</dt>
-                  <dd>
-                    <UnmeasuredLinks
-                      value={`${partialCount(mine.allocated, mine.known_allocated)} / ${partialCount(mine.requested, mine.known_requested)}`}
-                      items={mergeUnmeasured(mine)}
-                      ctx={ctx}
-                    />
-                  </dd>
-                </div>
+                    </dd>
+                  </>
+                )}
               </dl>
+              <CapacityBar nodes={nodes} />
+              <footer>
+                <span className="muted">{t('clusters.mine')}</span>
+                {usage.map(({ label, value, items }) => (
+                  <span key={label}>
+                    <span className="muted">{label}</span>{' '}
+                    <strong>
+                      <UnmeasuredLinks
+                        value={value}
+                        items={items}
+                        label={`${label} · ${t('unmeasured.count', { count: items.length })}`}
+                        ctx={ctx}
+                      />
+                    </strong>
+                  </span>
+                ))}
+              </footer>
             </section>
           );
         })}

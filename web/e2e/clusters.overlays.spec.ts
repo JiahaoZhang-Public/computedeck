@@ -1,0 +1,32 @@
+import { expect, ready, test } from './fixtures';
+
+test('cluster capacity and personal GPU counts align even when a reading is missing', async ({
+  page,
+}) => {
+  await page.goto('/?demo=true#/resources');
+  await ready(page);
+  const cards = page.locator('.cluster-card');
+  await expect(cards).toHaveCount(4);
+  const missing = page.getByRole('region', { name: 'Cluster C' });
+  const down = page.getByRole('region', { name: 'Cluster D' });
+  await expect(missing.locator('.cluster-hero')).toHaveText('—');
+  await expect(missing.locator('.capacity-bar')).toHaveCount(0);
+  await expect(down.locator('.cluster-hero')).toHaveText('0');
+  const rows = await cards.evaluateAll((items) =>
+    items.map((item) => {
+      const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
+      return {
+        top: item.getBoundingClientRect().top,
+        free: box('.cluster-hero').top,
+        usage: box('footer').top,
+        overflow: item.scrollWidth - item.clientWidth,
+      };
+    }),
+  );
+  for (const row of rows) {
+    expect(row.overflow).toBeLessThanOrEqual(1);
+    const first = rows.find((item) => item.top === row.top)!;
+    expect(row.free).toBeCloseTo(first.free, 0);
+    expect(row.usage).toBeCloseTo(first.usage, 0);
+  }
+});

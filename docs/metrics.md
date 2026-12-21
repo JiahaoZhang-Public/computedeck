@@ -30,11 +30,11 @@ with named missing evidence. Neither means zero.
 
 ## Scope and freshness
 
-Job allocation and queue figures cover the configured logins, not every cluster
-user. Node capacity and node allocation cover the visible scheduler inventory
-across all users. A cluster card's “20 GPUs free · 12 of 32 allocated” therefore
-has a different scope from your GPUs-in-use tile. Unrecognized node states make
-usable capacity partial (`≥ n`); missing node data displays `—`.
+On each cluster card, **Free GPUs** and **Allocated** cover all users in the visible
+scheduler inventory. The denominator is usable capacity. **My GPUs** covers the
+configured logins on that cluster. Select a partial count to see which readings are
+missing. Unknown node states can make capacity a lower bound (`≥ n`). Missing node
+data displays `—`. The Nodes table has the node count and health filters.
 
 A source is current when enabled, successfully collected, in a ready or collecting
 state, without an error or stale flag, and with the capability needed by the figure.
