@@ -1,5 +1,13 @@
 import { test as base, expect, type Page } from '@playwright/test';
 
+export function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
 export const wcagTags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 const configuredDemoNow = process.env.COMPUTEDECK_DEMO_NOW;

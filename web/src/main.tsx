@@ -10,6 +10,8 @@ import './theme/tokens-compat.css';
 import './theme/compat.css';
 import './styles.css';
 import './layers/layers.css';
+// A pending stylesheet can block focus restoration in WebKit during palette prefetch.
+import './palette/palette.css';
 
 initializeAppearance();
 

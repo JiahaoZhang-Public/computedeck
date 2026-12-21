@@ -7,7 +7,6 @@ import { paletteItems } from './items';
 import type { PaletteHost, PaletteItem } from './items';
 import { highlight } from './match';
 import { readRecent, rememberRecent, searchItems } from './search';
-import './palette.css';
 
 /**
  * One field that opens any page, job, machine, source or cluster and runs the app's actions.

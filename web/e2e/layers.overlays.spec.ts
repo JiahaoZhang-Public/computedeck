@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
-import { wcagTags, test, expect, ready, demoNow, fontGuard } from './fixtures';
+import { wcagTags, test, expect, ready, demoNow, fontGuard, deferred } from './fixtures';
 import { checkFocus, focusObstructions } from './checks';
 import en from '../src/locales/en';
 import zh from '../src/locales/zh-CN';
@@ -657,6 +657,30 @@ test('health pill anchors its popover and regains focus after Escape', async ({
   await page.keyboard.press('Escape');
   await expect(popover).toHaveCount(0);
   await expect(pill).toBeFocused();
+});
+
+test('closing service health restores focus during a slow palette download', async ({ page }) => {
+  const palette = /\/assets\/palette-[^/]+\.(js|css)$/i;
+  const started = page.waitForRequest(palette);
+  const release = deferred();
+  await page.route(palette, async (route) => {
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    await page.goto('/?demo=true#/jobs', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false');
+    const pill = page.locator('.health-pill');
+    await pill.click();
+    const popover = page.locator('.layer-popover, .touch-popover');
+    await expect(popover).toBeVisible();
+    await started;
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await expect(pill).toBeFocused();
+  } finally {
+    release.resolve();
+  }
 });
 
 for (const closing of ['Escape', 'button'] as const) {

@@ -1,12 +1,5 @@
-import { test, expect, ready } from './fixtures';
+import { test, expect, ready, deferred } from './fixtures';
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
-}
 const script = (name: string) => new RegExp(`/assets/${name}-[^/]+\\.js$`);
 
 test('Overview loads only its active locale and defers routes, forms and gallery CSS', async ({

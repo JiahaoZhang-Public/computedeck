@@ -6,6 +6,7 @@
 
 This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v2.0.0) remains the stable release. Back up the data directory before upgrading. Check each plugin's package and runtime requirements for 3.0 support. The first-look and seven-day field trials are still open.
 
+- Return keyboard focus to the service status button when Escape closes its panel, even while the command palette is loading in WebKit.
 - Give light and dark mode a neutral canvas, grey selections and blue links, focus rings and GPU meters. The stack mark uses cyan and blue in both modes.
 - Scan Recent activity by job, source or node, status and time. Expand a batch without shifting the other columns. Narrow panels use two lines, and observed times stay labelled.
 - Use native Mac fonts throughout the interface. The sidebar shows the full remote service name below its connection status.
