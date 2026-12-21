@@ -693,7 +693,7 @@ export function UsageHistory({
         <div className="usage-history">
           <h3>{t('usage.gpuHours')}</h3>
           {keys.length ? (
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label={t('usage.gpuHours')}>
               <table className="table usage-table">
                 <thead>
                   <tr>
@@ -745,7 +745,12 @@ export function UsageHistory({
           )}
           <h3>{t('usage.estimatedSpend')}</h3>
           {currencies.length ? (
-            <div className="table-wrap">
+            <div
+              className="table-wrap"
+              tabIndex={0}
+              role="region"
+              aria-label={t('usage.estimatedSpend')}
+            >
               <table className="table usage-table">
                 <thead>
                   <tr>

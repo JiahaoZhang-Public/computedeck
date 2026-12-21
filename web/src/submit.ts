@@ -1,4 +1,4 @@
-import { PENDING_STATES, sourceHasData } from './domain';
+import { elapsedSeconds, PENDING_STATES, sourceHasData } from './domain';
 import { t } from './i18n';
 import { gpuModels } from './plan';
 import type { PlanOption, PlanRequest } from './plan';
@@ -111,18 +111,50 @@ export function submitFlags(
 
 export function jobPlanRequest(job: Job, nodes: ComputeNode[]): PlanRequest {
   const model = job.gpu_type;
+  // A scheduler time limit is a requested ceiling. Elapsed and queue time are unrelated.
+  const limit = job.time_limit?.trim() ?? '';
+  const seconds = /^(?:(?:\d+-)?\d+:)?[0-5]\d:[0-5]\d$/.test(limit) ? elapsedSeconds(limit) : 0;
   return {
     gpus: job.gpu_count != null && job.gpu_count >= 1 && job.gpu_count <= 1024 ? job.gpu_count : 1,
     gpuType: model && !model.includes(',') && gpuModels(nodes).includes(model) ? model : '',
-    hours: null,
+    hours: Number.isSafeInteger(seconds) && seconds > 0 ? Math.ceil(seconds / 60) / 60 : null,
   };
 }
 
-export function jobPlanLink(job: Job, nodes: ComputeNode[]) {
+function jobFilters(params: URLSearchParams) {
+  const filters = new URLSearchParams();
+  for (const key of ['view', 'state', 'q', 'group', 'sort']) {
+    const value = params.get(key);
+    if (value) filters.set(key, value);
+  }
+  return filters;
+}
+
+export function jobPlanLink(job: Job, nodes: ComputeNode[], origin = '') {
   const request = jobPlanRequest(job, nodes);
-  const params = new URLSearchParams({ from: job.id, gpus: String(request.gpus) });
+  const query = new URLSearchParams(origin.split('?')[1]);
+  const params = new URLSearchParams({
+    from: job.id,
+    record: job.end || query.get('failure') === job.id ? 'failure' : 'job',
+    gpus: String(request.gpus),
+  });
   if (request.gpuType) params.set('model', request.gpuType);
+  if (request.hours != null) params.set('hours', String(request.hours));
+  if (origin.startsWith('#/jobs?')) {
+    if (query.get('job') === job.id || query.get('failure') === job.id) {
+      const filters = jobFilters(query).toString();
+      if (filters) params.set('filters', filters);
+    }
+  }
   return `#/plan?${params}`;
+}
+
+/** Only list filters can be restored. Never navigate to a supplied URL or open an unrelated layer. */
+export function originalJobLink(job: Job, failed: boolean, filters: string) {
+  const result = jobFilters(new URLSearchParams(filters));
+  if (failed) result.set('state', 'failed');
+  result.set(failed ? 'failure' : 'job', job.id);
+  return '#/jobs?' + result.toString();
 }
 
 export function planPresets(data: Dashboard) {
@@ -150,7 +182,7 @@ export function planPresets(data: Dashboard) {
     .sort((a, b) => recentTime(b) - recentTime(a))
     .filter((job) => {
       const request = jobPlanRequest(job, data.nodes);
-      const key = `${request.gpus}:${request.gpuType}`;
+      const key = `${request.gpus}:${request.gpuType}:${request.hours}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;

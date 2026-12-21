@@ -7,7 +7,6 @@ import { FocusView } from '../layers/Surface';
 import { modKey, useKeyShortcuts } from '../shortcuts';
 import { saveKeyShortcuts } from '../theme/preferences';
 import { Switch } from '../ui';
-import './palette.css';
 
 function Row({ keys, children }: { keys: string[]; children: ReactNode }) {
   return (

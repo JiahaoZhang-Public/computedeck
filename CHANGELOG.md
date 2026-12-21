@@ -2,8 +2,21 @@
 
 ## Unreleased
 
+## 3.0.0rc1 (2026-12-21)
+
+This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v2.0.0) remains the stable release. Back up the data directory before upgrading. Check each plugin's package and runtime requirements for 3.0 support. The first-look and seven-day field trials are still open.
+
+- Return keyboard focus to the service status button when Escape closes its panel, even while the command palette is loading in WebKit.
+- Give light and dark mode a neutral canvas, grey selections and blue links, focus rings and GPU meters. The stack mark uses cyan and blue in both modes.
+- Scan Recent activity by job, source or node, status and time. Expand a batch without shifting the other columns. Narrow panels use two lines, and observed times stay labelled.
+- Use native Mac fonts throughout the interface. The sidebar shows the full remote service name below its connection status.
+- Use a read-only viewer to inspect the current snapshot and save local views. Refresh reads existing observations without triggering collection. Plugins can use the optional `readOnly` flag.
+- Follow an experiment in Jobs using a saved filter, a login-specific name prefix or selected jobs. Pin the view to Overview and open counts to inspect individual failures.
+- See which work was last observed when collection falls behind. Trace the collection path and retry a lost connection without closing the inspector.
+- Compare a job with its observed time limit. Return to the original job and filters after editing the request. The existing Slurm listing now reads `TimeLimit`.
+- Pin frequently used tools, follow headline figures to their lists and navigate horizontally scrolling usage tables from the keyboard.
 - Show Slurm's estimated start time beside queue position and fair-share for jobs waiting on Priority or Resources. The estimate remains visible when the cluster hides other users' jobs. It never counts as an actual start.
-- Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown.
+- Use the login node's current UTC offset for `squeue` times that lack one. If the offset is unavailable, those times remain unknown. The listing keeps its original command prefix for SSH connection reuse.
 
 ## 2.0.0 (2026-12-16)
 

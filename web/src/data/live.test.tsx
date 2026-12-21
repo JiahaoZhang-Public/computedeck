@@ -334,3 +334,27 @@ it('keeps overdue diagnosis text and running-cost estimates advancing without a 
   expect(container.textContent).toContain(t('health.overdueReason'));
   expect(container.textContent).toContain(t('cost.estimate', { cost: money(63, 'USD') }));
 });
+
+it('opens one read-only snapshot on an inactive desktop and waits for visibility to poll', async () => {
+  vi.useFakeTimers();
+  const before = location.href;
+  const poll = vi.fn();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  function Viewer() {
+    useVisibleInterval(poll, 10000);
+    return null;
+  }
+  try {
+    window.history.replaceState(null, '', '/?readonly=1');
+    await act(async () => root.render(<Viewer />));
+    expect(poll).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(60000));
+    expect(poll).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(poll).toHaveBeenCalledTimes(2);
+  } finally {
+    window.history.replaceState(null, '', before);
+    hidden.mockRestore();
+  }
+});

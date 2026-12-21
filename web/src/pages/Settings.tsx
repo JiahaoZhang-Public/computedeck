@@ -41,13 +41,17 @@ export function SettingsPage({ ctx }: { ctx: Ctx }) {
       <Panel>
         <div className="setting-row">
           <span>{t('settings.sshAliases')}</span>
-          <button className="button" onClick={() => void ctx.showSSH()}>
+          <button className="button" disabled={ctx.readOnly} onClick={() => void ctx.showSSH()}>
             {remote ? t('settings.ssh.previewDownload') : t('settings.ssh.preview')}
           </button>
         </div>
         <div className="setting-row">
           <span>{t('settings.backup')}</span>
-          <button className="button" disabled={busy || demo} onClick={() => void ctx.backup()}>
+          <button
+            className="button"
+            disabled={busy || demo || ctx.readOnly}
+            onClick={() => void ctx.backup()}
+          >
             {t('settings.backup.now')}
           </button>
         </div>
@@ -153,7 +157,7 @@ function LowUseSettings({ ctx }: { ctx: Ctx }) {
             max={50}
             step={1}
             required
-            disabled={ctx.demo || saving}
+            disabled={ctx.demo || ctx.readOnly || saving}
             value={threshold}
             onChange={(event) => setThreshold(Number(event.target.value))}
           />
@@ -168,7 +172,7 @@ function LowUseSettings({ ctx }: { ctx: Ctx }) {
             max={360}
             step={1}
             required
-            disabled={ctx.demo || saving}
+            disabled={ctx.demo || ctx.readOnly || saving}
             value={windowMinutes}
             onChange={(event) => setWindowMinutes(Number(event.target.value))}
           />
@@ -178,6 +182,7 @@ function LowUseSettings({ ctx }: { ctx: Ctx }) {
             className="button small"
             disabled={
               ctx.demo ||
+              ctx.readOnly ||
               ctx.busy ||
               saving ||
               // Nothing to save until a value changes.

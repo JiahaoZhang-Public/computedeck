@@ -463,7 +463,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
         actions={
           <button
             className="button small"
-            disabled={!state.channels.length || ctx.demo}
+            disabled={!state.channels.length || ctx.demo || ctx.readOnly}
             onClick={() => setEditing({ kind: 'rule' })}
           >
             {t('notify.addRule')}
@@ -505,6 +505,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                 </div>
                 <button
                   className="icon-button"
+                  disabled={ctx.readOnly}
                   aria-label={t('common.configure')}
                   onClick={() => setEditing({ kind: 'rule', item: rule })}
                 >
@@ -512,6 +513,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                 </button>
                 <button
                   className="icon-button"
+                  disabled={ctx.readOnly}
                   aria-label={t('common.remove')}
                   onClick={() =>
                     void remove(`${BASE}/rules/${encodeURIComponent(rule.id)}`, rule.name)
@@ -535,7 +537,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
         actions={
           <button
             className="button small"
-            disabled={ctx.demo}
+            disabled={ctx.demo || ctx.readOnly}
             onClick={() => setEditing({ kind: 'channel' })}
           >
             {t('notify.addChannel')}
@@ -561,6 +563,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                 </button>
                 <button
                   className="icon-button"
+                  disabled={ctx.readOnly}
                   aria-label={t('common.configure')}
                   onClick={() => setEditing({ kind: 'channel', item: channel })}
                 >
@@ -568,6 +571,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                 </button>
                 <button
                   className="icon-button"
+                  disabled={ctx.readOnly}
                   aria-label={t('common.remove')}
                   onClick={() =>
                     void remove(`${BASE}/channels/${encodeURIComponent(channel.id)}`, channel.name)

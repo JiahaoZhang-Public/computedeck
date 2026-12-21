@@ -1,8 +1,1 @@
-[
-  {
-    "rule": "color-contrast",
-    "target": [
-      ".stale-row > td[data-label=\"State\"] > .green.status"
-    ]
-  }
-]
+[]

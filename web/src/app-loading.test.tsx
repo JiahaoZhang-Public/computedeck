@@ -214,3 +214,25 @@ it.each(['en', 'zh-CN'] as const)(
     expect(container.querySelector('button')?.textContent).toBe(i18n.t('common.retry'));
   },
 );
+
+it('loads a read-only snapshot on an inactive desktop and refreshes without collecting', async () => {
+  window.history.replaceState(null, '', '/?remote=1&readonly=1#/overview');
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  mockDashboard();
+  await render(<App />);
+  expect(container.querySelector('main')?.getAttribute('aria-busy')).toBe('false');
+  expect(container.querySelector('.demo-toggle')).toBeNull();
+  expect(container.querySelector('.topbar .example-mode')?.textContent).toBe(
+    i18n.t('viewer.label'),
+  );
+  expect(container.querySelector('.attention-dismiss')).toBeNull();
+  hidden.mockReturnValue(false);
+  vi.mocked(api).mockClear();
+  const refresh = container.querySelector<HTMLButtonElement>(
+    '.topbar button[title="' + i18n.t('viewer.reload') + '"]',
+  )!;
+  await act(async () => refresh.click());
+  const paths = vi.mocked(api).mock.calls.map(([path]) => path);
+  expect(paths).toContain('/dashboard?demo=false');
+  expect(paths).not.toContain('/refresh');
+});

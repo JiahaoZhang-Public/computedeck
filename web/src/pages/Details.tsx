@@ -45,11 +45,12 @@ import {
 } from '../domain';
 import { directSSHCommand, routeJump } from '../connections';
 import { jobPlanLink } from '../submit';
+import { useHash } from '../routes';
 import { jobTerms } from '../labels';
 import { api } from '../api';
 import { Meter, Status } from '../ui';
 import type { Ctx } from './shared';
-import { InstanceRunCost, JobsTable, MachineNodeNote } from './shared';
+import { InstanceRunCost, JobsTable, MachineNodeNote, MoreJobs } from './shared';
 import { snoozeItems } from './snooze';
 import { WaitHistory } from '../WaitHistory';
 import { typicalWait, waitSamples } from '../waitRange';
@@ -177,24 +178,7 @@ export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
       />
       {jobs.length > limit && (
         <div className="drawer-actions">
-          <button
-            className="button"
-            onClick={() => {
-              listRef.current?.focus();
-              setLimit(limit + 50);
-            }}
-          >
-            {t('jobs.array.showMore')}
-          </button>
-          <button
-            className="button"
-            onClick={() => {
-              listRef.current?.focus();
-              setLimit(Infinity);
-            }}
-          >
-            {t('jobs.array.showAll')}
-          </button>
+          <MoreJobs list={listRef} limit={limit} setLimit={setLimit} />
         </div>
       )}
     </div>
@@ -296,6 +280,7 @@ function CommandRow({
 }
 
 export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: DeckEvent }) {
+  const origin = useHash();
   const gpu = jobGpuResources(job);
   const source = ctx.data.sources.find((source) => source.id === job.source_id);
   const driver = event?.data.driver ?? source?.driver ?? '';
@@ -331,7 +316,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
   const actions = (elsewhere || array) && (
     <div className="drawer-actions">
       {elsewhere && (
-        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes)}>
+        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes, origin)}>
           {t('plan.findAnother')}
         </a>
       )}
@@ -371,6 +356,22 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
   const gpus = `${(pending ? gpu.requested : gpu.allocated) ?? '—'} × ${job.gpu_type || 'GPU'}`;
   const overview = (
     <>
+      {!historical && ctx.data.summary.jobs.missing_source_ids.includes(job.source_id) && (
+        <div className="callout amber">
+          <ClockText>
+            {() =>
+              t('triage.staleDetail', {
+                time: relativeTime(job.observed_at ?? source?.last_success),
+              })
+            }
+          </ClockText>
+          {source && (
+            <button className="link" onClick={() => ctx.diagnose(source)}>
+              {t('triage.check')}
+            </button>
+          )}
+        </div>
+      )}
       {event && <p className="panel-note">{t('event.recordedJob')}</p>}
       {unknownEnd && (
         <p className="callout">
@@ -719,13 +720,13 @@ export function InstanceDetail({
     <div className="drawer-actions">
       <button
         className="button primary"
-        disabled={busy || demo || !item.host}
+        disabled={busy || demo || ctx.readOnly || !item.host}
         onClick={() => void onProbe()}
       >
         {remote ? t('instance.probeRemote', { server: ctx.serverName }) : t('instance.probe')}
       </button>
       {/* One action row: the check, then everything else (edit, remove, snooze) in "⋯". */}
-      {(item.manual || snooze.length > 0) && (
+      {!ctx.readOnly && (item.manual || snooze.length > 0) && (
         <MenuButton
           className="icon-button"
           aria-label={t('drawer.more')}

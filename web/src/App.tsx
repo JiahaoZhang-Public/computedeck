@@ -73,7 +73,7 @@ import {
   t,
 } from './i18n';
 import type { Locale } from './i18n';
-import { canonicalHash, corePages, readRoute, routeHash, useHash } from './routes';
+import { canonicalHash, corePages, readOnlyView, readRoute, routeHash, useHash } from './routes';
 import type { Filter, Page } from './routes';
 import { activePlugins, buildTimePlugins, loadBundles, pagesOf, useWebPlugins } from './plugins';
 import type { PluginProps } from './plugins';
@@ -101,6 +101,7 @@ export default function App() {
 }
 
 function Application({ initialLocale }: { initialLocale: Locale }) {
+  const readOnly = readOnlyView();
   const remote = new URLSearchParams(window.location.search).get('remote') === '1';
   const [locale, setLocaleState] = useState(() => {
     setLocale(initialLocale);
@@ -111,7 +112,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const query = routeParams(hash).get('q') ?? '';
   const setQuery = (value: string) => setRouteParams({ q: value });
   const [demo, setDemo] = useState(
-    () => new URLSearchParams(window.location.search).get('demo') === 'true',
+    () => !readOnly && new URLSearchParams(window.location.search).get('demo') === 'true',
   );
   const [live] = useState(createLiveStore);
   const {
@@ -499,7 +500,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
 
   const load = useCallback(
     (dashboardOnly = false) => {
-      if (document.hidden) return Promise.resolve();
+      if (document.hidden && !readOnly) return Promise.resolve();
       loadId.current += 1;
       const requestId = loadId.current;
       const requestedAt = Date.now();
@@ -551,7 +552,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           }
           publish(patch);
           // Driver descriptions do not change while the service runs; fetch them once.
-          if (!document.hidden && !driversLoaded.current) {
+          if ((!document.hidden || readOnly) && !driversLoaded.current) {
             driversLoaded.current = true;
             api<DriverInfo[]>('/drivers')
               .then(setDrivers)
@@ -569,7 +570,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           });
         });
     },
-    [demo, publish],
+    [demo, publish, readOnly],
   );
   useEffect(
     () => () => {
@@ -620,7 +621,9 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   async function refresh(sourceId?: string) {
     setRefreshing(true);
     try {
-      if (demo) {
+      if (readOnly) {
+        await load();
+      } else if (demo) {
         notify(t('toast.demoReloaded'));
         await load();
       } else {
@@ -652,14 +655,18 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     live.update({ tools: live.getSnapshot().tools.map((tool) => (tool.id === id ? saved : tool)) });
     return saved;
   }
-  const blockedInDemo = () => {
+  const blockedAction = () => {
+    if (readOnly) {
+      notify(t('viewer.noChanges'));
+      return true;
+    }
     // The refusal carries its own way out.
     if (demo)
       notify(t('toast.demoReadOnly'), 'ok', { label: t('banner.demoOff'), run: toggleDemo });
     return demo;
   };
   async function showSSH() {
-    if (blockedInDemo()) return;
+    if (blockedAction()) return;
     try {
       setModal({
         kind: 'ssh',
@@ -676,11 +683,11 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
   }
   const configure = (source?: Source, preset?: SourcePreset) => {
-    if (!blockedInDemo()) setModal({ kind: 'source', source, preset });
+    if (!blockedAction()) setModal({ kind: 'source', source, preset });
   };
   const sourceInFlight = useSourceInFlight();
   async function pauseSource(source: Source) {
-    if (blockedInDemo()) return;
+    if (blockedAction()) return;
     try {
       await setSourcePaused(source, source.enabled);
       await load();
@@ -700,7 +707,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   async function collect(source: Source) {
     try {
       if (
-        blockedInDemo() ||
+        blockedAction() ||
         data?.collecting?.includes(source.id) ||
         !(await collectSource(source))
       )
@@ -714,7 +721,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
   }
   const addInstance = () => {
-    if (!blockedInDemo()) setModal({ kind: 'instance' });
+    if (!blockedAction()) setModal({ kind: 'instance' });
   };
   const copy = useCallback<import('./copy').Copy>(
     (text, options) => createCopy(demo, notify)(text, options),
@@ -729,6 +736,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
   }
   const toggleDemo = () => {
+    if (readOnly) return;
     loadId.current += 1;
     dashboardToken.current = undefined;
     auxTokens.current = {};
@@ -847,7 +855,16 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
       window.setTimeout(() => focusReadingTarget());
     },
   });
-  const plugin: PluginProps = { request: api, demo, remote, locale, page, health, navigate };
+  const plugin: PluginProps = {
+    request: api,
+    demo,
+    readOnly,
+    remote,
+    locale,
+    page,
+    health,
+    navigate,
+  };
   const activePluginPage = pluginPages.find((item) => item.id === page);
 
   const actions = useStableActions<import('./pages/shared').CtxActions>({
@@ -864,7 +881,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     collect,
     collectSource: collect,
     testSource: (source) => {
-      if (blockedInDemo() || data?.collecting?.includes(source.id)) return Promise.resolve();
+      if (blockedAction() || data?.collecting?.includes(source.id)) return Promise.resolve();
       return testSource(source.id);
     },
     pauseSource,
@@ -888,7 +905,9 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     groups,
     demo,
     remote,
+    readOnly,
     serverName,
+    disconnected: !!error && !needsToken,
     busy,
     group,
     query,

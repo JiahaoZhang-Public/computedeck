@@ -3,7 +3,7 @@ import { setLocale, t } from './i18n';
 import { uniqueNodes } from './domain';
 import { planOptions } from './plan';
 import type { PlanRequest, Verdict } from './plan';
-import { canCopySubmit, jobPlanLink, planPresets, submitFlags } from './submit';
+import { canCopySubmit, jobPlanLink, originalJobLink, planPresets, submitFlags } from './submit';
 import { serverDemo } from './test-server';
 
 const demo = serverDemo();
@@ -382,4 +382,44 @@ it.each([8, 16])('sizes a %s-GPU submission only from the proven partition', (gp
   const result = submitFlags(option, { gpus, gpuType: '', hours: null }, [job], nodes, 'line')!;
   expect(result.text).toBe(`-q normal -p gpu -A research --nodes=${gpus / 4} --gres=gpu:4`);
   expect(result.notes).toEqual([]);
+});
+
+describe('job time limits carried into a comparison', () => {
+  it.each([
+    ['1-02:30:00', '26.5'],
+    ['00:15:00', '0.25'],
+    ['45:00', '0.75'],
+    ['00:00:01', String(1 / 60)],
+    ['00:00:00', null],
+    ['UNLIMITED', null],
+    ['00:75:00', null],
+    [null, null],
+  ] as const)('uses only a positive, parseable ceiling (%s)', (limit, expected) => {
+    const { job, node } = fixture();
+    const target = jobPlanLink({ ...job, time_limit: limit, elapsed: '96:00:00' }, [node]);
+    expect(new URLSearchParams(target.split('?')[1]).get('hours')).toBe(expected);
+  });
+});
+
+it('restores an experiment and its query without accepting arbitrary navigation parameters', () => {
+  const { job, node } = fixture();
+  const query = new URLSearchParams({
+    view: 'A & B',
+    q: 'trial',
+    state: 'pending',
+    sort: '-gpu',
+    job: job.id,
+    edit: 'other',
+  });
+  const plan = jobPlanLink(job, [node], '#/jobs?' + query);
+  const filters = new URLSearchParams(plan.split('?')[1]).get('filters')!;
+  const link = originalJobLink(job, false, filters + '&edit=other&source=other');
+  expect(link).toContain('view=A+%26+B');
+  expect(link).toContain('sort=-gpu');
+  expect(link).toContain('state=pending');
+  expect(link).toContain('q=trial');
+  expect(link).not.toContain('other');
+  expect(originalJobLink(job, false, 'https://example.test')).toBe(
+    '#/jobs?job=' + encodeURIComponent(job.id),
+  );
 });

@@ -11,6 +11,7 @@ import type { Health, Tool } from './types';
 export interface PluginProps {
   request: Request;
   demo: boolean;
+  readOnly?: boolean;
   remote: boolean;
   locale: Locale;
   page: string;

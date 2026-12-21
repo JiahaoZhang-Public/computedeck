@@ -42,6 +42,13 @@ does not load on 2.0 until the bound is widened (for example `requires=">=0.3,<3
 the matching pip dependency and marketplace entry), after testing against 2.0. A plugin
 made with `computedeck plugin new` on 2.0 is given `<3`.
 
+The 3.0 viewer passes an optional `readOnly` flag to web plugins. Older hosts
+omit it. When true, show existing observations, disable management controls
+and skip probes and automatic updates that start work. For example, read a
+saved queue estimate without submitting another request. Check Python
+package requirements, runtime `requires` and catalog entries together when
+testing a new core version. The viewer flag does not grant or revoke API access.
+
 Pending Slurm jobs can include an optional `expected_start_at` estimate. Plugins
 should allow for older rows that omit the field. The plugin API version stays the same.
 
@@ -1421,7 +1428,7 @@ component is removed and the exported components' DOM is unchanged. What looks d
 are pill filters; `.panel-header` headings are 20 px and start at the content edge;
 `.stats` lays its `.stat` cells out as separate cards; every `details > summary` opens
 with the same chevron. The dark palette is lighter (canvas near `#212121`, a darker
-sidebar). The font stack prefers Inter and IBM Plex Mono when installed. The window
+sidebar). Version 1.0 preferred Inter and IBM Plex Mono when installed. The window
 receives a `computedeck:theme` event after the theme changes.
 
 中文：1.0 的样式通过原有公共类名生效，没有移除任何类名、令牌或组件，导出组件的 DOM 不变。
@@ -1437,30 +1444,30 @@ component is removed and the exported components' DOM is unchanged. What looks d
 inside a `.panel`, a `.table-wrap`, `.rows`, `.activity` or `.ranked-bars` block is a card
 (surface colour, hairline border, 12 px radius) on a canvas one step away from it, and
 `.stat` cells are cards with a 34 px figure under a quieter label. `.table` text is 14 px;
-header labels are 12 px, medium and muted; cells are the muted text colour except the
+header labels are 13 px, medium and muted. Cells use the muted text colour except the
 first column, `.num`, `.key` and anything in `<strong>`, so a row leads with its name and
-figures. `.panel-header` headings are 16 px semibold. Text that was 12 px or 13 px is one
-size larger. `--bg-canvas` and `--bg-surface` are now different colours in both themes:
-put content that should read as a block on `--bg-surface`. The accent is violet.
+figures. `.panel-header` headings are 16 px semibold. On macOS, the 3.0 preview prefers
+the system fonts for both interface text and code. `--bg-canvas` and `--bg-surface` differ in both themes.
+Use `--bg-surface` to group related content.
 
-Controls are drawn one way: `.button` has the hairline border and the raised surface,
-`.button.primary` is a rounded rectangle like every other button (no longer a pill), and
-only inputs and selects keep the stronger border. The focus ring (`--focus-ring`) is the
-accent in both themes. A selected filter chip uses the soft accent fill with accent text,
-like the current page in the sidebar. In a `Chips` row, Left, Right, Home and End move to
+In the 3.0 preview, primary buttons use `--accent-fill` with `--fg-on-accent`.
+Links, focus rings and single-series meters use blue through `--accent-fg`,
+`--focus-ring` and `--chart-line`. Selected navigation, filters and table rows
+use the neutral `--bg-selected` surface. Buttons have a thin border and a raised
+surface. Inputs and selects keep a stronger border. In a `Chips` row, Left, Right, Home and End move to
 another tab and choose it; its DOM and roles are unchanged. Row hover applies only where
 the pointer can hover.
 
 中文：新外观同样通过原有公共类名生效，没有移除任何类名、令牌或组件，导出组件的 DOM 不变。
 `.panel` 内的 `.table-wrap`、`.rows`、`.activity`、`.ranked-bars` 显示为卡片（表面色、细边框、
-12 px 圆角），`.stat` 为卡片且数字为 34 px、标签更淡。表格正文为 14 px，表头为 12 px 中等
-字重的次要颜色；除首列、`.num`、`.key` 与 `<strong>` 外，单元格使用次要文字颜色。面板标题为
-16 px 半粗体，原 12 px 与 13 px 的文字各增大一号。两种主题下 `--bg-canvas` 与 `--bg-surface`
-不再相同，需要成块显示的内容请放在 `--bg-surface` 上。强调色为紫色。
+12 px 圆角），`.stat` 为卡片且数字为 34 px、标签更淡。表格正文为 14 px，表头为 13 px 中等
+字重的次要颜色。除首列、`.num`、`.key` 与 `<strong>` 外，单元格使用次要文字颜色。面板标题为
+16 px 半粗体。3.0 预览版在 macOS 上优先使用系统界面字体和等宽字体。两种主题下 `--bg-canvas` 与 `--bg-surface`
+不再相同。使用 `--bg-surface` 将相关内容归为一组。
 
-控件的画法统一：`.button` 使用细边框和浮起的表面色，`.button.primary` 与其他按钮一样是圆角
-矩形（不再是胶囊形），只有输入框和下拉框保留较深的边框。两种主题下焦点环（`--focus-ring`）
-均为强调色。选中的筛选项使用浅强调色底和强调色文字，与侧栏当前页一致。在 `Chips` 中，左、
+3.0 预览版的主按钮使用 `--accent-fill` 和 `--fg-on-accent`。链接、焦点框和单系列用量条分别使用
+`--accent-fg`、`--focus-ring` 和 `--chart-line` 对应的蓝色。选中的导航项、筛选项和表格行使用中性灰
+`--bg-selected`。按钮使用细边框和浮起的表面色，输入框和下拉框保留较深的边框。在 `Chips` 中，左、
 右、Home、End 键会移到另一个标签并选中它；DOM 与角色不变。行的悬停样式只在指针可悬停时生效。
 
 ### Core layers in 0.8

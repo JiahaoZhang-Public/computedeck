@@ -3,12 +3,12 @@ import { ClockText } from '../data/ClockText';
 import { Fragment, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { setRouteParams, useRouteParam } from '../useRouteParam';
-import { jobPlanRequest, jobWaitsHere, planPresets, submitFlags } from '../submit';
+import { jobPlanRequest, jobWaitsHere, originalJobLink, planPresets, submitFlags } from '../submit';
 import type { SubmitFormat } from '../submit';
 import { ChevronDown, Clock3, Copy, X } from 'lucide-react';
 import { locale, t } from '../i18n';
 import type { MessageKey } from '../i18n';
-import { dateTime, relativeTime, sourceHasData, uniqueNodes } from '../domain';
+import { dateTime, money, relativeTime, sourceHasData, uniqueNodes } from '../domain';
 import { jobReason } from '../jobFacts';
 import {
   duration,
@@ -135,9 +135,14 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   // Machine eligibility expires with sample age even when no collection arrives.
   useClock();
   const { data } = ctx;
-  const [from, setFrom] = useRouteParam('from');
-  const jobs = [...data.jobs, ...(data.recent_failures ?? [])];
-  const fromJob = jobs.find((job) => job.id === from);
+  const [from] = useRouteParam('from');
+  const [filters] = useRouteParam('filters');
+  const [record] = useRouteParam('record');
+  const clearFrom = () => setRouteParams({ from: null, record: null, filters: null });
+  // A requeued job can have the same scheduler ID as a recent failure.
+  const live = record === 'failure' ? undefined : data.jobs.find((job) => job.id === from);
+  const fromJob =
+    live ?? (record === 'job' ? undefined : data.recent_failures?.find((job) => job.id === from));
   const preset = fromJob ? jobPlanRequest(fromJob, data.nodes) : null;
   const [requestedGpus] = useRouteParam('gpus');
   const [format, setFormat] = useState<SubmitFormat>(() => {
@@ -163,9 +168,13 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   // Resolve from-only links once; explicit inputs then survive polling and job expiry.
   useEffect(() => {
     if (fromJob && !requestedGpus) {
-      setRouteParams({ gpus: String(request.gpus), model: gpuType });
+      setRouteParams({
+        gpus: String(request.gpus),
+        model: gpuType,
+        hours: requestedHours || (preset?.hours == null ? null : String(preset.hours)),
+      });
     }
-  }, [fromJob, requestedGpus, request.gpus, gpuType]);
+  }, [fromJob, requestedGpus, request.gpus, gpuType, requestedHours, preset?.hours]);
   function changeRequest(values: Record<string, string | null>) {
     // Keep an empty edit from turning the URL back into an unresolved job link.
     setRouteParams({ model: gpuType, hours, ...values, gpus: values.gpus || String(gpus) });
@@ -220,7 +229,10 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const fitting = visible.filter((option) => !unfitVerdicts.includes(option.verdict));
   const unfit = visible.filter((option) => unfitVerdicts.includes(option.verdict));
   const first = visible[0];
-  const best = first && ['likely', 'possible'].includes(shownVerdict(first)) ? first : null;
+  const best =
+    !ctx.disconnected && first && ['likely', 'possible'].includes(shownVerdict(first))
+      ? first
+      : null;
   // Your own finished jobs on that login and QoS, when there are enough of them to say.
   const bestWait =
     best && waitRange(data.wait_history?.[best.source.id], best.qos ?? null, null, request.gpus);
@@ -239,6 +251,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const hasClusters = data.sources.some((source) => source.kind === 'cluster');
   return (
     <>
+      {ctx.disconnected && <p className="callout amber">{t('plan.offline')}</p>}
       <Panel>
         <form className="plan-form" onSubmit={(event) => event.preventDefault()}>
           <label>
@@ -272,7 +285,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             <input
               type="number"
               min="0"
-              step="0.5"
+              step="any"
               value={hours}
               placeholder={t('plan.anyRuntime')}
               onChange={(event) => changeRequest({ hours: event.target.value })}
@@ -283,19 +296,31 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
           <div className="plan-presets" role="group" aria-label={t('plan.presets')}>
             {presets.map((job) => {
               const next = jobPlanRequest(job, data.nodes);
+              const kind = data.recent_failures?.some((failure) => failure === job)
+                ? 'failure'
+                : 'job';
               return (
                 <button
-                  key={`${job.source_id}:${job.id}`}
+                  key={`${kind}:${job.source_id}:${job.id}`}
                   className="button small"
-                  aria-pressed={from === job.id}
+                  aria-pressed={fromJob === job}
+                  title={
+                    next.hours == null
+                      ? undefined
+                      : t('plan.walltimeFrom', { limit: job.time_limit })
+                  }
                   onClick={() => {
-                    // A preset sets what a job asked for; a run time already typed stays.
-                    if (from === job.id) setFrom('');
+                    // Only a custom duration carries over to another job.
+                    const custom = request.hours !== preset?.hours ? hours : '';
+                    if (fromJob === job) clearFrom();
                     else
                       changeRequest({
                         gpus: String(next.gpus),
                         model: next.gpuType,
+                        hours: custom || (next.hours == null ? null : String(next.hours)),
                         from: job.id,
+                        record: kind,
+                        filters: null,
                       });
                   }}
                 >
@@ -324,10 +349,36 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             <button
               className="icon-button"
               aria-label={t('plan.clearFrom')}
-              onClick={() => setFrom('')}
+              onClick={() => clearFrom()}
             >
               <X size={14} />
             </button>
+          </div>
+        )}
+        {fromJob && (
+          <div className="plan-origin toolbar bare">
+            <span className="muted grow">
+              {data.summary.jobs.missing_source_ids.includes(fromJob.source_id) && !fromJob.end && (
+                <span className="sub">{t('plan.snapshotFrom')}</span>
+              )}
+              {!gpuType && !preset?.gpuType && <span className="sub">{t('plan.modelNone')}</span>}
+              {preset?.hours != null && request.hours === preset.hours && (
+                <span className="sub">{t('plan.walltimeFrom', { limit: fromJob.time_limit })}</span>
+              )}
+              {preset?.hours == null && request.hours == null && (
+                <span className="sub">{t('plan.walltimeNone')}</span>
+              )}
+            </span>
+            <a
+              className="link"
+              href={originalJobLink(
+                fromJob,
+                !!data.recent_failures?.some((failure) => failure === fromJob),
+                filters,
+              )}
+            >
+              {t('plan.viewJob')}
+            </a>
           </div>
         )}
       </Panel>
@@ -367,6 +418,11 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                 </div>
               )}
             </dl>
+            {best.nodesObservedAt && (
+              <p className="muted" title={dateTime(best.nodesObservedAt)}>
+                {t('plan.sampleTime', { time: relativeTime(best.nodesObservedAt) })}
+              </p>
+            )}
             <SubmitCopy
               result={submissions.get(best.key)!}
               ctx={ctx}
@@ -494,6 +550,19 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                     <span className="sub">
                       {t('plan.machineFree', { free: unknown ? `≥ ${free}` : free, total })}
                     </span>
+                    {request.hours != null && request.hours > 0 && (
+                      <span className="sub">
+                        {instance.hourly_cost != null && instance.currency
+                          ? t('plan.machineCost', {
+                              hours: request.hours,
+                              amount: money(
+                                instance.hourly_cost * request.hours,
+                                instance.currency,
+                              ),
+                            })
+                          : t('plan.machineNoPrice')}
+                      </span>
+                    )}
                     {unknown > 0 && (
                       <span className="sub">{t('plan.machineUnknown', { count: unknown })}</span>
                     )}

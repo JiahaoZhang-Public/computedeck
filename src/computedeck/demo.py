@@ -1064,7 +1064,7 @@ def nodes() -> list[dict[str, Any]]:
             "command": "~/.local/bin/computedeck",
             "mode": "collect",
             "status": "ok",
-            "version": "2.0.0",
+            "version": "3.0.0rc1",
             "drivers": ["slurm", "kubernetes", "ssh"],
             "checked_at": observed,
             "last_collected_at": observed,

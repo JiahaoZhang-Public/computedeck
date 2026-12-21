@@ -95,10 +95,16 @@ requests multiplied by the requested node count when GPU accounting is unavailab
 An untyped GPU total takes precedence over its typed breakdown to avoid double counting.
 Missing or unrecognised resource information stays unknown; it is not treated as zero.
 
+The same read-only [`squeue` listing](https://slurm.schedmd.com/squeue.html) supplies
+`TimeLimit` for resource comparisons. ComputeDeck keeps the limit separate from elapsed
+time and queue wait. An unlimited or unset value leaves the duration field empty.
+
 The existing `squeue` query reads `SubmitTime` and `StartTime` with
 `SLURM_TIME_FORMAT=%Y-%m-%dT%H:%M:%S%z`. If a timestamp has no UTC offset, the
 collector uses the login node's current offset from `date +%z` in the same SSH
-call. That offset can differ across a daylight-saving transition. If the offset
+call. The command still starts with `env SLURM_TIME_FORMAT=… squeue` so existing
+SSH `Match command` rules apply. The clock runs only after a successful listing.
+That offset can differ across a daylight-saving transition. If the offset
 cannot be read, collection continues and offset-free times stay unknown.
 
 For a pending job, `StartTime` is the estimate shown by

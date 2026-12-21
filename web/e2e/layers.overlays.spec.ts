@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
-import { wcagTags, test, expect, ready, demoNow, fontGuard } from './fixtures';
+import { wcagTags, test, expect, ready, demoNow, fontGuard, deferred } from './fixtures';
 import { checkFocus, focusObstructions } from './checks';
 import en from '../src/locales/en';
 import zh from '../src/locales/zh-CN';
@@ -659,6 +659,30 @@ test('health pill anchors its popover and regains focus after Escape', async ({
   await expect(pill).toBeFocused();
 });
 
+test('closing service health restores focus during a slow palette download', async ({ page }) => {
+  const palette = /\/assets\/palette-[^/]+\.(js|css)$/i;
+  const started = page.waitForRequest(palette);
+  const release = deferred();
+  await page.route(palette, async (route) => {
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    await page.goto('/?demo=true#/jobs', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false');
+    const pill = page.locator('.health-pill');
+    await pill.click();
+    const popover = page.locator('.layer-popover, .touch-popover');
+    await expect(popover).toBeVisible();
+    await started;
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await expect(pill).toBeFocused();
+  } finally {
+    release.resolve();
+  }
+});
+
 for (const closing of ['Escape', 'button'] as const) {
   test(`beside panel retains edited filters on close with ${closing}`, async ({ page, locale }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -682,6 +706,21 @@ for (const closing of ['Escape', 'button'] as const) {
     await expect(search).toHaveValue('train');
   });
 }
+
+test('a tool opens from its tile and Back restores the filtered details', async ({ page }) => {
+  await page.goto('/?demo=true#/toolbox?q=notify');
+  await ready(page);
+  await page.locator('#tool-details-notify').click();
+  const detail = page.url();
+  await page.locator('.tool-drawer-actions a[href="#/notify"]').click();
+  await expect(page.locator('main.page-notify')).toBeVisible();
+  await expect(page).toHaveURL(/#\/notify$/);
+  await page.goBack();
+  await expect(page).toHaveURL(detail);
+  await expect(page.locator('#tool-title')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/toolbox\?q=notify$/);
+});
 
 test('Toolbox tab changes clear the addressed plugin and settings', async ({ page, locale }) => {
   await page.setViewportSize({ width: 1280, height: 800 });

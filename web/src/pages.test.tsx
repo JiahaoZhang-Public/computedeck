@@ -89,17 +89,16 @@ const ctx = (input: Dashboard) =>
     openJob: () => {},
     configure: () => {},
   }) as unknown as Ctx;
-/**
- * The cluster card's figure for these allocated and usable GPUs: the free count leads in the
- * card's tone, and the allocation is the one quiet line under it.
- */
+/** Free GPUs lead the card. The denominator on the right is usable capacity. */
+const allocation = (allocated: number | string, usable: number | string) =>
+  `<dt>${t('overview.col.capacity')}</dt><dd>${allocated} <span class="muted">/ ${usable}</span></dd>`;
 const hero = (allocated: number | string, usable: number | string, tone = '') => {
   const free =
     typeof allocated === 'number' && typeof usable === 'number' ? usable - allocated : '—';
   return (
-    `<strong class="cluster-hero ${tone}">${free}</strong>` +
-    `<span>${t('clusters.freeUnit', { count: free })}</span></div>` +
-    `<span class="sub">${t('clusters.allocatedOf', { allocated, usable })}</span>`
+    `<dt>${t('clusters.freeUnit', { count: free })}</dt>` +
+    `<dd><strong class="cluster-hero ${tone}">${free}</strong></dd>` +
+    allocation(allocated, usable)
   );
 };
 /** A node's state cell: the shared status shape and plain words, the scheduler's word on hover. */
@@ -455,11 +454,9 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     // Two nodes of 8 GPUs with 2 allocated each: 12 free is the figure, not "4 / 16".
     const html = card(['mixed', 'mixed']);
     expect(html).toContain(
-      `<strong class="cluster-hero ">12</strong><span>${t('clusters.freeUnit')}</span>`,
+      `<dt>${t('clusters.freeUnit')}</dt><dd><strong class="cluster-hero ">12</strong></dd>`,
     );
-    expect(html).toContain(
-      `<span class="sub">${t('clusters.allocatedOf', { allocated: 4, usable: 16 })}</span>`,
-    );
+    expect(html).toContain(allocation(4, 16));
     expect(html).not.toContain('>4 / 16<');
     // No legend: a segment says what it is when the pointer is on it.
     expect(html).toContain(`<i class="free" title="${t('clusters.bar.free', { count: 12 })}"`);
@@ -471,7 +468,7 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     const one = clusterData(['mixed']);
     one.nodes[0].gpu_allocated = 7;
     expect(renderToStaticMarkup(<ClustersPage ctx={ctx(one)} />)).toContain(
-      `<strong class="cluster-hero ">1</strong><span>${t('clusters.freeUnit', { count: 1 })}</span>`,
+      `<dt>${t('clusters.freeUnit', { count: 1 })}</dt><dd><strong class="cluster-hero ">1</strong></dd>`,
     );
   });
 
@@ -592,7 +589,7 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
       const card = renderToStaticMarkup(<ClustersPage ctx={context} />).split('</section>')[0];
       expect(overview).toContain(meterText('0 / 0'));
       expect(card).toMatch(/<strong class="cluster-hero [^"]*">0<\/strong>/);
-      expect(card).toContain(t('clusters.allocatedOf', { allocated: 0, usable: 0 }));
+      expect(card).toContain(allocation(0, 0));
       expect(capacityBar(card)).toContain(t('clusters.bar.unavailable', { count: 8 }));
       for (const html of [overview, card]) expect(html).not.toContain('0 / 8');
     },

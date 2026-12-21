@@ -2,7 +2,7 @@ import { ClockText } from '../data/ClockText';
 import { useId, useState } from 'react';
 import { ChevronRight, Cloud, Server, Terminal, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { Attention } from '../types';
+import type { Attention, Job } from '../types';
 import { UnmeasuredLinks } from './UnmeasuredLinks';
 import { attentionText } from '../health';
 import { errorText, localized, t } from '../i18n';
@@ -16,6 +16,7 @@ import {
   relativeTime,
   dateTime,
 } from '../domain';
+import { summarizeView, useJobViews, viewLink } from '../jobViews';
 import { routeHash } from '../routes';
 import { Empty, Meter, Panel, Stat, Status } from '../ui';
 import { ActivityTeaser } from './Activity';
@@ -27,7 +28,8 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
   const { data, demo } = ctx;
   const summary = data.summary;
   // Current jobs first, then the last-known jobs of logins whose job list is not current.
-  const { jobs: allJobs, stale } = listedJobs(data);
+  const listing = listedJobs(data);
+  const { jobs: allJobs, stale } = listing;
   const jobRows = groupArrays(allJobs).slice(0, 8);
   const visibleJobs = jobRows.flatMap((row) => ('jobs' in row ? row.jobs : [row]));
   const missingJobs = jobsMissing(data);
@@ -58,6 +60,7 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
       <div className="stats">
         <Stat
           label={t('overview.allocated')}
+          href="#/resources"
           value={
             <UnmeasuredLinks
               value={partialCount(summary.allocated, summary.known_allocated)}
@@ -74,6 +77,7 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
         />
         <Stat
           label={t('overview.queued')}
+          href="#/jobs?state=pending"
           value={
             <UnmeasuredLinks
               value={partialCount(summary.requested, summary.known_requested)}
@@ -84,6 +88,7 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
         />
         <Stat
           label={t('overview.running')}
+          href="#/jobs?state=running"
           value={
             <UnmeasuredLinks
               value={partialCount(summary.running, jobsKnown ? summary.known_running : null)}
@@ -102,7 +107,8 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
       {/* What needs you and what is running lead; capacity and history sit beside them. */}
       <div className="overview-grid">
         <div className="overview-main">
-          <AttentionSection ctx={ctx} issues={issues} />
+          <AttentionSection ctx={ctx} issues={issues} jobs={allJobs} />
+          <PinnedViews ctx={ctx} listing={listing} />
           <Panel
             title={
               <>
@@ -178,8 +184,55 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+function PinnedViews({ ctx, listing }: { ctx: Ctx; listing: ReturnType<typeof listedJobs> }) {
+  const { views } = useJobViews(ctx);
+  const pinned = views.filter((view) => view.pinned);
+  if (!pinned.length) return null;
+  return (
+    <Panel
+      title={t('views.pinned')}
+      actions={
+        <a className="link" href="#/jobs">
+          {t('views.all')}
+        </a>
+      }
+    >
+      <div className="rows pinned-views">
+        {pinned.map((view) => {
+          const stats = summarizeView(view, ctx.data, ctx.groups, listing);
+          return (
+            <div className="toolbar bare" key={view.name}>
+              <a href={viewLink(view)}>
+                <strong>{view.name}</strong>
+              </a>
+              <a className="tag green" href={viewLink(view, 'running')}>
+                {t('status.RUNNING')} {jobCount(stats.running, Number(stats.incomplete))}
+              </a>
+              <a className="tag" href={viewLink(view, 'pending')}>
+                {t('status.PENDING')} {jobCount(stats.pending, Number(stats.incomplete))}
+              </a>
+              <a className={stats.failed ? 'tag red' : 'tag'} href={viewLink(view, 'failed')}>
+                {t('jobs.failed24h')} {jobCount(stats.failed, Number(stats.failuresPartial))}
+              </a>
+              {stats.lastKnown > 0 && (
+                <span className="muted">{t('views.known', { count: stats.lastKnown })}</span>
+              )}
+              {stats.unseen > 0 && (
+                <span className="muted">{t('views.absent', { count: stats.unseen })}</span>
+              )}
+              {(stats.incomplete || stats.failuresPartial) && (
+                <span className="muted">{t('views.partial')}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Panel>
+  );
+}
+
 /** Needs attention: each item can be dismissed; an empty list is one quiet line. */
-function AttentionSection({ ctx, issues }: { ctx: Ctx; issues: number }) {
+function AttentionSection({ ctx, issues, jobs }: { ctx: Ctx; issues: number; jobs: Job[] }) {
   const active = ctx.attention.filter((item) => !item.muted);
   const muted = ctx.attention.filter((item) => item.muted);
   const restore = muted.length > 0 && (
@@ -202,8 +255,8 @@ function AttentionSection({ ctx, issues }: { ctx: Ctx; issues: number }) {
   return (
     <Panel title={t('overview.attention')} id="attention" tabIndex={-1}>
       <ul className="attention">
-        {active.map((item) => (
-          <AttentionRow key={item.key} item={item} ctx={ctx} />
+        {active.map((item, i) => (
+          <AttentionRow key={item.key} item={item} ctx={ctx} jobs={i === 0 ? jobs : undefined} />
         ))}
       </ul>
       {restore}
@@ -211,7 +264,13 @@ function AttentionSection({ ctx, issues }: { ctx: Ctx; issues: number }) {
   );
 }
 
-function AttentionRow({ item, ctx }: { item: Attention; ctx: Ctx }) {
+function AttentionRow({ item, ctx, jobs }: { item: Attention; ctx: Ctx; jobs?: Job[] }) {
+  const affected =
+    jobs &&
+    item.action === 'diagnose' &&
+    ctx.data.summary.jobs.missing_source_ids.includes(item.subject.id)
+      ? jobs.filter((job) => job.source_id === item.subject.id)
+      : null;
   const labelId = useId();
   const title = attentionText(item, ctx.tools);
   const [busy, setBusy] = useState(false);
@@ -241,10 +300,23 @@ function AttentionRow({ item, ctx }: { item: Attention; ctx: Ctx }) {
   }
   return (
     <li>
-      {/* One line: what, then when. The cause, figures and times are in the detail it opens. */}
+      {/* Keep the original cause in the diagnosis. A stale job is not a failed job. */}
       <button className="attention-open" onClick={() => ctx.openAttention(item)}>
         <span className={`dot ${item.severity === 'error' ? 'red' : 'amber'}`} />
-        <strong id={labelId}>{title}</strong>
+        <span className="attention-title">
+          <strong id={labelId}>{title}</strong>
+          {affected && (
+            <span className="impact">
+              {affected.length
+                ? t(affected.length === 1 ? 'triage.lastJob' : 'triage.lastJobs', {
+                    name: affected[0].name,
+                    count: affected.length - 1,
+                  })
+                : t('triage.noSnapshot')}{' '}
+              <span className="accent-action">{t('triage.check')} →</span>
+            </span>
+          )}
+        </span>
         <span className="attention-age">
           <ClockText>
             {() =>
@@ -258,7 +330,8 @@ function AttentionRow({ item, ctx }: { item: Attention; ctx: Ctx }) {
         </span>
       </button>
       {/* A service fault cannot be dismissed; everything else has one control. */}
-      {item.mutable !== false &&
+      {!ctx.readOnly &&
+        item.mutable !== false &&
         (item.muted ? (
           <button
             className="button small quiet"
@@ -349,7 +422,7 @@ function GroupsTable({ ctx }: { ctx: Ctx }) {
       <Empty
         title={t('overview.sources.empty')}
         action={
-          ctx.demo ? undefined : (
+          ctx.demo || ctx.readOnly ? undefined : (
             <button className="button" onClick={() => ctx.configure()}>
               {t('source.add')}
             </button>

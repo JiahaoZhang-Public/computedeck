@@ -23,7 +23,7 @@ function TierTag({ tier }: { tier: string }) {
 function Command({ text, ctx }: { text: string; ctx: Ctx }) {
   return (
     <div className="command">
-      <code>{text}</code>
+      <code tabIndex={0}>{text}</code>
       <button
         className="icon-button"
         aria-label={t('common.copy')}

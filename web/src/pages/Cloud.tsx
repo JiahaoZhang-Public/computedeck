@@ -68,7 +68,7 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
       <div className="toolbar bare">
         <SearchBox ctx={ctx} placeholder={t('cloud.search')} />
         <GroupFilter ctx={ctx} options={clouds} allLabel={t('cloud.allPlatforms')} />
-        {!hasApiSource && !ctx.demo && (
+        {!hasApiSource && !ctx.demo && !ctx.readOnly && (
           <span className="toolbar-end">
             <button className="link" onClick={() => ctx.configure(undefined, { kind: 'cloud' })}>
               {t('cloud.connectApi')}
@@ -248,7 +248,7 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
           <Empty
             title={query || use !== 'all' ? t('cloud.empty.query') : t('cloud.empty')}
             action={
-              query || use !== 'all' || ctx.demo ? undefined : (
+              query || use !== 'all' || ctx.demo || ctx.readOnly ? undefined : (
                 <button className="button primary" onClick={ctx.addInstance}>
                   {t('cloud.add')}
                 </button>

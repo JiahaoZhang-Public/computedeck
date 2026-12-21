@@ -31,6 +31,9 @@ describe.each(['light', 'dark'] as const)('%s contrast', (theme) => {
       }
     }
     pairs.push(
+      ['chart-line', 'status-unknown-bg', 3],
+      ['brand-middle', 'bg-sunken', 3],
+      ['brand-base', 'bg-sunken', 3],
       ['hatch-edge', 'bg-sunken', 3],
       ['grid-others', 'ink', 3],
       ['fg-on-ink', 'ink', 4.5],

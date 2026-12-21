@@ -6,6 +6,8 @@ import {
   Monitor,
   Moon,
   PanelLeft,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -85,7 +87,30 @@ export function Frame({
   } = ctx;
   const pluginPages = pagesOf(plugins);
   const activePluginPage = pluginPages.find((item) => item.id === page);
-  const toolNav = enabledToolPages(tools);
+  const toolNav = [
+    ...enabledToolPages(tools).map((item) => ({ ...item, label: t(item.label) })),
+    ...pluginPages.map((item) => ({ ...item, label: labelText(item.label, locale) })),
+  ];
+  const [pins, setPins] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('computedeck.pins') ?? '[]');
+      return Array.isArray(saved) ? saved.filter((item) => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const pinned = toolNav.filter(({ id }) => pins.includes(id));
+  const activeTool = toolNav.find(({ id }) => id === page);
+  const pinLabel = t(pins.includes(page) ? 'nav.unpinTool' : 'nav.pinTool');
+  function togglePin() {
+    const next = pins.includes(page) ? pins.filter((id) => id !== page) : [...pins, page];
+    setPins(next);
+    try {
+      localStorage.setItem('computedeck.pins', JSON.stringify(next));
+    } catch {
+      // Storage can be disabled. The choice still applies to this session.
+    }
+  }
   const problems = data?.attention_count ?? data?.attention?.length ?? 0;
   const isDataPage = dataPages.includes(page);
   const collecting = !!data?.collecting?.length && !needsToken;
@@ -93,7 +118,9 @@ export function Frame({
   const unconfigured =
     !demo && !error && !needsToken && !!data && !data.sources.length && !data.instances.length;
   // Example mode is named once, beside the title; the control that leaves it is its own cross.
-  const exampleMode = demo && (
+  const exampleMode = ctx.readOnly ? (
+    <span>{t('viewer.label')}</span>
+  ) : (
     <>
       <span>{t('banner.demo')}</span>
       <button
@@ -109,14 +136,11 @@ export function Frame({
   const serviceText = needsToken
     ? t('token.title')
     : error
-      ? remote
-        ? t('service.remoteDown', { server: serverName })
-        : t('service.localDown')
+      ? t(remote ? 'service.remoteDown' : 'service.localDown')
       : data
-        ? remote
-          ? t('service.remoteUp', { server: serverName })
-          : t('service.localUp')
+        ? t(remote ? 'service.remoteUp' : 'service.localUp')
         : t('service.connecting');
+  const serviceTitle = remote ? `${serviceText} · ${serverName}` : serviceText;
   const pageActions: Partial<Record<Page, ReactNode>> = {
     sources: (
       <button className="button primary" aria-label={t('source.add')} onClick={() => configure()}>
@@ -174,12 +198,6 @@ export function Frame({
           <strong className="brand-name">
             Compute<b>Deck</b>
           </strong>
-          {/* Only a remote service needs naming; local is the default. */}
-          {remote && (
-            <span className="brand-mode" title={serverName}>
-              {serverName}
-            </span>
-          )}
         </div>
         <nav aria-label={t('nav.main')}>
           {navGroups.map((navGroup, index) => (
@@ -205,33 +223,20 @@ export function Frame({
               ))}
             </div>
           ))}
-          {toolNav.length + pluginPages.length > 0 && (
+          {toolNav.length > 0 && (
             <div className="nav-group">
-              <div className="nav-label">{t('nav.group.tools')}</div>
-              {toolNav.map(({ id, label, icon: Icon }) => (
+              <div className="nav-label">{t(pinned.length ? 'nav.pinned' : 'nav.group.tools')}</div>
+              {(pinned.length ? pinned : toolNav.slice(0, 3)).map(({ id, label, icon: Icon }) => (
                 <a
                   key={id}
                   href={routeHash(id)}
                   className={`nav-item ${page === id ? 'active' : ''}`}
                   aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? t(label) : undefined}
+                  title={collapsed ? label : undefined}
                   onClick={() => setSidebarOpen(false)}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{t(label)}</span>
-                </a>
-              ))}
-              {pluginPages.map(({ id, label, icon: Icon }) => (
-                <a
-                  key={id}
-                  href={routeHash(id)}
-                  className={`nav-item ${page === id ? 'active' : ''}`}
-                  aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? labelText(label, locale) : undefined}
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{labelText(label, locale)}</span>
+                  <span>{label}</span>
                 </a>
               ))}
             </div>
@@ -248,16 +253,19 @@ export function Frame({
             <settingsItem.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{t('nav.settings')}</span>
           </a>
-          <label className="demo-toggle">
-            <span>{t('nav.demo')}</span>
-            <input type="checkbox" role="switch" checked={demo} onChange={toggleDemo} />
-            <i aria-hidden="true" />
-          </label>
+          {!ctx.readOnly && (
+            <label className="demo-toggle">
+              <span>{t('nav.demo')}</span>
+              <input type="checkbox" role="switch" checked={demo} onChange={toggleDemo} />
+              <i aria-hidden="true" />
+            </label>
+          )}
           <ThemeSwitch />
           {/* Which service this page shows, and whether it answers. */}
-          <div className="service-state" title={collapsed ? serviceText : undefined}>
+          <div className="service-state" title={collapsed ? serviceTitle : undefined}>
             <span className={`dot ${error ? 'red' : data ? 'green' : ''}`} aria-hidden="true" />
             <span>{serviceText}</span>
+            {remote && <span className="service-host">{serverName}</span>}
           </div>
         </div>
       </aside>
@@ -275,12 +283,22 @@ export function Frame({
             {wide ? <PanelLeft size={18} aria-hidden="true" /> : <Menu size={18} />}
           </button>
           <h1>{title}</h1>
-          {demo && <div className="example-mode demo-banner">{exampleMode}</div>}
+          {(demo || ctx.readOnly) && <div className="example-mode demo-banner">{exampleMode}</div>}
           <div className="topbar-actions">
             {/* What this page offers comes first, so the search and the health mark that
                 follow never move from page to page. */}
             {/* Example mode keeps the one action that says how to connect; it refuses politely. */}
-            {(!demo || page === 'sources') && pageActions[page]}
+            {activeTool && (
+              <button
+                className="icon-button"
+                onClick={togglePin}
+                title={pinLabel}
+                aria-label={pinLabel}
+              >
+                {pins.includes(page) ? <PinOff size={16} /> : <Pin size={16} />}
+              </button>
+            )}
+            {!ctx.readOnly && (!demo || page === 'sources') && pageActions[page]}
             {isDataPage && !unconfigured && (
               <>
                 <button
@@ -288,9 +306,11 @@ export function Frame({
                   onClick={() => void refresh()}
                   disabled={refreshing || needsToken}
                   title={
-                    collecting
-                      ? t('health.collecting', { count: data!.collecting!.length })
-                      : t('topbar.refreshHint')
+                    ctx.readOnly
+                      ? t('viewer.reload')
+                      : collecting
+                        ? t('health.collecting', { count: data!.collecting!.length })
+                        : t('topbar.refreshHint')
                   }
                   aria-label={t('topbar.refresh')}
                 >
@@ -340,7 +360,9 @@ export function Frame({
           </div>
         )}
         {/* A phone's top bar has no room for it: the same label and cross on their own line. */}
-        {demo && <div className="example-mode example-mode-line">{exampleMode}</div>}
+        {(demo || ctx.readOnly) && (
+          <div className="example-mode example-mode-line">{exampleMode}</div>
+        )}
         {error && isDataPage && !needsToken && (
           <div className="banner red" role="alert">
             <TriangleAlert size={15} />
@@ -400,7 +422,7 @@ const themes: [Theme, typeof Sun][] = [
   ['dark', Moon],
 ];
 
-/** Light, dark or the system's choice: three icons, one pressed. */
+/** Name each appearance in the control, including on touch screens. */
 function ThemeSwitch() {
   const [theme, setTheme] = useState(readTheme);
   useEffect(() => {
@@ -415,10 +437,10 @@ function ThemeSwitch() {
           key={value}
           aria-pressed={theme === value}
           aria-label={t(`settings.theme.${value}`)}
-          title={t(`settings.theme.${value}`)}
           onClick={() => saveTheme(value)}
         >
-          <Icon size={15} aria-hidden="true" />
+          <Icon size={14} aria-hidden="true" />
+          {value === 'system' ? t('settings.theme.auto') : t(`settings.theme.${value}`)}
         </button>
       ))}
     </div>
@@ -447,7 +469,12 @@ function HealthPill({
   return (
     <button
       className={`health-pill health-${healthState.quiet ? 'quiet' : healthState.level}`}
-      onClick={() => setHealthOpen(true)}
+      onClick={(event) => {
+        // A pointer click on WebKit can leave the previous field focused. Make
+        // the native dialog and the layer stack agree on where Escape returns.
+        event.currentTarget.focus({ preventScroll: true });
+        setHealthOpen(true);
+      }}
       aria-label={t('health.accessible', {
         title: t('health.title'),
         status: healthDescription,

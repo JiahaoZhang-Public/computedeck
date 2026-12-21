@@ -81,7 +81,7 @@ function ToolTile({
         id={`tool-details-${tool.id}`}
         className="tool-tile-main"
         onClick={onOpen}
-        aria-label={t('toolbox.details', { name: localized(tool.name) })}
+        title={t('toolbox.details', { name: localized(tool.name) })}
       >
         <span className="tool-tile-text">
           <strong>{localized(tool.name)}</strong>
@@ -91,7 +91,7 @@ function ToolTile({
       <Switch
         checked={tool.enabled}
         name={localized(tool.name)}
-        disabled={ctx.demo || !!tool.rejected}
+        disabled={ctx.demo || !!ctx.readOnly || !!tool.rejected}
         label=""
         onChange={onToggle}
       />
@@ -165,14 +165,14 @@ function ToolDrawer({
             ) : (
               <button
                 className={`button ${tool.enabled ? '' : 'primary'}`}
-                disabled={ctx.demo}
+                disabled={ctx.demo || ctx.readOnly}
                 onClick={() => onToggle(!tool.enabled)}
               >
                 {tool.enabled ? t('toolbox.turnOff') : t('toolbox.turnOn')}
               </button>
             )}
             {tool.enabled && page && (
-              <a className="button" href={routeHash(page)} onClick={onClose}>
+              <a className="button" href={routeHash(page)}>
                 {t('toolbox.open', { name: localized(tool.name) })}
               </a>
             )}
@@ -242,7 +242,11 @@ function ToolDrawer({
               <button type="button" className="button" data-safe onClick={closeEdit}>
                 {t('common.cancel')}
               </button>
-              <button className="button" type="submit" disabled={saving || ctx.demo}>
+              <button
+                className="button"
+                type="submit"
+                disabled={saving || ctx.demo || ctx.readOnly}
+              >
                 {t('common.save')}
               </button>
             </footer>

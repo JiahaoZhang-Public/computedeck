@@ -1,7 +1,7 @@
 import { useSourceInFlight } from './sourceActions';
 import { ClockText } from './data/ClockText';
 import { collectionOverdue } from './health';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Ellipsis, X } from 'lucide-react';
 import { ConnectionChecks } from './ConnectionChecks';
 import { useConfirm } from './layers/useConfirm';
@@ -13,7 +13,7 @@ import { sourceFailure } from './sourceHelp';
 import { NextStepLine } from './ui/NextStepLine';
 import { LazyMenuButton } from './pages/LazyMenu';
 import { Status } from './ui';
-import type { CollectionNode, DriverInfo, Source } from './types';
+import type { CollectionNode, DriverInfo, Job, Source } from './types';
 
 /**
  * A source's detail, with the same anatomy as a job's: the name and its state, one action row,
@@ -22,6 +22,9 @@ import type { CollectionNode, DriverInfo, Source } from './types';
  */
 export function SourceDiagnosis({
   source,
+  offline,
+  observedJobs = [],
+  viewOnly = false,
   demo,
   drivers,
   nodes = [],
@@ -36,6 +39,9 @@ export function SourceDiagnosis({
   close,
 }: {
   source: Source;
+  offline?: ReactNode;
+  observedJobs?: Job[];
+  viewOnly?: boolean;
   demo: boolean;
   drivers: DriverInfo[];
   nodes?: CollectionNode[];
@@ -63,7 +69,17 @@ export function SourceDiagnosis({
   const primary = primaryField(info);
   const reference = primary ? fieldValue(source, primary.key) : '';
   const route = nodes.find((node) => node.id === source.node);
-  const busy = active || !!inFlight[source.id];
+  const busy = active || !!inFlight[source.id] || !!offline;
+  const origin = server || t('connection.client');
+  const executor = route && route.mode !== 'jump' ? route.name : origin;
+  const path = [
+    server && t('connection.client'),
+    origin,
+    source.node && (route?.name ?? source.node),
+    source.name,
+  ]
+    .filter(Boolean)
+    .join(' → ');
   const step = sourceFailure(source, nodes, server)?.step;
   const menu = [
     ...(collect
@@ -135,21 +151,32 @@ export function SourceDiagnosis({
         )}
       </header>
       <div className="drawer-body">
-        <div className="drawer-actions">
-          <button
-            className="button primary"
-            disabled={busy}
-            onClick={() => (demo ? setReadOnly(true) : setCheck(check + 1))}
-          >
-            {t('sources.testConnection')}
-          </button>
-          {menu.length > 0 && (
-            <LazyMenuButton className="icon-button" aria-label={t('drawer.more')} items={menu}>
-              <Ellipsis size={16} />
-            </LazyMenuButton>
+        {!viewOnly && (
+          <div className="drawer-actions">
+            <button
+              className="button primary"
+              disabled={busy}
+              onClick={() => (demo ? setReadOnly(true) : setCheck(check + 1))}
+            >
+              {t('sources.testConnection')}
+            </button>
+            {menu.length > 0 && (
+              <LazyMenuButton className="icon-button" aria-label={t('drawer.more')} items={menu}>
+                <Ellipsis size={16} />
+              </LazyMenuButton>
+            )}
+          </div>
+        )}
+        {confirmation}
+        {offline}
+        <div className="collection-path">
+          <strong>{t('connection.path')}</strong>
+          <p>{path}</p>
+          <span className="muted">{t('connection.checkedOn', { name: executor })}</span>
+          {route?.status === 'error' && (
+            <p className="red-text">{t('connection.nodeFailed', { name: route.name })}</p>
           )}
         </div>
-        {confirmation}
         {readOnly && (
           <p className="panel-note" role="status">
             {t('toast.demoReadOnly')}
@@ -160,6 +187,8 @@ export function SourceDiagnosis({
             const why =
               formatMessage(source.error) ||
               (collectionOverdue(source.next_due_at, active) ? t('health.overdueReason') : '');
+            if (!why && source.stale)
+              return <p className="callout amber">{t('connection.stale')}</p>;
             return (
               why && (
                 <div className="callout red">
@@ -175,6 +204,25 @@ export function SourceDiagnosis({
             );
           }}
         </ClockText>
+        {source.enabled && !source.last_success && !source.error && (
+          <p className="panel-note">{t('connection.neverCollected')}</p>
+        )}
+        {observedJobs.length > 0 && (
+          <section className="source-reads">
+            <h3>{t('connection.inspector')}</h3>
+            <p className="muted">{t('connection.waitFresh')}</p>
+            <div className="toolbar bare">
+              {observedJobs.slice(0, 3).map((job) => (
+                <a key={job.id} className="link" href={'#/jobs?job=' + encodeURIComponent(job.id)}>
+                  {job.name}
+                </a>
+              ))}
+              {observedJobs.length > 3 && (
+                <span>{t('connection.otherJobs', { count: observedJobs.length - 3 })}</span>
+              )}
+            </div>
+          </section>
+        )}
         {source.warnings
           ?.filter(
             (warning) =>

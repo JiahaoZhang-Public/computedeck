@@ -5,6 +5,7 @@ import type { DeckEvent, Instance, Job, Source, SSHConfig } from '../types';
 import type { SourcePreset } from '../forms';
 import type { Ctx } from '../pages/shared';
 import { snoozeItems } from '../pages/snooze';
+import { dateTime, listedJobs } from '../domain';
 import { groupLabel } from '../groups';
 import type { computeHealth } from '../health';
 import { HealthPanel } from '../HealthPanel';
@@ -97,6 +98,17 @@ export function Layers({
       (row) => params.get(row.dataset.detailKey!) === row.dataset.detailId,
     ) ?? null;
   const detailCtx = data ? { ...ctx, data } : null;
+  const offline =
+    ctx.disconnected && data ? (
+      <p className="callout amber" role="status">
+        {data.updated_at
+          ? t('connection.cached', { time: dateTime(data.updated_at) })
+          : t('connection.unreachable')}{' '}
+        <button className="link" onClick={() => void ctx.reload()}>
+          {t('common.retry')}
+        </button>
+      </p>
+    ) : null;
   const diagnosisSource =
     modal?.kind === 'diagnosis'
       ? data?.sources.find((source) => source.id === modal.sourceId)
@@ -119,7 +131,7 @@ export function Layers({
             configure(source);
           }}
           addSource={
-            !demo && !needsToken && data && data.sources.length === 0
+            !demo && !ctx.readOnly && !needsToken && data && data.sources.length === 0
               ? () => {
                   setHealthOpen(false);
                   configure();
@@ -157,7 +169,18 @@ export function Layers({
               </span>
               <div className="drawer-title">
                 <h2 id="detail-title">{detail.item.name}</h2>
-                {detail.kind !== 'array' && <Status state={detail.item.state} />}
+                {detail.kind !== 'array' &&
+                  (ctx.disconnected ||
+                  (detail.kind === 'job' &&
+                    !detail.event &&
+                    !detail.item.end &&
+                    detailCtx.data.summary.jobs.missing_source_ids.includes(
+                      detail.item.source_id,
+                    )) ? (
+                    <Status state="stale" label={t('display.lastKnown')} />
+                  ) : (
+                    <Status state={detail.item.state} />
+                  ))}
               </div>
               <div className="drawer-chips">
                 {(() => {
@@ -186,6 +209,7 @@ export function Layers({
               <X size={16} />
             </button>
           </header>
+          {offline}
           {detail.kind === 'array' ? (
             <ArrayDetail key={detail.item.id} jobs={detail.item.jobs} ctx={detailCtx} />
           ) : detail.kind === 'job' ? (
@@ -242,6 +266,13 @@ export function Layers({
               <SourceDiagnosis
                 key={diagnosisSource.id}
                 source={diagnosisSource}
+                viewOnly={ctx.readOnly}
+                offline={offline}
+                observedJobs={
+                  data && data.summary.jobs.missing_source_ids.includes(diagnosisSource.id)
+                    ? listedJobs(data).jobs.filter((job) => job.source_id === diagnosisSource.id)
+                    : []
+                }
                 configure={() => configure(diagnosisSource)}
                 addLogin={
                   diagnosisSource.kind === 'cluster'

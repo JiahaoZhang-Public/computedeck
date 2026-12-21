@@ -223,3 +223,26 @@ it('reports streaming checks across chunk boundaries and requires completion', a
     api('/sources/example/check', {}, 'POST', { onRows, signal: controller.signal }),
   ).rejects.toThrow(t('sources.checkInterrupted'));
 });
+
+it('keeps a read-only viewer live while rejecting writes and uploads before fetch', async () => {
+  window.history.replaceState(null, '', '/?remote=1&readonly=1');
+  const calls = stubFetch(new Response('{"mode":"live"}'));
+  await expect(api('/refresh', {})).rejects.toThrow(t('viewer.noChanges'));
+  await expect(api('/plugins/example/action', {}, 'PUT')).rejects.toThrow(t('viewer.noChanges'));
+  await expect(upload('/plugins/chat/attachments', new Blob(['file']))).rejects.toThrow(
+    t('viewer.noChanges'),
+  );
+  expect(calls).toHaveLength(0);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  try {
+    await expect(api('/dashboard?demo=false')).resolves.toEqual({ mode: 'live' });
+    expect(calls).toHaveLength(1);
+    const reads = stubFetch(new Response('{"rows":[]}'));
+    await expect(api('/plugins/example')).resolves.toEqual({ rows: [] });
+    expect(reads).toHaveLength(1);
+    await expect(api('/plugins/example/update', {})).rejects.toThrow(t('viewer.noChanges'));
+    expect(reads).toHaveLength(1);
+  } finally {
+    hidden.mockRestore();
+  }
+});

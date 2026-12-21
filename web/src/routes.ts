@@ -1,5 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
+/** The host must enforce access independently of the viewer's presentation mode. */
+export function readOnlyView() {
+  return (
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('readonly') === '1'
+  );
+}
+
 export const corePages = [
   'overview',
   'plan',
