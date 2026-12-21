@@ -68,7 +68,7 @@ a:hover {
   text-decoration: underline;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 /* A heading or section takes focus so reading continues from it; it is not a control. */
@@ -162,7 +162,6 @@ kbd,
 .brand-base {
   fill: var(--brand-base);
 }
-/* The active link shares the accent with the selection in the main view. */
 .nav-group + .nav-group {
   margin-top: 16px;
 }
@@ -243,7 +242,7 @@ kbd,
   transform: translateX(10px);
 }
 .demo-toggle input:focus-visible + i {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .service-state {
@@ -287,7 +286,7 @@ kbd,
 }
 .theme-switch button[aria-pressed='true'] {
   background: var(--bg-selected);
-  color: var(--accent-text);
+  color: var(--text);
 }
 .main {
   margin-left: var(--sidebar-width);
@@ -572,8 +571,8 @@ kbd,
 }
 :is(.page-tabs, .toolbar) .chips button.active {
   border-color: transparent;
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--bg-selected);
+  color: var(--text);
 }
 :is(.page-tabs, .toolbar) .chips button.active span {
   color: inherit;
@@ -845,7 +844,7 @@ form > .form-error {
 .chips button.active {
   color: var(--text);
   font-weight: 600;
-  border-color: var(--accent);
+  border-color: var(--focus-ring);
 }
 .chips button span {
   color: var(--text-3);
@@ -875,7 +874,7 @@ form > .form-error {
   background: repeating-linear-gradient(135deg, var(--gray-soft) 0 4px, transparent 4px 8px);
 }
 .capacity-bar .allocated {
-  background: var(--accent);
+  background: var(--chart-line);
 }
 .capacity-bar .free {
   background: var(--gray-soft);
@@ -1139,7 +1138,7 @@ button.partial:is(:hover, :focus-visible) > span {
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: var(--accent);
+  background: var(--chart-line);
 }
 .meter.unknown .meter-track {
   background: repeating-linear-gradient(135deg, var(--gray-soft) 0 4px, transparent 4px 8px);
@@ -1754,7 +1753,7 @@ button.partial:is(:hover, :focus-visible) > span {
 }
 .type-card:hover,
 .type-card:focus-visible {
-  border-color: var(--accent);
+  border-color: var(--focus-ring);
 }
 .type-card svg {
   color: var(--accent-text);
@@ -2292,7 +2291,7 @@ button.partial:is(:hover, :focus-visible) > span {
   transform: translateX(12px);
 }
 .switch input:focus-visible + i {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .switch.disabled {
@@ -2475,8 +2474,8 @@ td.wrap {
   background: var(--surface-2);
 }
 .chat-channels button.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--bg-selected);
+  color: var(--text);
   font-weight: 600;
 }
 .chat-channels small {
@@ -2631,7 +2630,7 @@ td.wrap {
   border-radius: 10px;
 }
 .tool-tile-main:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .tool-tile-text {
@@ -2918,7 +2917,7 @@ td.wrap {
   }
   /* The selected card is one block too. */
   .table.stack-on-phone tr.selected {
-    background: var(--accent-soft);
+    background: var(--bg-selected);
   }
   .table.stack-on-phone tr.selected td {
     background: none;
@@ -2978,7 +2977,7 @@ td.wrap {
   white-space: normal;
 }
 .table tr.selected td {
-  background: var(--accent-soft);
+  background: var(--bg-selected);
 }
 
 .sr-only {
@@ -3251,16 +3250,16 @@ td.wrap {
 .ranked-track {
   height: 8px;
   border-radius: 4px;
-  background: var(--border);
+  background: var(--gray-soft);
   overflow: hidden;
 }
 .ranked-track.partial {
-  background: repeating-linear-gradient(135deg, var(--border) 0 3px, transparent 3px 6px);
+  background: repeating-linear-gradient(135deg, var(--gray-soft) 0 3px, transparent 3px 6px);
 }
 .ranked-track i {
   display: block;
   height: 100%;
-  background: var(--accent);
+  background: var(--chart-line);
 }
 .ranked-value {
   font-variant-numeric: tabular-nums;
@@ -3393,12 +3392,7 @@ summary.event-row .event-name::after {
   border-radius: var(--r-pop);
   /* One wash, in the accent: a status colour here would read as a warning. */
   background:
-    radial-gradient(
-      80% 120% at 100% 0%,
-      color-mix(in oklab, var(--accent) 16%, var(--surface)) 0%,
-      transparent 60%
-    ),
-    var(--surface);
+    radial-gradient(80% 120% at 100% 0%, var(--accent-bg) 0%, transparent 60%), var(--surface);
 }
 /* Each way to start is one row to press: what it is, what it covers, and that it opens. */
 .setup-cards .type-card {
@@ -3426,7 +3420,7 @@ summary.event-row .event-name::after {
 
 /* ---------- Shell: sections, rail, search, phone tabs ---------- */
 
-/* The sidebar names its sections, and the current page takes the accent. */
+/* The selected page uses the same neutral highlight as the filter controls. */
 .nav-label {
   padding: 0 10px 4px;
   color: var(--text-3);
@@ -3434,15 +3428,15 @@ summary.event-row .event-name::after {
   font-weight: 500;
 }
 .nav-item.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--sidebar-active);
+  color: var(--text);
   font-weight: 500;
 }
 .nav-item.active svg {
   color: inherit;
 }
 .table tr.selected td:first-child {
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent-text);
 }
 .sidebar-toggle {
   margin-left: -8px;

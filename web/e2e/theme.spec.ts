@@ -152,6 +152,28 @@ for (const more of [false, true]) {
   });
 }
 
+test('the stack, selected controls and GPU bars follow the system palette', async ({ page }) => {
+  await page.goto('/?demo=true#/resources');
+  await ready(page);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const color = await computedColors(page);
+    for (const layer of ['top', 'middle', 'base']) {
+      await expect(page.locator(`.brand .brand-${layer}`)).toHaveCSS(
+        'fill',
+        color[`--brand-${layer}`],
+      );
+    }
+    for (const selector of ['.nav-item.active', 'main .chips button.active']) {
+      await expect(page.locator(selector)).toHaveCSS('background-color', color['--bg-selected']);
+    }
+    await expect(page.locator('.capacity-bar .allocated').first()).toHaveCSS(
+      'background-color',
+      color['--chart-line'],
+    );
+  }
+});
+
 test('theme and table density persist, system follows the OS, forms keep their height', async ({
   page,
 }) => {

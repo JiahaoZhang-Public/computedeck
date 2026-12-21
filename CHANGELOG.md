@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Give light and dark mode a neutral canvas, grey selections and blue links, focus rings and GPU meters. The stack mark uses cyan and blue in both modes.
 - Scan Recent activity by job, source or node, status and time. Expand a batch without shifting the other columns. Narrow panels use two lines, and observed times stay labelled.
 - Use native Mac fonts throughout the interface. The sidebar shows the full remote service name below its connection status.
 - Use a read-only viewer to inspect the current snapshot and save local views. Refresh reads existing observations without triggering collection. Plugins can use the optional `readOnly` flag.
