@@ -196,12 +196,10 @@ function ActivityRow({
   const content = (
     <>
       <span className="event-name">{text}</span>
-      <span className="event-facts">
-        <span className="event-location">{location}</span>
-        <span className={`event-state ${tone}`}>
-          <span className={`dot ${tone}`} />
-          {state}
-        </span>
+      <span className="event-location">{location}</span>
+      <span className={`event-state ${tone}`}>
+        <span className={`dot ${tone}`} />
+        {state}
       </span>
       <ClockText>
         {() => (

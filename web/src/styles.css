@@ -2192,9 +2192,6 @@ button.partial:is(:hover, :focus-visible) > span {
   align-items: center;
   gap: 7px;
 }
-.event-facts {
-  display: contents;
-}
 .event-location,
 .event-state {
   color: var(--text-2);
@@ -2207,7 +2204,8 @@ button.partial:is(:hover, :focus-visible) > span {
   font: var(--type-small);
   font-variant-numeric: tabular-nums;
   text-align: end;
-  word-break: keep-all;
+  overflow-wrap: normal;
+  text-wrap: balance;
 }
 .activity summary {
   cursor: pointer;
@@ -2227,21 +2225,20 @@ button.partial:is(:hover, :focus-visible) > span {
     border: 0;
   }
   .activity .event-row {
-    grid-template-columns: minmax(0, 1fr) fit-content(44%);
+    grid-template-columns: minmax(0, 1fr) fit-content(46%);
+    align-items: start;
     padding-block: 10px;
     column-gap: 10px;
   }
-  .event-facts {
-    grid-column: 1 / -1;
-    justify-content: space-between;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 12px;
+  .event-location,
+  .event-state {
     font: var(--type-small);
+  }
+  .event-state {
+    justify-self: end;
   }
   .activity time {
     grid-area: 1 / 2;
-    align-self: start;
   }
 }
 .failure-explanation code {
