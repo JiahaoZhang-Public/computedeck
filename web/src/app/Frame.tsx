@@ -430,7 +430,7 @@ const themes: [Theme, typeof Sun][] = [
   ['dark', Moon],
 ];
 
-/** Light, dark or the system's choice: three icons, one pressed. */
+/** Name each appearance in the control, including on touch screens. */
 function ThemeSwitch() {
   const [theme, setTheme] = useState(readTheme);
   useEffect(() => {
@@ -445,10 +445,10 @@ function ThemeSwitch() {
           key={value}
           aria-pressed={theme === value}
           aria-label={t(`settings.theme.${value}`)}
-          title={t(`settings.theme.${value}`)}
           onClick={() => saveTheme(value)}
         >
-          <Icon size={15} aria-hidden="true" />
+          <Icon size={14} aria-hidden="true" />
+          {value === 'system' ? t('settings.theme.auto') : t(`settings.theme.${value}`)}
         </button>
       ))}
     </div>

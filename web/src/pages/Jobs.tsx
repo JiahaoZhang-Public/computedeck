@@ -201,7 +201,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
             </select>
           )}
           <span className="toolbar-end">
-            <button className="button small" onClick={() => setEditing(true)}>
+            <button className="button" onClick={() => setEditing(true)}>
               {view ? <Pencil size={14} /> : <Bookmark size={14} />}
               {t(view ? 'views.edit' : 'views.save')}
             </button>

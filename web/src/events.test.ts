@@ -5,6 +5,8 @@ import {
   eventTone,
   OUTCOME_LABELS,
   activityEvents,
+  activityJob,
+  activityTime,
   eventTimeTitle,
   eventTimeText,
 } from './events';
@@ -512,3 +514,52 @@ it.each(['en', 'zh-CN'] as const)(
     setLocale('en');
   },
 );
+
+describe.each(['en', 'zh-CN'] as const)('activity columns in %s', (language) => {
+  afterEach(() => {
+    vi.useRealTimers();
+    setLocale('en');
+  });
+
+  it('labels readings but uses the same clock for actual starts and ends', () => {
+    setLocale(language);
+    vi.useFakeTimers();
+    const instant = new Date(2026, 0, 15, 14, 2);
+    vi.setSystemTime(instant);
+    const at = instant.toISOString();
+    const reading = event('job.finished', { observed_at: at });
+    expect(activityTime(event('job.finished', { ended_at: at }))).toBe('14:02');
+    expect(activityTime(event('job.started', { started_at: at }))).toBe('14:02');
+    expect(activityTime(reading)).toBe(t('event.observedShort', { time: '14:02' }));
+    expect(eventTimeTitle(reading)).toContain(t('event.observedTime'));
+  });
+
+  it('represents every outcome without assigning the first node to the batch', () => {
+    setLocale(language);
+    const first = event('job.finished', {
+      job: { name: 'sweep', node: 'gpu-a' },
+      outcome: 'completed',
+    });
+    const group = {
+      count: 3,
+      ids: [1, 2, 3],
+      first_at: first.at,
+      last_at: first.at,
+      events: [first],
+      names: [
+        { name: 'sweep', count: 2 },
+        { name: 'baseline', count: 1 },
+      ],
+      outcomes: { completed: 2, failed: 1 },
+      observed_time: true,
+    };
+    const batch = { ...first, group };
+    const row = activityJob(batch)!;
+    expect(row.name).toBe(t('activity.jobBatch', { name: 'sweep', count: 3 }));
+    expect(row.node).toBeNull();
+    expect(row.state).toBe(`1 ${t('event.outcome.failed')} · 2 ${t('event.outcome.completed')}`);
+    expect(activityTime(batch)).toBe(t('event.observedShort', { time: dateTime(first.at) }));
+    expect(eventTimeTitle(batch)).toContain(t('event.observedTime'));
+    expect(activityJob(first)?.node).toBe('gpu-a');
+  });
+});

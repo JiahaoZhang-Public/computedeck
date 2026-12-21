@@ -275,18 +275,20 @@ kbd,
 .theme-switch {
   display: inline-flex;
   gap: 2px;
-  width: fit-content;
-  margin: 4px 8px;
-  padding: 2px;
+  margin: 4px 6px;
+  padding: 3px;
   border-radius: var(--r-pill);
   background: var(--bg-canvas);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 .theme-switch button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 26px;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  font: var(--type-small);
   border-radius: var(--r-pill);
   color: var(--text-2);
 }
@@ -295,7 +297,7 @@ kbd,
 }
 .theme-switch button[aria-pressed='true'] {
   background: var(--bg-selected);
-  color: var(--text);
+  color: var(--accent-text);
 }
 .main {
   margin-left: var(--sidebar-width);
@@ -492,14 +494,15 @@ kbd,
   gap: 2px;
   flex: none;
   height: 28px;
-  padding: 0 2px 0 10px;
+  padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-pill);
   color: var(--text-2);
   font-size: 13px;
   white-space: nowrap;
 }
-.example-mode .icon-button {
+.demo-banner .icon-button {
+  margin-right: -8px;
   width: 24px;
   height: 24px;
 }
@@ -527,11 +530,11 @@ kbd,
 }
 
 .content {
-  padding: 22px 28px 56px;
+  padding: 24px 28px 56px;
   max-width: 1280px;
   margin-inline: auto;
   display: grid;
-  gap: 22px;
+  gap: 24px;
   align-content: start;
 }
 .loading {
@@ -555,7 +558,7 @@ kbd,
 /* Views of a list are a row of pills under the title, each with its count. */
 .page-tabs {
   min-width: 0;
-  margin-bottom: -16px;
+  margin-bottom: -12px;
 }
 :is(.page-tabs, .toolbar) .chips {
   max-width: 100%;
@@ -1241,7 +1244,7 @@ button.partial:is(:hover, :focus-visible) > span {
 }
 .attention .impact {
   display: block;
-  margin-top: 5px;
+  margin-top: 4px;
   font: var(--type-small);
   color: var(--text-2);
 }
@@ -1344,7 +1347,7 @@ button.partial:is(:hover, :focus-visible) > span {
 /* An opened activity row reads as a short list: labels in one column, values beside them. */
 .activity-details .kv > div {
   display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
+  grid-template-columns: 34% minmax(0, 1fr);
 }
 .activity-details .kv dd {
   text-align: left;
@@ -1623,12 +1626,23 @@ button.partial:is(:hover, :focus-visible) > span {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
-  font-size: 18px;
+  font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.drawer-panel .figures {
+  grid-template-columns: minmax(0, 1fr);
+}
+.drawer-panel .figures > div {
+  display: grid;
+  grid-template-columns: 36% minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+}
 .figures .tag {
   font-weight: 400;
+  line-height: 18px;
 }
 .drawer-section {
   display: grid;
@@ -2127,109 +2141,112 @@ button.partial:is(:hover, :focus-visible) > span {
 
 /* ---------- Activity ---------- */
 
+[data-density='compact'] .activity {
+  --row-h: 36px;
+}
 .activity {
+  container-type: inline-size;
   list-style: none;
-  margin: 0;
-  padding: 4px 0;
-}
-.activity li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 7px 16px;
-  font-size: 14px;
-}
-.activity-job {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-.activity a.activity-job {
-  text-decoration: none;
-}
-.activity-job:hover .grow {
-  text-decoration: underline;
-}
-.failure-explanation code {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .activity li + li {
   border-top: 1px solid var(--border);
 }
-.activity .dot {
-  flex: none;
-  transform: translateY(-1px);
+.activity .event-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24% 18% 18%;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  min-height: calc(var(--row-h) - 1px);
+  padding: 8px 16px;
+  text-align: start;
+  text-decoration: none;
+  overflow-wrap: anywhere;
 }
-.activity time {
+.activity .event-head {
+  min-height: 36px;
   color: var(--text-3);
-  font-size: 13px;
-  text-align: right;
+  font: 500 13px/20px var(--font);
+  background: var(--bg-sunken);
+}
+.event-head :last-child {
+  text-align: end;
+}
+.activity-job:hover,
+.activity summary:hover,
+.activity details[open] > summary {
+  background: var(--surface-hover);
+}
+.activity .event-row:focus-visible {
+  outline-offset: -2px;
+}
+.event-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-weight: 500;
+  word-break: keep-all;
+}
+.event-state {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.event-facts {
+  display: contents;
+}
+.event-location,
+.event-state {
+  color: var(--text-2);
+}
+.event-state.red {
+  color: var(--red);
 }
 .activity time {
-  flex: none;
-  max-width: 40%;
-  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font: var(--type-small);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  word-break: keep-all;
 }
-
-.activity .grow {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.activity summary {
+  cursor: pointer;
 }
-/* The chevron leads an expandable row; its dot, words and time follow as on any other row. */
-.activity-group summary::before {
-  align-self: center;
+.activity .activity {
+  box-shadow: inset 3px 0 var(--border);
 }
-.activity .activity-group {
-  display: block;
-  padding: 0;
+.activity .activity .event-name {
+  padding-left: 18px;
+  font-weight: 400;
 }
-/* A phone gives the sentence its own line; where and when sit under it. */
-@media (max-width: 560px) {
-  .activity li,
-  .activity-job,
-  .activity-group summary {
+@container (max-width: 700px) {
+  .activity .event-head {
+    display: none;
+  }
+  .activity .event-head + li {
+    border: 0;
+  }
+  .activity .event-row {
+    grid-template-columns: minmax(0, 1fr) fit-content(44%);
+    padding-block: 10px;
+    column-gap: 10px;
+  }
+  .event-facts {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    display: flex;
     flex-wrap: wrap;
-    row-gap: 2px;
-  }
-  .activity .grow {
-    flex: 1 1 calc(100% - 18px);
-  }
-  .activity-group summary .grow {
-    flex-basis: calc(100% - 48px);
-  }
-  .activity .grow + time {
-    margin-left: 18px;
+    gap: 0 12px;
+    font: var(--type-small);
   }
   .activity time {
-    max-width: none;
-    text-align: left;
+    grid-area: 1 / 2;
+    align-self: start;
   }
 }
-.activity-group details {
-  width: 100%;
-}
-.activity-group details > .activity {
-  margin: 0 0 6px 18px;
-  border-left: 1px solid var(--border);
-}
-.activity-group summary {
-  position: relative;
-  display: flex;
-  list-style: none;
-  align-items: baseline;
-  gap: 10px;
-  padding: 7px 16px;
-  cursor: pointer;
+.failure-explanation code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Toolbox ---------- */
@@ -3057,13 +3074,13 @@ td.wrap {
   max-width: 100%;
 }
 .activity-day {
-  margin: 16px 4px 8px;
+  margin: 8px 0;
   font-size: 14px;
   color: var(--text-3);
 }
 .activity-details {
   max-width: 560px;
-  padding: 12px 16px 12px 20px;
+  padding: 12px 16px;
   overflow-wrap: anywhere;
 }
 .activity-details .kv {
@@ -3315,7 +3332,6 @@ td.wrap {
   font-size: 16px;
   line-height: 24px;
   font-weight: 600;
-  letter-spacing: -0.01em;
 }
 .topbar h1 {
   font-size: 20px;
@@ -3352,7 +3368,8 @@ details > summary {
 details > summary::-webkit-details-marker {
   display: none;
 }
-details > summary::before,
+details > summary:not(.event-row)::before,
+summary.event-row .event-name::after,
 .fold-row .with-mark::before {
   content: '';
   flex: none;
@@ -3365,8 +3382,12 @@ details > summary::before,
   transition: transform var(--dur-fast);
 }
 details[open] > summary::before,
+details[open] > summary .event-name::after,
 .fold-row[aria-expanded='true'] .with-mark::before {
   transform: rotate(45deg);
+}
+summary.event-row .event-name::after {
+  margin-left: 8px;
 }
 
 /* ---------- Answer cards ---------- */
@@ -3625,7 +3646,7 @@ details[open] > summary::before,
 .overview-main,
 .overview-side {
   display: grid;
-  gap: 22px;
+  gap: 24px;
   align-content: start;
   min-width: 0;
 }

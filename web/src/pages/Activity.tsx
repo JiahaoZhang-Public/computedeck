@@ -5,15 +5,16 @@ import { useVisibleInterval } from '../useVisibleInterval';
 import type { DeckEvent, Source, Tool } from '../types';
 import { api } from '../api';
 import { formatMessage, localized, t } from '../i18n';
-import { dateTime, relativeTime, formatDate } from '../format';
+import { dateTime, formatDate } from '../format';
 import {
   activityEvents,
+  activityJob,
+  activityTime,
   changeFieldLabel,
   eventJob,
   eventText,
   eventTone,
   eventTimeTitle,
-  eventTimeText,
 } from '../events';
 import { Chips, Panel } from '../ui';
 import { routeHash } from '../routes';
@@ -111,6 +112,14 @@ export function ActivityPanel({
       {error && <ActivityError retry={load} />}
       {events?.length ? (
         <ul className="activity">
+          {category === 'jobs' && (
+            <li className="event-row event-head" aria-hidden="true">
+              <span>{t('jobs.col.job')}</span>
+              <span>{t('activity.location')}</span>
+              <span>{t('jobs.col.state')}</span>
+              <span>{t('jobs.col.timing')}</span>
+            </li>
+          )}
           {events.map((event) => (
             <ActivityRow
               key={event.id}
@@ -149,29 +158,65 @@ function ActivityRow({
     event.type === 'change.source' && event.data.action !== 'removed'
       ? sources.find((source) => source.id === event.data.subject_id)
       : undefined;
-  const text = eventText(
-    tool ? { ...event, data: { ...event.data, name: localized(tool.name) } } : event,
-  );
-  // A known end reads like every other row ("2 h ago"), with the clock time as its tooltip.
-  // Only a time that was not observed exactly keeps its words ("between 12:09 and 13:08").
-  const ended = !event.group && event.type === 'job.finished' ? event.data.ended_at : null;
+  const job = activityJob(event);
+  const origin =
+    event.data.source_name ?? sources.find((item) => item.id === event.source_id)?.name;
+  const tone = eventTone(event);
+  let text: string;
+  let location: string | undefined;
+  let state: string;
+  if (job) {
+    text = job.name;
+    location = [origin, job.node].filter(Boolean).join(' · ');
+    state = job.state;
+  } else if (
+    !event.group &&
+    (event.type === 'source.failed' || event.type === 'source.recovered')
+  ) {
+    text = origin || event.source_id || t('event.source');
+    location = event.data.username || event.data.driver;
+    state = t(
+      event.type === 'source.failed' ? 'activity.collectionFailed' : 'activity.collectionRestored',
+    );
+  } else {
+    text = eventText(
+      tool ? { ...event, data: { ...event.data, name: localized(tool.name) } } : event,
+    );
+    location = event.data.username;
+    state = t(
+      event.type.startsWith('change.')
+        ? 'activity.filter.changes'
+        : event.type.endsWith('.gap')
+          ? 'activity.filter.gaps'
+          : event.type.startsWith('source.')
+            ? 'activity.filter.sources'
+            : 'activity.filter.plugins',
+    );
+  }
   const content = (
     <>
-      <span className={`dot ${eventTone(event)}`} />
-      <span className="grow">{text}</span>
-      {/* One line: what happened and when. Where, outcomes and changed fields are in the details. */}
-      <time dateTime={event.at} title={eventTimeTitle(event)}>
-        <ClockText>
-          {() => (ended ? relativeTime(ended) : (eventTimeText(event) ?? relativeTime(event.at)))}
-        </ClockText>
-      </time>
+      <span className="event-name">{text}</span>
+      <span className="event-facts">
+        <span className="event-location">{location}</span>
+        <span className={`event-state ${tone}`}>
+          <span className={`dot ${tone}`} />
+          {state}
+        </span>
+      </span>
+      <ClockText>
+        {() => (
+          <time dateTime={event.at} title={eventTimeTitle(event)}>
+            {activityTime(event)}
+          </time>
+        )}
+      </ClockText>
     </>
   );
   if (!event.group && ctx)
     return (
       <li className="activity-group">
         <details>
-          <summary>{content}</summary>
+          <summary className="event-row">{content}</summary>
           <EventDetails event={event} ctx={ctx} />
         </details>
       </li>
@@ -180,22 +225,22 @@ function ActivityRow({
     return (
       <li>
         {onOpen && eventJob(event) ? (
-          <button className="activity-job" onClick={() => onOpen(event)}>
+          <button className="activity-job event-row" onClick={() => onOpen(event)}>
             {content}
           </button>
         ) : source ? (
-          <a className="activity-job" href={routeHash('sources', source.cluster_id)}>
+          <a className="activity-job event-row" href={routeHash('sources', source.cluster_id)}>
             {content}
           </a>
         ) : (
-          content
+          <div className="event-row">{content}</div>
         )}
       </li>
     );
   return (
     <li className="activity-group">
       <details>
-        <summary>{content}</summary>
+        <summary className="event-row">{content}</summary>
         <ul className="activity">
           {event.group.events.map((child) => (
             <ActivityRow
@@ -208,7 +253,9 @@ function ActivityRow({
             />
           ))}
           {event.group.count > event.group.events.length && (
-            <li>{t('event.more', { count: event.group.count - event.group.events.length })}</li>
+            <li className="panel-note">
+              {t('event.more', { count: event.group.count - event.group.events.length })}
+            </li>
           )}
         </ul>
       </details>

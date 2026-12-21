@@ -68,7 +68,52 @@ export function changeFieldLabel(field: string): string {
 
 export type EventTone = 'green' | 'amber' | 'red' | 'gray';
 
-/** One line describing an event, in the current language. */
+function jobLabel(job: DeckEvent['data']['job']) {
+  const element = job?.array_id ? (job.id?.split(':').at(-1) ?? job.array_index) : null;
+  return (job?.name || job?.id || '') + (job?.name && element ? ` [${element}]` : '');
+}
+
+function outcomeCounts(outcomes: Record<string, number> = {}) {
+  return Object.entries(outcomes)
+    .sort(
+      ([a], [b]) =>
+        Number(['completed', 'cancelled', 'unknown'].includes(a)) -
+        Number(['completed', 'cancelled', 'unknown'].includes(b)),
+    )
+    .map(([outcome, count]) => `${count} ${t(OUTCOME_LABELS[outcome] ?? 'event.outcome.unknown')}`)
+    .join(' · ');
+}
+
+/** The summary represents the entire batch, never just the first member's node or result. */
+export function activityJob(event: DeckEvent) {
+  const { data, group, type } = event;
+  if (!type.startsWith('job.')) return null;
+  const first = group?.names[0];
+  let name = jobLabel(data.job);
+  if (group) {
+    if (!first) name = t('activity.jobs', { count: group.count });
+    else if (first.count === group.count) name = `${first.name} ×${group.count}`;
+    else name = t('activity.jobBatch', { name: first.name, count: group.count });
+  }
+  if (!name) return null;
+
+  let state: string;
+  if (type === 'job.finished') {
+    const outcomes = Object.keys(group?.outcomes ?? {});
+    if (group && !outcomes.length) state = t('notify.event.finished');
+    else if (outcomes.length > 1) state = outcomeCounts(group?.outcomes);
+    else
+      state = t(
+        OUTCOME_LABELS[outcomes[0] ?? data.outcome ?? 'unknown'] ?? 'event.outcome.unknown',
+      );
+  } else if (type === 'job.started') state = t('activity.started');
+  else if (type === 'job.ended') state = t('activity.leftQueue');
+  else if (type === 'job.failed')
+    state = group || !data.job?.state ? t('event.outcome.failed') : statusLabel(data.job.state);
+  else return null;
+  return { name, state, node: group ? null : data.job?.node };
+}
+
 /**
  * What happened, in a few words, for a list row. With `detail`, the full sentence (the period,
  * the scheduler's state and exit code, the collection error) for the event's pane.
@@ -100,21 +145,11 @@ export function eventText(event: DeckEvent, detail = false): string {
       type: labels[event.type] ? t(labels[event.type]) : event.type,
       names,
     });
-    const outcomes = Object.entries(event.group.outcomes ?? {})
-      .sort(
-        ([a], [b]) =>
-          Number(['completed', 'cancelled', 'unknown'].includes(a)) -
-          Number(['completed', 'cancelled', 'unknown'].includes(b)),
-      )
-      .map(
-        ([outcome, count]) => `${count} ${t(OUTCOME_LABELS[outcome] ?? 'event.outcome.unknown')}`,
-      )
-      .join(' · ');
+    const outcomes = outcomeCounts(event.group.outcomes);
     return outcomes ? `${text} · ${outcomes}` : text;
   }
   const job = event.data.job;
-  const element = job?.array_id ? (job.id?.split(':').at(-1) ?? job.array_index) : null;
-  const name = (job?.name || job?.id || '') + (job?.name && element ? ` [${element}]` : '');
+  const name = jobLabel(job);
   const source = event.data.source_name ?? event.source_id ?? '';
   switch (event.type) {
     case 'source.gap': {
@@ -234,7 +269,7 @@ export function timeRange(start: string, end: string, format = eventClock): stri
     : t('event.between', { start: format(start), end: format(end) });
 }
 
-function groupTime(event: DeckEvent, format = eventClock): string {
+function groupTime(event: DeckEvent, format = eventClock, compact = false): string {
   const group = event.group!;
   const unknown = group.events.find((child) => !ownTime(child) && child.data.since);
   const since = group.since ?? unknown?.data.since;
@@ -242,6 +277,7 @@ function groupTime(event: DeckEvent, format = eventClock): string {
     ? timeRange(since, event.data.observed_at ?? unknown?.data.observed_at ?? event.at, format)
     : timeRange(group.first_at, group.last_at, format);
   const observed = group.observed_time ?? group.events.some((child) => !ownTime(child));
+  if (compact && observed) return t('event.observedShort', { time: text });
   return observed
     ? `${text} · ${t(event.type === 'job.started' ? 'event.observedStartTime' : 'event.observedTime')}`
     : text;
@@ -256,6 +292,14 @@ export function eventTimeText(event: DeckEvent): string | null {
   if (!own)
     return t('event.observedShort', { time: eventClock(event.data.observed_at ?? event.at) });
   return null;
+}
+
+// Use the same clock in every row. Keep the observation qualifier when the
+// scheduler did not report an exact time and preserve the full range for batches.
+export function activityTime(event: DeckEvent): string {
+  if (event.group) return groupTime(event, eventClock, true);
+  const at = ownTime(event);
+  return at ? eventClock(at) : (eventTimeText(event) ?? eventClock(event.at));
 }
 
 /** An immutable event snapshot, with missing fields kept unknown. */
