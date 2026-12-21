@@ -74,7 +74,8 @@ import logging, sys
 from pathlib import Path
 from computedeck.logging_setup import configure
 root = Path(sys.argv[1])
-root.mkdir(mode=0o755)
+root.mkdir()
+root.chmod(0o755)  # Set the initial permissions even under a restrictive umask.
 (root / "startup.log").write_text("old startup failure")
 (root / "startup.log").chmod(0o644)
 configure(root)
@@ -92,6 +93,7 @@ logging.getLogger("uvicorn.error").error("example server failure")
     assert text.count("example application warning") == 1
     assert text.count("example server failure") == 1
     assert "Restricted data directory permissions" in text
+    assert (tmp_path / "service").stat().st_mode & 0o777 == 0o700
     assert (tmp_path / "service/startup.log").stat().st_mode & 0o777 == 0o600
 
 
