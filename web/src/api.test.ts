@@ -237,6 +237,11 @@ it('keeps a read-only viewer live while rejecting writes and uploads before fetc
   try {
     await expect(api('/dashboard?demo=false')).resolves.toEqual({ mode: 'live' });
     expect(calls).toHaveLength(1);
+    const reads = stubFetch(new Response('{"rows":[]}'));
+    await expect(api('/plugins/example')).resolves.toEqual({ rows: [] });
+    expect(reads).toHaveLength(1);
+    await expect(api('/plugins/example/update', {})).rejects.toThrow(t('viewer.noChanges'));
+    expect(reads).toHaveLength(1);
   } finally {
     hidden.mockRestore();
   }

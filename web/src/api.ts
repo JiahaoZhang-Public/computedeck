@@ -35,14 +35,10 @@ function checkWriteAccess(path: string, method: string) {
     throw new Error(t('toast.demoReadOnly'));
 }
 
-// A read-only viewer can open on an inactive desktop. Let its first core
-// snapshot settle. Scheduled polling and hidden plugin requests still pause.
-function deferRead(path: string) {
-  if (!document.hidden) return false;
-  return (
-    !readOnlyView() ||
-    !/^\/(dashboard|health|nodes|toolbox|settings|drivers|events|history)(?:\?|$)/.test(path)
-  );
+// A user can open a read-only snapshot or plugin on an inactive desktop.
+// Scheduled refreshes still pause in useVisibleInterval and in the plugins.
+function deferRead() {
+  return document.hidden && !readOnlyView();
 }
 
 let visibilityWait: Promise<void> | undefined;
@@ -65,7 +61,7 @@ function waitUntilVisible(): Promise<void> {
 
 /** All host API traffic, including plugin requests and file uploads, goes through here. */
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  if (deferRead(path) && (init.method ?? 'GET').toUpperCase() === 'GET') {
+  if (deferRead() && (init.method ?? 'GET').toUpperCase() === 'GET') {
     let shared = heldGets.get(path);
     if (!shared) {
       shared = sendRequest(path, init).finally(() => heldGets.delete(path));
@@ -82,13 +78,13 @@ async function sendRequest(path: string, init: RequestInit): Promise<Response> {
   checkWriteAccess(path, method);
   let auth: Record<string, string>;
   do {
-    if (deferRead(path)) {
+    if (deferRead()) {
       await waitUntilVisible();
       checkWriteAccess(path, method);
     }
     auth = await authHeaders();
     // If the tab hid during authentication, verify again when it returns.
-  } while (deferRead(path));
+  } while (deferRead());
   // The user may have switched modes while the session was being verified.
   checkWriteAccess(path, method);
   const response = await fetch(`/api${path}`, {

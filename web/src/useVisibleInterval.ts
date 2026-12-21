@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { readOnlyView } from './routes';
 
 /** Poll immediately and on return to the page, pausing while the page is hidden. */
 export function useVisibleInterval(
@@ -11,7 +12,9 @@ export function useVisibleInterval(
     const tick = () => {
       if (!document.hidden) void callback();
     };
-    tick();
+    // A newly opened viewer needs its first snapshot even on another desktop.
+    if (readOnlyView()) void callback();
+    else tick();
     const timer = window.setInterval(tick, ms);
     const returned = () => {
       if (document.hidden || Date.now() - lastReturn.current < 250) return;

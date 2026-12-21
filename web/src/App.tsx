@@ -600,9 +600,6 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
       if (activePoll.current?.promise === pending) activePoll.current = null;
     });
   }, [load, followUntil, cadence]);
-  useEffect(() => {
-    if (readOnly && document.hidden) void load();
-  }, [readOnly, load]);
   useVisibleInterval(poll, followUntil ? 1000 : cadence);
   const followCollection = useCallback((sourceIds: string[] | null = null) => {
     followSources.current = sourceIds;
