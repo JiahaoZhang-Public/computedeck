@@ -1428,7 +1428,7 @@ component is removed and the exported components' DOM is unchanged. What looks d
 are pill filters; `.panel-header` headings are 20 px and start at the content edge;
 `.stats` lays its `.stat` cells out as separate cards; every `details > summary` opens
 with the same chevron. The dark palette is lighter (canvas near `#212121`, a darker
-sidebar). The font stack prefers Inter and IBM Plex Mono when installed. The window
+sidebar). Version 1.0 preferred Inter and IBM Plex Mono when installed. The window
 receives a `computedeck:theme` event after the theme changes.
 
 中文：1.0 的样式通过原有公共类名生效，没有移除任何类名、令牌或组件，导出组件的 DOM 不变。
@@ -1444,11 +1444,11 @@ component is removed and the exported components' DOM is unchanged. What looks d
 inside a `.panel`, a `.table-wrap`, `.rows`, `.activity` or `.ranked-bars` block is a card
 (surface colour, hairline border, 12 px radius) on a canvas one step away from it, and
 `.stat` cells are cards with a 34 px figure under a quieter label. `.table` text is 14 px;
-header labels are 12 px, medium and muted; cells are the muted text colour except the
+header labels are 13 px, medium and muted. Cells use the muted text colour except the
 first column, `.num`, `.key` and anything in `<strong>`, so a row leads with its name and
-figures. `.panel-header` headings are 16 px semibold. Text that was 12 px or 13 px is one
-size larger. `--bg-canvas` and `--bg-surface` are now different colours in both themes:
-put content that should read as a block on `--bg-surface`. The accent is violet.
+figures. `.panel-header` headings are 16 px semibold. On macOS, the 3.0 preview prefers
+the system fonts for both interface text and code. `--bg-canvas` and `--bg-surface` differ in both themes.
+Put content that should read as a block on `--bg-surface`. The accent is violet.
 
 Controls are drawn one way: `.button` has the hairline border and the raised surface,
 `.button.primary` is a rounded rectangle like every other button (no longer a pill), and
@@ -1460,9 +1460,9 @@ the pointer can hover.
 
 中文：新外观同样通过原有公共类名生效，没有移除任何类名、令牌或组件，导出组件的 DOM 不变。
 `.panel` 内的 `.table-wrap`、`.rows`、`.activity`、`.ranked-bars` 显示为卡片（表面色、细边框、
-12 px 圆角），`.stat` 为卡片且数字为 34 px、标签更淡。表格正文为 14 px，表头为 12 px 中等
-字重的次要颜色；除首列、`.num`、`.key` 与 `<strong>` 外，单元格使用次要文字颜色。面板标题为
-16 px 半粗体，原 12 px 与 13 px 的文字各增大一号。两种主题下 `--bg-canvas` 与 `--bg-surface`
+12 px 圆角），`.stat` 为卡片且数字为 34 px、标签更淡。表格正文为 14 px，表头为 13 px 中等
+字重的次要颜色。除首列、`.num`、`.key` 与 `<strong>` 外，单元格使用次要文字颜色。面板标题为
+16 px 半粗体。3.0 预览版在 macOS 上优先使用系统界面字体和等宽字体。两种主题下 `--bg-canvas` 与 `--bg-surface`
 不再相同，需要成块显示的内容请放在 `--bg-surface` 上。强调色为紫色。
 
 控件的画法统一：`.button` 使用细边框和浮起的表面色，`.button.primary` 与其他按钮一样是圆角

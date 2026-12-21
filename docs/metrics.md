@@ -234,7 +234,12 @@ tool switches and settings. Scope by cluster/platform, search names and job IDs,
 job** link uses `job_filter` on the page (the existing `job` URL parameter still opens a
 live-job drawer). Search ignores case for ASCII letters; other characters match exactly.
 
-Rows are grouped by day, with absolute times on hover. Expand a row for recorded state,
+On Jobs, **Recent activity** lines up the job name, source or node, status and time.
+In narrow panels, the source and status move below the job and time. Expand a batch to see
+individual results. A time marked **seen** records an observation. A range bounds an event
+or covers several events. Hover for the full date and timing details.
+
+Activity groups rows by day. Expand a row for recorded state,
 exit code, nodes, elapsed time and translated errors. End times use your local timezone
 when an offset is known; otherwise they are labelled as scheduler time. Open the live job
 if still listed, otherwise its immutable event snapshot; connections and existing machines
@@ -261,7 +266,11 @@ includes failures found during the first collection, which do not appear in Acti
 以及 24 小时、7 天、30 天范围，筛选保存在 URL 中。作业动态链接使用 `job_filter`，
 原有 `job` 参数仍用于打开实时作业抽屉。搜索忽略 ASCII 字母的大小写，其他字符按原样匹配。
 
-动态按日期分组，悬停可查看绝对时间。展开后显示已记录的状态、退出码、节点、运行时长及翻译后的错误。
+作业页的**最近动态**按作业、来源或节点、状态、时间分列。窄屏下，来源和状态移到第二行。
+展开分组可查看每个作业的结果。“观测于”表示采集服务看到变化的时间。
+时间范围表示一次变化可能发生的区间，或一组事件覆盖的时段。悬停可查看完整日期与时间说明。
+
+动态页按日期分组。展开后显示已记录的状态、退出码、节点、运行时长及翻译后的错误。
 已知时区的结束时间显示为本地时间，否则标注为调度器时间。
 仍在列表中的作业打开实时详情，其余打开事件快照；存在的连接和机器也有详情链接。**加载更早的动态**
 不会拆分采集合并组，新动态通过按钮提示，点击后才刷新列表。加载中、加载失败并重试、历史为空及筛选无匹配

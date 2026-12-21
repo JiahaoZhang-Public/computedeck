@@ -136,14 +136,11 @@ export function Frame({
   const serviceText = needsToken
     ? t('token.title')
     : error
-      ? remote
-        ? t('service.remoteDown', { server: serverName })
-        : t('service.localDown')
+      ? t(remote ? 'service.remoteDown' : 'service.localDown')
       : data
-        ? remote
-          ? t('service.remoteUp', { server: serverName })
-          : t('service.localUp')
+        ? t(remote ? 'service.remoteUp' : 'service.localUp')
         : t('service.connecting');
+  const serviceTitle = remote ? `${serviceText} · ${serverName}` : serviceText;
   const pageActions: Partial<Record<Page, ReactNode>> = {
     sources: (
       <button className="button primary" aria-label={t('source.add')} onClick={() => configure()}>
@@ -201,12 +198,6 @@ export function Frame({
           <strong className="brand-name">
             Compute<b>Deck</b>
           </strong>
-          {/* Only a remote service needs naming; local is the default. */}
-          {remote && (
-            <span className="brand-mode" title={serverName}>
-              {serverName}
-            </span>
-          )}
         </div>
         <nav aria-label={t('nav.main')}>
           {navGroups.map((navGroup, index) => (
@@ -271,9 +262,10 @@ export function Frame({
           )}
           <ThemeSwitch />
           {/* Which service this page shows, and whether it answers. */}
-          <div className="service-state" title={collapsed ? serviceText : undefined}>
+          <div className="service-state" title={collapsed ? serviceTitle : undefined}>
             <span className={`dot ${error ? 'red' : data ? 'green' : ''}`} aria-hidden="true" />
             <span>{serviceText}</span>
+            {remote && <span className="service-host">{serverName}</span>}
           </div>
         </div>
       </aside>
