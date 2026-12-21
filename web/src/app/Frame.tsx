@@ -118,7 +118,9 @@ export function Frame({
   const unconfigured =
     !demo && !error && !needsToken && !!data && !data.sources.length && !data.instances.length;
   // Example mode is named once, beside the title; the control that leaves it is its own cross.
-  const exampleMode = demo && (
+  const exampleMode = ctx.readOnly ? (
+    <span>{t('viewer.label')}</span>
+  ) : (
     <>
       <span>{t('banner.demo')}</span>
       <button
@@ -260,11 +262,13 @@ export function Frame({
             <settingsItem.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{t('nav.settings')}</span>
           </a>
-          <label className="demo-toggle">
-            <span>{t('nav.demo')}</span>
-            <input type="checkbox" role="switch" checked={demo} onChange={toggleDemo} />
-            <i aria-hidden="true" />
-          </label>
+          {!ctx.readOnly && (
+            <label className="demo-toggle">
+              <span>{t('nav.demo')}</span>
+              <input type="checkbox" role="switch" checked={demo} onChange={toggleDemo} />
+              <i aria-hidden="true" />
+            </label>
+          )}
           <ThemeSwitch />
           {/* Which service this page shows, and whether it answers. */}
           <div className="service-state" title={collapsed ? serviceText : undefined}>
@@ -287,7 +291,7 @@ export function Frame({
             {wide ? <PanelLeft size={18} aria-hidden="true" /> : <Menu size={18} />}
           </button>
           <h1>{title}</h1>
-          {demo && <div className="example-mode demo-banner">{exampleMode}</div>}
+          {(demo || ctx.readOnly) && <div className="example-mode demo-banner">{exampleMode}</div>}
           <div className="topbar-actions">
             {/* What this page offers comes first, so the search and the health mark that
                 follow never move from page to page. */}
@@ -302,7 +306,7 @@ export function Frame({
                 {pins.includes(page) ? <PinOff size={16} /> : <Pin size={16} />}
               </button>
             )}
-            {(!demo || page === 'sources') && pageActions[page]}
+            {!ctx.readOnly && (!demo || page === 'sources') && pageActions[page]}
             {isDataPage && !unconfigured && (
               <>
                 <button
@@ -310,9 +314,11 @@ export function Frame({
                   onClick={() => void refresh()}
                   disabled={refreshing || needsToken}
                   title={
-                    collecting
-                      ? t('health.collecting', { count: data!.collecting!.length })
-                      : t('topbar.refreshHint')
+                    ctx.readOnly
+                      ? t('viewer.reload')
+                      : collecting
+                        ? t('health.collecting', { count: data!.collecting!.length })
+                        : t('topbar.refreshHint')
                   }
                   aria-label={t('topbar.refresh')}
                 >
@@ -362,7 +368,9 @@ export function Frame({
           </div>
         )}
         {/* A phone's top bar has no room for it: the same label and cross on their own line. */}
-        {demo && <div className="example-mode example-mode-line">{exampleMode}</div>}
+        {(demo || ctx.readOnly) && (
+          <div className="example-mode example-mode-line">{exampleMode}</div>
+        )}
         {error && isDataPage && !needsToken && (
           <div className="banner red" role="alert">
             <TriangleAlert size={15} />

@@ -131,7 +131,7 @@ export function Layers({
             configure(source);
           }}
           addSource={
-            !demo && !needsToken && data && data.sources.length === 0
+            !demo && !ctx.readOnly && !needsToken && data && data.sources.length === 0
               ? () => {
                   setHealthOpen(false);
                   configure();
@@ -266,6 +266,7 @@ export function Layers({
               <SourceDiagnosis
                 key={diagnosisSource.id}
                 source={diagnosisSource}
+                viewOnly={ctx.readOnly}
                 offline={offline}
                 observedJobs={
                   data && data.summary.jobs.missing_source_ids.includes(diagnosisSource.id)

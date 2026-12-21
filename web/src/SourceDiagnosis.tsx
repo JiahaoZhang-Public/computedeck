@@ -24,6 +24,7 @@ export function SourceDiagnosis({
   source,
   offline,
   observedJobs = [],
+  viewOnly = false,
   demo,
   drivers,
   nodes = [],
@@ -40,6 +41,7 @@ export function SourceDiagnosis({
   source: Source;
   offline?: ReactNode;
   observedJobs?: Job[];
+  viewOnly?: boolean;
   demo: boolean;
   drivers: DriverInfo[];
   nodes?: CollectionNode[];
@@ -149,20 +151,22 @@ export function SourceDiagnosis({
         )}
       </header>
       <div className="drawer-body">
-        <div className="drawer-actions">
-          <button
-            className="button primary"
-            disabled={busy}
-            onClick={() => (demo ? setReadOnly(true) : setCheck(check + 1))}
-          >
-            {t('sources.testConnection')}
-          </button>
-          {menu.length > 0 && (
-            <LazyMenuButton className="icon-button" aria-label={t('drawer.more')} items={menu}>
-              <Ellipsis size={16} />
-            </LazyMenuButton>
-          )}
-        </div>
+        {!viewOnly && (
+          <div className="drawer-actions">
+            <button
+              className="button primary"
+              disabled={busy}
+              onClick={() => (demo ? setReadOnly(true) : setCheck(check + 1))}
+            >
+              {t('sources.testConnection')}
+            </button>
+            {menu.length > 0 && (
+              <LazyMenuButton className="icon-button" aria-label={t('drawer.more')} items={menu}>
+                <Ellipsis size={16} />
+              </LazyMenuButton>
+            )}
+          </div>
+        )}
         {confirmation}
         {offline}
         <div className="collection-path">

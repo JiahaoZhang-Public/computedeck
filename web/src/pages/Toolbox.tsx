@@ -91,7 +91,7 @@ function ToolTile({
       <Switch
         checked={tool.enabled}
         name={localized(tool.name)}
-        disabled={ctx.demo || !!tool.rejected}
+        disabled={ctx.demo || !!ctx.readOnly || !!tool.rejected}
         label=""
         onChange={onToggle}
       />
@@ -165,7 +165,7 @@ function ToolDrawer({
             ) : (
               <button
                 className={`button ${tool.enabled ? '' : 'primary'}`}
-                disabled={ctx.demo}
+                disabled={ctx.demo || ctx.readOnly}
                 onClick={() => onToggle(!tool.enabled)}
               >
                 {tool.enabled ? t('toolbox.turnOff') : t('toolbox.turnOn')}
@@ -242,7 +242,11 @@ function ToolDrawer({
               <button type="button" className="button" data-safe onClick={closeEdit}>
                 {t('common.cancel')}
               </button>
-              <button className="button" type="submit" disabled={saving || ctx.demo}>
+              <button
+                className="button"
+                type="submit"
+                disabled={saving || ctx.demo || ctx.readOnly}
+              >
                 {t('common.save')}
               </button>
             </footer>

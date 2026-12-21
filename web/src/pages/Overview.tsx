@@ -330,7 +330,8 @@ function AttentionRow({ item, ctx, jobs }: { item: Attention; ctx: Ctx; jobs?: J
         </span>
       </button>
       {/* A service fault cannot be dismissed; everything else has one control. */}
-      {item.mutable !== false &&
+      {!ctx.readOnly &&
+        item.mutable !== false &&
         (item.muted ? (
           <button
             className="button small quiet"
@@ -421,7 +422,7 @@ function GroupsTable({ ctx }: { ctx: Ctx }) {
       <Empty
         title={t('overview.sources.empty')}
         action={
-          ctx.demo ? undefined : (
+          ctx.demo || ctx.readOnly ? undefined : (
             <button className="button" onClick={() => ctx.configure()}>
               {t('source.add')}
             </button>

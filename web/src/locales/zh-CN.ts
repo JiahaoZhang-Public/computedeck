@@ -3,6 +3,9 @@ import type en from './en';
 
 // Must define exactly the keys of the English source; TypeScript reports missing or extra keys.
 const zhCN: Record<keyof typeof en, string> = {
+  'viewer.label': '只读',
+  'viewer.noChanges': '只读模式，未向采集服务发送更改。',
+  'viewer.reload': '重新读取最新数据，不触发采集',
   'nav.pinTool': '固定到侧栏',
   'nav.unpinTool': '取消固定',
   'nav.pinned': '常用工具',

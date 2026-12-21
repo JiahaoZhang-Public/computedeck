@@ -30,6 +30,12 @@ Switching presets replaces an inherited time limit with the new job’s limit. A
 
 **View original job** returns to the job with the previous experiment, filters and order. Comparing a failure still points to the failure record if the same job ID is requeued. ComputeDeck can copy supported submission options. It never submits or cancels work.
 
+## Read-only viewing
+
+When the header says **Read-only**, Refresh retrieves the latest snapshot already held by the service. It leaves the collection schedule alone. You can still inspect a job, compare resources, save views and pin tools locally. The viewer omits or disables service controls and rejects writes through the client API.
+
+A host can select this presentation with `?readonly=1` before the page fragment. Enforce access separately at the service or its gateway. A URL option alone cannot secure an endpoint.
+
 ## Storage and links
 
 Saved views are local to this browser profile and service. Example views are separate from live views. The page link may contain the view name, search text or scheduler ID. Check these before sharing. Opening a link elsewhere does not transfer a saved view or grant access to a source.

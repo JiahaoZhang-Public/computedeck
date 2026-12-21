@@ -42,6 +42,13 @@ does not load on 2.0 until the bound is widened (for example `requires=">=0.3,<3
 the matching pip dependency and marketplace entry), after testing against 2.0. A plugin
 made with `computedeck plugin new` on 2.0 is given `<3`.
 
+The 3.0 viewer passes an optional `readOnly` flag to web plugins. Older hosts
+omit it. When true, show existing observations, disable management controls
+and skip probes and automatic updates that start work. For example, read a
+saved queue estimate without submitting another request. Check Python
+package requirements, runtime `requires` and catalog entries together when
+testing a new core version. The viewer flag does not grant or revoke API access.
+
 Pending Slurm jobs can include an optional `expected_start_at` estimate. Plugins
 should allow for older rows that omit the field. The plugin API version stays the same.
 

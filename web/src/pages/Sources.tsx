@@ -110,7 +110,7 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
           <Empty
             title={t('settings.noSources')}
             action={
-              ctx.demo ? undefined : (
+              ctx.demo || ctx.readOnly ? undefined : (
                 <button className="button" onClick={() => ctx.configure()}>
                   {t('source.add')}
                 </button>

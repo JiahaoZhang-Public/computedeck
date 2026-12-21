@@ -2,6 +2,7 @@ import { ApiError, t } from './i18n';
 import type { Message } from './i18n';
 import { verifiedToken } from './token';
 import { responseTokens } from './data/poll';
+import { readOnlyView } from './routes';
 
 export type Request = <T>(path: string, body?: unknown, method?: string) => Promise<T>;
 
@@ -26,11 +27,22 @@ async function failure(response: Response): Promise<ApiError> {
   return new ApiError(response.status, detail);
 }
 
-function checkExampleMode(path: string, method: string) {
+function checkWriteAccess(path: string, method: string) {
   // The access-token check only authenticates the viewer; it does not change resources.
   if (path === '/session' && method === 'POST') return;
+  if (method !== 'GET' && readOnlyView()) throw new Error(t('viewer.noChanges'));
   if (method !== 'GET' && new URLSearchParams(window.location.search).get('demo') === 'true')
     throw new Error(t('toast.demoReadOnly'));
+}
+
+// A read-only viewer can open on an inactive desktop. Let its first core
+// snapshot settle. Scheduled polling and hidden plugin requests still pause.
+function deferRead(path: string) {
+  if (!document.hidden) return false;
+  return (
+    !readOnlyView() ||
+    !/^\/(dashboard|health|nodes|toolbox|settings|drivers|events|history)(?:\?|$)/.test(path)
+  );
 }
 
 let visibilityWait: Promise<void> | undefined;
@@ -53,7 +65,7 @@ function waitUntilVisible(): Promise<void> {
 
 /** All host API traffic, including plugin requests and file uploads, goes through here. */
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  if (document.hidden && (init.method ?? 'GET').toUpperCase() === 'GET') {
+  if (deferRead(path) && (init.method ?? 'GET').toUpperCase() === 'GET') {
     let shared = heldGets.get(path);
     if (!shared) {
       shared = sendRequest(path, init).finally(() => heldGets.delete(path));
@@ -67,18 +79,18 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
 
 async function sendRequest(path: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase();
-  checkExampleMode(path, method);
+  checkWriteAccess(path, method);
   let auth: Record<string, string>;
   do {
-    if (document.hidden) {
+    if (deferRead(path)) {
       await waitUntilVisible();
-      checkExampleMode(path, method);
+      checkWriteAccess(path, method);
     }
     auth = await authHeaders();
     // If the tab hid during authentication, verify again when it returns.
-  } while (document.hidden);
+  } while (deferRead(path));
   // The user may have switched modes while the session was being verified.
-  checkExampleMode(path, method);
+  checkWriteAccess(path, method);
   const response = await fetch(`/api${path}`, {
     ...init,
     method,

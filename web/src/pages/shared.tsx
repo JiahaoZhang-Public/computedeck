@@ -53,6 +53,7 @@ export type Ctx = {
   data: Dashboard;
   groups: Group[];
   demo: boolean;
+  readOnly?: boolean;
   remote: boolean;
   /** Display name of the service host in remote mode. */
   serverName: string;

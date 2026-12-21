@@ -720,13 +720,13 @@ export function InstanceDetail({
     <div className="drawer-actions">
       <button
         className="button primary"
-        disabled={busy || demo || !item.host}
+        disabled={busy || demo || ctx.readOnly || !item.host}
         onClick={() => void onProbe()}
       >
         {remote ? t('instance.probeRemote', { server: ctx.serverName }) : t('instance.probe')}
       </button>
       {/* One action row: the check, then everything else (edit, remove, snooze) in "⋯". */}
-      {(item.manual || snooze.length > 0) && (
+      {!ctx.readOnly && (item.manual || snooze.length > 0) && (
         <MenuButton
           className="icon-button"
           aria-label={t('drawer.more')}

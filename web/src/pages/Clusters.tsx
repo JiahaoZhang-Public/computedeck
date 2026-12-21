@@ -55,7 +55,7 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
         <Empty
           title={t('clusters.empty')}
           action={
-            ctx.demo ? undefined : (
+            ctx.demo || ctx.readOnly ? undefined : (
               <button
                 className="button primary"
                 onClick={() => ctx.configure(undefined, { kind: 'cluster' })}
@@ -135,7 +135,7 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
       <Panel
         title={t('clusters.accounts')}
         actions={
-          ctx.demo ? undefined : (
+          ctx.demo || ctx.readOnly ? undefined : (
             <button
               className="button small"
               onClick={() => ctx.configure(undefined, { kind: 'cluster' })}

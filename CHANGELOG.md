@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use a read-only viewer to inspect the current snapshot and save local views. Refresh reads existing observations without triggering collection. Plugins can use the optional `readOnly` flag.
 - Follow an experiment in Jobs using a saved filter, a login-specific name prefix or selected jobs. Pin the view to Overview and open counts to inspect individual failures.
 - See which work was last observed when collection falls behind. Trace the collection path and retry a lost connection without closing the inspector.
 - Compare a job with its observed time limit. Return to the original job and filters after editing the request. The existing Slurm listing now reads `TimeLimit`.

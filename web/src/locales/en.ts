@@ -1,6 +1,9 @@
 import { loadingLabels } from './loading';
 // English is the source language. Every other locale must define exactly these keys.
 const en = {
+  'viewer.label': 'Read-only',
+  'viewer.noChanges': 'Read-only view. No changes were sent to the service.',
+  'viewer.reload': 'Read the latest snapshot without starting collection',
   'nav.pinTool': 'Pin to sidebar',
   'nav.unpinTool': 'Unpin from sidebar',
   'nav.pinned': 'Pinned tools',
