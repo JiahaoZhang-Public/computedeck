@@ -2,6 +2,8 @@
 
 # ComputeDeck
 
+**3.0.0rc1 为预发行版。** 可[试用候选版](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v3.0.0rc1)或[安装最新稳定版](https://github.com/JiahaoZhang-Public/computedeck/releases/latest)。
+
 ComputeDeck 是一个只读的 GPU 工作仪表盘：无论作业跑在 Slurm、PBS、LSF 还是 Kubernetes
 集群上，还是在云 GPU 账号或你自己的 SSH 机器上，都能在一处看清。哪些作业在运行、
 为什么排队或失败、实例花了多少钱、下一项任务适合放在哪里，一目了然。它在你自己的电脑上

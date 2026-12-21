@@ -2,6 +2,8 @@
 
 # ComputeDeck
 
+**3.0.0rc1 is a pre-release.** [Try the candidate](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v3.0.0rc1) or [install the latest stable version](https://github.com/JiahaoZhang-Public/computedeck/releases/latest).
+
 ComputeDeck is a read-only dashboard for your GPU work, wherever it runs: Slurm, PBS, LSF
 and Kubernetes clusters, cloud GPU accounts and your own SSH machines. It shows what is
 running, why jobs wait or fail, what your instances cost and where your next run could
