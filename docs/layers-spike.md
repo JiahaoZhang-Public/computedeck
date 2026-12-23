@@ -1,7 +1,7 @@
 # F6 native layers decision
 
 Decision: keep native `HTMLDialogElement.showModal()` for sheets, focus views and
-confirmations, and a plain non-modal `aside` at widths of at least 1200 px.
+confirmations, and a plain non-modal `aside` at widths of at least 1024 px (1200 px before 4.0).
 Menus/popovers use manual placement (no Popover API); touch menus use a sheet.
 One stack owns Escape, native cancel, focus return and the active toast host.
 While modals are stacked, it explicitly makes lower modal layers inert (WebKit
@@ -40,7 +40,7 @@ The manual device and VoiceOver checks below are to be run by the owner.
 - `bash scripts/check-ui.sh` runs the real isolated demo service, axe, screenshots,
   focus and history checks. `layers.overlays.spec.ts` runs all six viewport/locale/
   theme combinations in Chromium and Playwright WebKit.
-- Check the ≥1200 beside panel has no backdrop/inert background, and narrower
+- Check the ≥1024 beside panel has no backdrop/inert background, and narrower
   sheets are native modals. Verify resize preserves the panel opener.
 - Verify safe initial focus, nested confirmation, both Tab directions, Escape
   priority, native cancel, Back/Forward and reload/cold links.
@@ -69,7 +69,7 @@ For each environment:
   closes one layer; focus returns to its opener, or the page heading if removed.
 - [ ] Back closes addressed panels/forms without leaving their list. A cold
   deep link closes locally. Test source add/edit/repair and the current step.
-- [ ] Resize across 1200 px and rotate the phone; preserve the subject, opener,
+- [ ] Resize across 1024 px and rotate the phone; preserve the subject, opener,
   safe-area spacing and reachable sticky actions. Focus is never obscured.
 - [ ] Open a menu using touch and keyboard. Hear item names and disabled state;
   arrows, first/last and typeahead work. Escape and outside clicks on blank
@@ -78,8 +78,8 @@ For each environment:
 - [ ] Show three notifications inside a modal. Hear one polite region. Undo is
   available for ten seconds and pauses on hover/focus; Command+Z works outside
   fields. Errors persist and remain available in the local action-error rows.
-- [ ] Escape dismisses notifications without changing focus before closing a
-  layer. Reduced-motion closing never slides or translates the dialog.
+- [ ] Escape closes the open layer; with none open it dismisses notifications
+  without changing focus. Reduced-motion closing never slides or translates the dialog.
 
 macOS 13 assistive-technology testing remains with the 0.9 floor decision, as
 specified by C1. The actual new source wizard, page-specific panel contents,

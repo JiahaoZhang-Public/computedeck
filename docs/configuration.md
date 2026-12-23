@@ -9,6 +9,28 @@ computedeck export > config.toml   # current sources, instances and settings
 
 Import keeps the collected data and state of sources that already exist. Run it while the service is stopped, or refresh in the app afterwards. A complete example is in [examples/config.toml](../examples/config.toml).
 
+### Find my clusters
+
+**Find my clusters**, on the setup page and under **Sources → Add source**, lists the hosts of
+`~/.ssh/config`. Nothing connects until you choose which to look at. Each chosen host then
+answers one read-only command that shows whether it has Slurm, PBS, LSF, Kubernetes or GPUs.
+Name what was found, choose what to keep, and add it all together. Git servers are listed last
+and are never chosen for you. A host that fails says why, such as a refused login or an
+unverified host key. Cloud accounts whose usual environment variable is set are offered by the
+variable's name; its value is never shown.
+
+In a terminal, `computedeck setup` does the same. Name hosts to skip the question, add `--yes`
+to add without asking, or `--json` to only print what was found:
+
+```sh
+computedeck setup
+computedeck setup cluster-a cluster-b --yes
+```
+
+中文：“查找我的集群”会列出 `~/.ssh/config` 中的主机。选择之前不会连接任何主机；选中的每台主机只会
+运行一条只读命令，以判断是否有调度器或 GPU。确认名称后可一次添加全部。在终端中，`computedeck setup`
+有同样的作用。
+
 ### Moving from another server
 
 When ComputeDeck used to run on another machine (say an always-on desktop with the network
@@ -50,11 +72,12 @@ The interface uses the [English glossary](../README.md#terms-in-the-interface) a
 
 | Key | Meaning |
 |---|---|
-| `language` | Default UI language of this server: `"en"` (default) or `"zh-CN"`. Viewers can still choose their own in Settings. |
+| `language` | UI language of this server: `"en"` or `"zh-CN"`. Not set, each viewer sees the language of their browser. Viewers can still choose their own in Settings. |
 | `server_name` | Name shown in remote mode. Defaults to the host name. |
 
 The browser starts with the device's language choice, otherwise the last server language
-remembered for this origin, otherwise English. The remembered server language is only a
+remembered for this origin, otherwise its own language when that is Chinese, otherwise
+English. The remembered server language is only a
 startup hint: `/settings` still supplies the current default and never creates a device
 choice. A first visit to a Chinese-default server, a changed default, or unavailable
 browser storage can therefore load both dictionaries. Later visits with a matching hint
@@ -66,8 +89,8 @@ succeeds; a failed switch restores the select, keeps the device preference uncha
 and shows an error so you can select again to retry. A device selection takes precedence
 over a late server-language response.
 
-中文：浏览器优先使用设备上的语言选择，其次使用为当前来源记住的服务器语言，否则
-使用英语。记住的服务器语言只是启动提示；`/settings` 仍提供当前默认值，且不会因此
+中文：浏览器优先使用设备上的语言选择，其次使用为当前来源记住的服务器语言，再次在
+浏览器语言为中文时使用中文，否则使用英语。记住的服务器语言只是启动提示；`/settings` 仍提供当前默认值，且不会因此
 保存设备选择。首次访问默认中文的服务器、默认语言发生变化或浏览器存储不可用时，
 可能加载两份字典；之后若记住的语言与服务器一致，则只加载该语言字典。
 
@@ -273,11 +296,38 @@ Existing saved `job.failed` rules migrate to `job.finished` with the failure out
 `job.ended` rules, including rules containing both old types, migrate to all outcomes.
 Channels, custom templates and other filters are preserved. Pending legacy events and
 queued deliveries continue to work after upgrading. New-source and first-upgrade
-terminal history is silent; after a gap, non-failure catch-up endings are also silent.
+terminal history is silent; endings found after a gap are sent, grouped.
 
 中文：通知规则可选择“作业结束”及具体结果，未选择结果表示全部结果。原失败规则迁移为
 失败结果筛选，原离开队列规则迁移为全部结果；渠道、自定义模板和其他筛选条件保持不变。
 `{outcome}` 会按界面语言显示结果。首次采集及升级后的首次历史记录不会发送通知。
+
+## Follow one job
+
+**Tell me when it ends** in a job's details sends one message when that job ends; for an array,
+when its last element has ended, with a count by outcome. The job then leaves the list under
+**Notifications**. Nothing has to be set up first: the message goes to **This computer**, a
+desktop notification on the machine that runs ComputeDeck. The first one is shown at once, as
+a test, because the system can hide notifications without telling ComputeDeck. On a Mac they
+belong to **Script Editor** in the notification settings; on Linux they need `notify-send` and
+a desktop session.
+
+With an email or webhook channel, the button asks where to send the message. Opened through
+`computedeck connect`, it offers only those channels, because a notification would appear on
+the server.
+
+A job that ends while ComputeDeck is stopped is reported after the next start. An outcome the
+scheduler does not report is called unknown.
+
+To add a link to each message, set **Address of this page** in the settings of the
+Notifications tool to the address that works where you read them.
+
+中文：在作业详情中选择“结束时提醒我”，作业结束时会发送一条消息；数组在最后一个任务结束后发送，
+并按结果计数。之后该作业会从“任务提醒”的列表中移除。无需事先设置：消息默认发到“这台电脑”，即运行
+ComputeDeck 的机器上的桌面通知。首次使用时会立即显示一条测试通知，因为系统可能会隐藏通知而不告知
+ComputeDeck。在 Mac 上请在通知设置中允许“脚本编辑器”；在 Linux 上需要 `notify-send` 和桌面会话。
+已有邮件或 Webhook 渠道时，按钮会询问发到哪里。通过 `computedeck connect` 打开时只提供这些渠道。
+在“任务提醒”的工具设置中填写“本页面的地址”，每条消息就会附上链接。
 
 ## Notify digests
 
@@ -378,9 +428,9 @@ bundle is loading; application initialization also reapplies them. Follow system
 `data-theme="light|dark"`. Invalid saved values use the defaults. If storage is blocked,
 changes still work for the current page, but cannot survive a reload.
 
-Comfortable tables use 40 px rows (60 px for the shared two-line pattern) and 32 px controls;
-Compact uses 32/48 px rows and 28 px table controls. These text-row sizes include the
-hairline; longer content can grow. A plugin's `table.compact` also selects the denser rows
+Comfortable tables use 44 px rows (64 px for the shared two-line pattern) and 32 px controls;
+Compact uses 36/52 px rows and 30 px table controls. These sizes are for the browser's
+default text size and grow with it; they include the hairline, and longer content can grow. A plugin's `table.compact` also selects the denser rows
 in Comfortable. Coarse pointers use 44/60 px text rows, overriding both density choices.
 Forms and panels are unaffected.
 Coarse-pointer controls are at least 44 px in either density. Appearance settings work in
@@ -393,8 +443,8 @@ uses the generated fallback palette with the same colours.
 内联 head 脚本在首次绘制前应用设置，无需等待应用脚本下载；应用初始化时再次应用。
 跟随系统时根元素无 `data-theme`，系统主题变化会立即生效。
 无效的存储值使用默认设置；存储受限时仍可临时切换，刷新后恢复默认。
-舒适模式的单行/双行表格为 40/60 像素，控件为 32 像素；紧凑模式为 32/48 和
-28 像素，行高包含分隔线，较长内容可自然增高。插件的 `table.compact` 在舒适模式下
+舒适模式的单行/双行表格为 44/64 像素，控件为 32 像素；紧凑模式为 36/52 和
+30 像素。以上为浏览器默认字号下的尺寸，会随字号放大；行高包含分隔线，较长内容可自然增高。插件的 `table.compact` 在舒适模式下
 也选择紧凑行高；粗指针覆盖两种密度，使用 44/60 像素文字行。仅影响表格，不影响
 表单与面板，触屏控件至少 44 像素。示例模式也能切换，
 不写入服务端示例数据。增强对比度、强制颜色和减少动态效果跟随系统，旧版 WebKit
@@ -463,12 +513,22 @@ last-known reading to retain a number. Copy controls copy text only and append
 ### Panels, forms and notifications
 
 Content panels push a history entry. Back or Escape closes the panel, and a cold
-link closes to the same page with its filters preserved. At 1200 px and wider,
+link closes to the same page with its filters preserved. At 1024 px and wider,
 read-only details use a non-modal beside panel; below that they use a native modal
-sheet. Focus moves to the heading and returns to the current subject’s row, falling back to the opening row or button if it is gone. The
-beside panel's j/k keys follow the displayed rows of the same table, including its
-filters, order and array grouping, scrolling the next row into view without adding Back stops; fields,
-IME composition and modified keys are ignored. If filters change while a beside panel
+sheet. Focus moves to the heading and returns to the current subject’s row, falling back to the opening row or button if it is gone.
+A panel opened from a list has previous and next buttons with its position ("3 of 62"), and
+j/k do the same. They follow that list's rows, including its filters, order and folded groups
+(all members, in their order), scrolling the row into view without adding Back stops. With the
+focus in a list inside the panel, such as an array's elements, j/k move along that list instead.
+Fields, IME composition and modified keys are ignored.
+
+With no panel open, j/k walk the rows of the page's lists, including Overview and Activity.
+In a search field above a list, the down arrow moves to the first row and Enter opens the row
+when only one is left. Following a link or using Back moves the focus to the new page's heading.
+Search (Command/Ctrl+K) shows jobs of one name as one row with their number, lists an array
+element by its index or ID, and offers the Jobs page when not every match fits.
+
+If filters change while a beside panel
 is open, Escape or Close removes only the layer keys and keeps the current filters;
 Back still returns to the preceding history entry.
 
@@ -505,7 +565,7 @@ removal. The new source-connection wizard remains a later page item.
 Health ages, menus and explanatory popovers are transient, with no URL; Escape
 or an outside click dismisses them. A menu becomes a sheet on touch devices.
 Notifications share one polite region, show at most three at once and move inside
-an open modal without restarting their timers or losing pause state. Escape dismisses notifications first without moving focus. Undo
+an open modal without restarting their timers or losing pause state. With a panel, dialog or menu open, Escape belongs to it; with nothing open it dismisses notifications without moving focus. Undo
 lasts ten seconds, pauses on hover or focus, and supports Command/Ctrl+Z outside
 editable fields. Errors stay until dismissed and also appear as local action-error
 rows; dismissing a toast does not remove its error row. These rows are not server
@@ -514,16 +574,17 @@ shape, accessible Error prefix and time disclosure. Example-mode read-only notic
 are temporary notifications and do not create error rows.
 
 中文：内容面板打开时增加一条历史记录，返回或 Escape 关闭；直接打开链接时，关闭后
-保留当前页面的筛选。宽度至少 1200 px 使用非模态旁侧面板，较窄时使用原生模态抽屉。
-焦点先到标题，关闭后回到当前对象的行；该行已移除时才回到原触发行或按钮。旁侧面板中的 j/k 按相邻表格实际显示的顺序和筛选遍历对象（包括数组分组），将下一行滚动到可见范围，不增加返回步骤；
-输入框、输入法组合输入和带修饰键的按键不触发切换。上表中的新地址现已生效；旧详情
+保留当前页面的筛选。宽度至少 1024 px 使用非模态旁侧面板，较窄时使用原生模态抽屉。
+焦点先到标题，关闭后回到当前对象的行；该行已移除时才回到原触发行或按钮。从列表打开的面板带有“上一个”“下一个”按钮和位置（如 3 / 62），j/k 作用相同：按该列表实际显示的顺序和筛选遍历，折叠分组按其顺序逐个经过，将对应行滚动到可见范围，不增加返回步骤；焦点位于面板内的列表（如数组元素）时，j/k 改为在该列表内移动。
+输入框、输入法组合输入和带修饰键的按键不触发切换。未打开面板时，j/k 在页面各列表的行间移动（含总览与动态页）。列表上方的搜索框中，向下键进入第一行，只剩一行时回车直接打开。
+点击链接或返回上一页后，焦点落在新页面标题。命令面板中同名作业合并为一行并标出数量，数组元素可按序号或 ID 找到，放不下时给出前往作业页的入口。上表中的新地址现已生效；旧详情
 地址仍兼容。来源步骤为 1（类型）、2（详情）、3（保存后的检查），步骤变更替换当前
 历史项，草稿字段不写入 URL。仅当前表单保存成功后自动检查；直接打开、刷新或历史恢复的
 第 3 步编辑链接等待点击“运行检查”，不自动发送检查请求，也不显示“设置已保存”。新连接向导仍留待后续页面更新。
 
 编辑、修复及移除确认不会因点击遮罩而关闭；确认默认聚焦“保留”，另一按钮明确说明
 移除对象。健康信息、菜单和说明浮层不占用 URL，触屏菜单使用抽屉。通知最多三条，
-共用一个礼貌播报区域，打开模态框时移入其中，移动不重置计时或暂停状态。Escape 先清空通知且不移动焦点。
+共用一个礼貌播报区域，打开模态框时移入其中，移动不重置计时或暂停状态。面板、对话框或菜单打开时，Escape 归它们；没有打开任何浮层时才清空通知，且不移动焦点。
 撤销保留十秒，悬停或聚焦时暂停；非输入区域支持 Command/Ctrl+Z。错误持续到手动关闭，
 并另列为本地操作错误行；清除通知不删除错误行。这些行不写入服务端 attention 状态，
 切换示例模式时清除。

@@ -2,7 +2,7 @@
 
 # ComputeDeck
 
-**3.0.0rc1 为预发行版。** 可[试用候选版](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v3.0.0rc1)或[安装最新稳定版](https://github.com/JiahaoZhang-Public/computedeck/releases/latest)。
+**4.0.0rc1 为预发行版。** 可[试用候选版](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v4.0.0rc1)或[安装最新稳定版](https://github.com/JiahaoZhang-Public/computedeck/releases/latest)。
 
 ComputeDeck 是一个只读的 GPU 工作仪表盘：无论作业跑在 Slurm、PBS、LSF 还是 Kubernetes
 集群上，还是在云 GPU 账号或你自己的 SSH 机器上，都能在一处看清。哪些作业在运行、
@@ -11,7 +11,7 @@ ComputeDeck 是一个只读的 GPU 工作仪表盘：无论作业跑在 Slurm、
 
 [English](README.md) · [安装](docs/install.md) · [运行方式](docs/deployment.md) · [配置说明](docs/configuration.md) · [插件开发](docs/plugins.md) · [变更记录](CHANGELOG.md)
 
-![使用内置示例数据的 ComputeDeck 总览：在用 GPU、排队与运行总数、待处理列表，以及两个集群上的当前作业](docs/assets/screens/overview.png)
+![使用内置示例数据的 ComputeDeck 总览：各集群的空闲 GPU、在用与排队总数、失败的作业及其原因、待处理列表，以及每个集群的状态](docs/assets/screens/overview.png)
 
 *截图均使用 ComputeDeck 内置的示例数据。*
 
@@ -21,12 +21,16 @@ ComputeDeck 是一个只读的 GPU 工作仪表盘：无论作业跑在 Slurm、
   排队或失败原因；已知时还会显示时长上限和日志路径。
 - **下一项任务放在哪里。** 按 GPU 型号、数量和运行时长，比较可用 GPU、QoS 上限和你自己的
   排队需求，并说明每项估计的依据。可以复制相应的 Slurm 参数；ComputeDeck 从不提交作业。
+- **作业结束时提醒你。** 在作业或作业数组上选择「结束时提醒我」，即可收到桌面通知、邮件或
+  Webhook 消息。在脚本里，`computedeck wait <作业>` 有同样的作用。
 - **云 GPU 及其费用。** 查看 RunPod、Lambda、AWS EC2、Vast.ai 和 GPUhub 上的实例、
   已知小时单价、累计费用、每日用量，以及长时间闲置 GPU 的提示。
 - **自有机器上的空闲 GPU。** 显示 SSH 机器上每张 GPU 的显存、利用率和使用者，支持
   NVIDIA 和 AMD。
 - **出了问题能修。** 统一的待处理列表，可逐项忽略；每个页面都显示仍需处理的数量（没有时
   显示数据的采集时间），连接检查会指出是哪一步、哪台机器出错。
+- **作业为什么失败。** 最近一天失败的作业及其原因排在页面最前面。在 Slurm 上还可以查看作业
+  输出的最后几行，并对比内存峰值与申请量。
 - **直连不到的来源也能接入。** 通过跳板机或采集机器访问集群，让 ComputeDeck 可以直接在
   笔记本上运行。添加来源时会根据 `~/.ssh/config` 推荐主机别名。
 - **随手可达。** 按 ⌘K（Ctrl K）输入作业、机器、集群、页面或操作名称的一部分即可打开；
@@ -34,9 +38,9 @@ ComputeDeck 是一个只读的 GPU 工作仪表盘：无论作业跑在 Slurm、
 
 <table>
   <tr>
-    <td width="40%"><img src="docs/assets/screens/job-detail.png" alt="作业列表旁的排队作业详情：用通俗语言说明调度器给出的排队原因、下一步建议和常见等待时间"></td>
+    <td width="40%"><img src="docs/assets/screens/job-detail.png" alt="作业列表旁的排队作业详情：用通俗语言说明调度器给出的排队原因、下一步建议、常见等待时间和预计开始时间"></td>
     <td width="40%"><img src="docs/assets/screens/where-to-run.png" alt="去哪跑：为 4 张 H100、24 小时的任务给出最佳估计和可用选项，其余选项折叠为一行"></td>
-    <td width="20%"><img src="docs/assets/screens/phone-overview.png" alt="手机上的总览：待处理和当前作业排成一列"></td>
+    <td width="20%"><img src="docs/assets/screens/phone-overview.png" alt="手机上的总览：空闲 GPU、其他总数和失败的作业排成一列"></td>
   </tr>
 </table>
 
@@ -83,14 +87,17 @@ uv run computedeck serve --open
 
 页面地址为 `http://127.0.0.1:8710`。接下来：
 
-- 开启**示例数据**，无需接入任何资源即可浏览界面。关闭前，示例模式会阻止一切修改。
-- 在**来源 → 添加来源**中填写你已在使用的 SSH 别名和用户名接入集群；SSH 必须能够免交互
-  登录。云账号的凭据请填写 `env:RUNPOD_API_KEY` 这样的引用，而不是密钥本身。详见
+- 选择**浏览示例数据**，无需接入任何资源即可浏览界面。关闭前，示例模式会阻止一切修改。
+- 选择**查找我的集群**，把 `~/.ssh/config` 中的集群和 GPU 机器一次添加进来，也可以在终端运行
+  `computedeck setup`。SSH 必须能够免交互登录。
+- 其他来源在**来源 → 添加来源**中添加。云账号的凭据请填写 `env:RUNPOD_API_KEY` 这样的引用，而不是密钥本身。详见
   [配置说明](docs/configuration.md)和 [Slurm 接入指南](docs/drivers/slurm.md)。
 - 本机直连不到的来源，在来源表单中为它选择**路由**；跳板机和采集机器可在来源页面通过
   **添加路由**创建。
 - 来源出错时，使用**测试连接**或 `uv run computedeck doctor --language zh-CN` 检查；
   结果说明见[诊断指南](docs/doctor.md)。`computedeck --version` 显示已安装的版本。
+
+**在终端中**，`computedeck status`、`jobs` 和 `gpus` 使用同一组数字作答，`computedeck wait <作业号>` 会在作业结束时返回。见[终端指南](docs/terminal.md)。
 
 ## 支持的来源
 
@@ -137,6 +144,9 @@ uv run computedeck serve --open
 
 **[3.0 开发计划](docs/3.0-roadmap.md)** · [实验视图使用说明](docs/experiments.md) · 在[项目路线图](https://github.com/JiahaoZhang-Public/computedeck/projects)查看作业排查、实验视图、连接恢复和资源选择的进展。
 
+- **4.0（预发行）：** 从首次使用到日常依赖：作业结束提醒、终端命令、每日自动核验的数据副本与
+  恢复命令，先讲清哪里失败、花了多少、下一步做什么的页面，以及适配平板、手机和大字号的布局。
+- **3.0（预发行）：** 作业排查、保存的视图与实验、恢复后保留原位置，以及针对具体作业比较其他去处。
 - **2.0：** 命令面板与键盘快捷键、可收起为图标栏的侧栏、可排序的表格、手机底部标签栏、
   让主要数字领先的页面、重复失败合并为一行、按登录身份统计用量，以及每个失败来源的下一步。
 - **0.8：** 经由跳板机或采集机器的路由，让 ComputeDeck 可以在笔记本上运行；

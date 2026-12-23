@@ -252,7 +252,7 @@ directory to allow only certain marketplaces and to block plugins.
 | `COMPUTEDECK_WEB_DIR` | the web app bundled with the package |
 | `COMPUTEDECK_LOG_LEVEL` | `info` |
 | `COMPUTEDECK_AUTH` | `off`; `token` makes every API request carry the access token (turn it on when other people have accounts on the machine that runs the service). Other values are refused, so a misspelling does not leave the service open |
-| `COMPUTEDECK_BACKUPS` | `10`: backups kept in `<data dir>/backups` |
+| `COMPUTEDECK_BACKUPS` | `10`: copies made with **Settings → Backup** that are kept in `<data dir>/backups` |
 
 ## Access token
 
@@ -260,7 +260,45 @@ Off by default. The service binds to `127.0.0.1`, which keeps other machines out
 
 ## Backups and restore
 
-**Settings → Backup** writes a consistent copy to `<data dir>/backups` and keeps the newest 10 (`COMPUTEDECK_BACKUPS`); older copies it wrote are removed. To restore, stop the service, copy a backup to a new data directory as `computedeck.sqlite`, and start the service with `COMPUTEDECK_DATA_DIR` pointing there. Backups contain no secrets; credential references must still resolve on the machine.
+The service keeps its own copies of the database in `<data dir>/backups`:
+
+| Written | Kept |
+|---|---|
+| once a day, while the service collects | the newest 3 |
+| before the first start of a new version | the newest 2 |
+| by you, with **Settings → Backup** | the newest 10 (`COMPUTEDECK_BACKUPS`) |
+
+Each copy is checked before an older one is removed, so a damaged database never replaces the
+good copies. When a daily copy cannot be written, or the database itself is damaged, **Needs
+attention** and `computedeck status` say so.
+
+To go back to a copy, stop the service, list the copies and choose one:
+
+```sh
+computedeck restore
+computedeck restore latest        # or a name from the list, or the path of a file
+```
+
+The database it replaces stays in the same directory as `replaced-….sqlite`. Remove it
+yourself when you no longer need it. `restore` refuses while the service runs, and refuses a
+copy that is damaged or was written by a newer version. To move to another computer, copy the
+file there and run `computedeck restore <file>`. Copies contain no secrets; credential
+references must still resolve on the machine.
+
+So that nothing is announced twice after a restore, messages still waiting in the copy are not
+sent, and the first collection of each source records job starts and endings without listing
+them in Activity or sending messages. A job being watched that is no longer listed gets one
+message saying that its outcome is unknown.
+
+**Going back to an older version.** An older ComputeDeck refuses a database that a newer one has
+changed in a way it cannot read. Install the older version, then restore the copy written
+before the upgrade.
+
+**When the clock is wrong.** History is removed after its retention time. A computer that starts
+with its clock far ahead would make all history look old, so nothing is removed until an
+observation made one to three days earlier shows that the clock was already running then. A
+clock that stays wrong for longer than a day cannot be told from a right one. Backups stamped
+in the future count as the oldest.
 
 A database row that cannot be read (damaged, or written by a broken tool) is skipped rather than stopping the service: it is logged once, and `/api/health` counts such rows by table under `unreadable_rows`. A tool whose setup or startup fails is reported in the Toolbox; the rest of the service keeps running.
 

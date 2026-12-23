@@ -52,6 +52,11 @@ testing a new core version. The viewer flag does not grant or revoke API access.
 Pending Slurm jobs can include an optional `expected_start_at` estimate. Plugins
 should allow for older rows that omit the field. The plugin API version stays the same.
 
+ComputeDeck 4.0 keeps `PLUGIN_API = 1`, `WEB_API = 1` and the database schema. A plugin whose
+upper bound is below 4.0, such as `requires=">=0.3,<4"`, does not load on 4.0 until the bound
+is widened (for example to `<5`, with the matching pip dependency and marketplace entry), after
+testing against 4.0. A channel kind can say with `available` whether this computer can send it.
+
 The 0.7 additions are optional per-GPU readings, run-start and spend fields,
 [usage rollups](#observed-usage-rollups-07),
 [low-use hints and settings](#low-gpu-use-additions-07), Slurm queue estimates,
@@ -162,7 +167,7 @@ what follows. Nothing it registers runs or resolves until the plugin is switched
 | `ctx.on_startup(fn)`, `ctx.on_shutdown(fn)` | Prepare and release resources, e.g. tables in `ctx.store.db`. Startup runs once, when the plugin is first on (at service start or when switched on); shutdown runs at service stop if startup ran. |
 | `ctx.health` | A function returning a small dict, shown in the Toolbox and `/api/health` while the plugin is on. Also called synchronously on every `/api/dashboard` request, so it must be cheap. Exceptions and non-dict results are reported as plugin health errors. |
 | `ctx.credential_scheme(name, resolver)` | Add a credential reference scheme, e.g. `vault:path`. While the plugin is off, its references fail with a message saying so. |
-| `ctx.runtime.cluster_lock(id)`, `ctx.runtime.semaphore` | Share the collector's connection budget when you reach clusters. |
+| `ctx.runtime.cluster_lock(id)`, `ctx.runtime.semaphore` | Share the collector's connection budget when you reach clusters: take the cluster's lock first, then the semaphore. The other order can hold a place while waiting for a slow cluster, or deadlock with a collection. |
 | `ctx.data_dir` | Private files in `plugins/<id>/` below the service data directory (mode 700). |
 | `ctx.get_state(key, default)`, `ctx.set_state(key, value)` | Persistent JSON values scoped to this plugin. |
 | `ctx.database()` | A context manager for a standard SQLite transaction in this plugin's database. |
@@ -344,7 +349,9 @@ repeatable `type`, `source_id`, `cluster_id`, `job` (the full stored job ID),
 even with a type filter. All reads exclude silent rows. `limit` remains 1–200 and the
 response remains a plain list. The exact `id` lookup takes precedence over filters.
 
-`category=failed|jobs|sources|gaps|changes|plugins` supplies the page's type filters.
+`category=failed|jobs|sources|gaps|changes|plugins` supplies the page's type filters;
+`outcome=failed|completed|started` keeps only the job events that went that way; a failure
+already reported by `job.failed` is not repeated by its `job.finished`.
 Failed includes `job.failed`, `source.failed` and the failure outcomes of `job.finished`.
 Sources includes collection failures and recoveries; gaps has its own category.
 Plugins currently selects `change.tool` (tool switches and settings), and also requires
@@ -549,7 +556,8 @@ stored states are unchanged until the next collection. `PLUGIN_API` and `WEB_API
 
 ## Notification channels
 
-The Notifications tool sends to email and webhooks. A plugin can add a channel kind:
+The Notifications tool sends to this computer, email and webhooks. A plugin can add a channel
+kind:
 
 ```python
 from computedeck.sdk import ChannelKind, Message, SettingField, register_channel
@@ -576,8 +584,8 @@ on its own: a slow or failing channel holds up no other channel, rule or event. 
 to `send` gets 30 seconds in all, from connecting to the end of the answer; after that it
 is cancelled and counts as a failure. Do not retry or wait inside `send`. A failure is
 tried again after 20 and then 90 seconds, also after a restart, except a `SourceError`
-with the code `credential_unavailable`, `webhook_url_invalid` or `channel_kind_unknown`,
-or any other exception, which fail at once. Blocking work belongs in a thread that
+with the code `credential_unavailable`, `webhook_url_invalid`, `channel_kind_unknown` or
+`desktop_unavailable`, or any other exception, which fail at once. Blocking work belongs in a thread that
 cancellation can stop, or the thread keeps running after the attempt is given up.
 
 ## Web pages
@@ -1470,10 +1478,28 @@ the pointer can hover.
 `--bg-selected`。按钮使用细边框和浮起的表面色，输入框和下拉框保留较深的边框。在 `Chips` 中，左、
 右、Home、End 键会移到另一个标签并选中它；DOM 与角色不变。行的悬停样式只在指针可悬停时生效。
 
+### Text size and touch in 4.0
+
+Sizes of text, rows and controls are now in `rem`, so the shared classes follow the
+browser's text size. The pixel sizes on this page hold at its default. On a touch screen
+the root size is 8/7 of the browser's, which makes body text 16 px and a `rem` there about
+18.3 px. A plugin that sizes its text in `rem` follows both; one that uses pixels keeps the
+size it had. Media queries for the width are best written in `em`: the frame changes at
+37.5em (phone tabs), 54em (sidebar with names) and 64em (details beside the list).
+`--accent-fill` is a blue in both themes, and so is `.button.primary`; `--fg-on-accent`
+stays readable on it. The panel headings, classes, tokens and exported components are the
+same.
+
+中文：文字、行高和控件尺寸改用 `rem`，公共样式类会跟随浏览器字号；本页的像素尺寸为默认字号下的
+数值。触屏上根字号为浏览器字号的 8/7，正文为 16 px，此时 1 rem 约为 18.3 px。插件用 `rem`
+设置字号会一同变化，用像素则保持原样。宽度媒体查询建议使用 `em`：框架在 37.5em（手机标签栏）、
+54em（带名称的侧栏）和 64em（详情与列表并排）处变化。两种主题下 `--accent-fill` 与主按钮均为蓝色，
+文字使用 `--fg-on-accent`。样式类、令牌和导出组件不变。
+
 ### Core layers in 0.8
 
 Core uses native modal dialogs for sheets, forms and confirmations, and a
-non-modal beside panel from 1200 px. Installed tool panels use
+non-modal beside panel from 1024 px (1200 px before 4.0). Installed tool panels use
 `#/toolbox?plugin=<tool-id>`; marketplace panels use
 `#/toolbox?tab=market&plugin=<name>@<marketplace>` (URL-encode the value).
 Back closes an opened panel; a cold link closes to the filtered list.
@@ -1482,7 +1508,7 @@ frozen compatibility classes are unchanged. Core notifications now share one
 polite region and appear inside the active modal. No default network call or
 plugin permission was added.
 
-中文：核心浮层在 1200 px 起使用非模态旁侧面板，较窄时以及表单/确认使用原生模态框。
+中文：核心浮层在 1024 px 起（4.0 之前为 1200 px）使用非模态旁侧面板，较窄时以及表单/确认使用原生模态框。
 工具与市场插件面板使用上面的 `plugin` 地址，返回关闭面板，直接链接关闭到筛选列表。
 `layers/*` 为内部实现；WEB_API 1、导出组件 DOM、令牌别名和兼容样式类均保持不变。
 通知共用一个礼貌播报区域并移入活动模态框，未增加默认网络请求或插件权限。

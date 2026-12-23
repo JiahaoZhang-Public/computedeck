@@ -25,20 +25,20 @@ An explicit grant is `verified`; a successfully read effective list that omits a
 partition and other scheduling constraints can still prevent a particular job from starting.
 The planner shows verified and unknown-access choices together in the main table, with
 one unchecked-access note per login. Only `not_associated` choices are collapsed.
-Unknown access keeps a fitting option at “Possible”; it cannot produce “Likely to start.”
+Unknown access keeps a fitting option at “Might start”; it cannot produce “Likely to start”.
 PBS, LSF and Kubernetes report `unknown` access until their own permission checks are
 implemented.
 
 Estimates account for the login's eligible queued GPU demand in the same QoS. Held,
 dependency, begin-time and array-throttled jobs are left out; unknown demand that could
-consume the remaining room prevents a “Likely” estimate. Within each verdict, choices
+consume the remaining room prevents “Likely to start”. Within each verdict, choices
 rank by whether the request fits one node, room after your queue, free GPUs and verified
-access. The best-estimate card uses the first row only when it is likely or possible.
+access. The best-estimate card uses the first row only when it says “Likely to start” or “Might start”.
 These are estimates, not a queue position or a guarantee that Slurm will start the job.
 
 A pending personal-limit wait (for example `QOSMaxGRESPerUser` or
-`AssocMaxJobsLimit`) whose known GPU request fits the collected headroom caps a
-"Likely" estimate at "Possible". The explanation names the job and reason: the
+`AssocMaxJobsLimit`) whose known GPU request fits the collected headroom lowers
+"Likely to start" to "Might start". The explanation names the job and reason: the
 scheduler may count differently or enforce limits that were not collected. A larger
 limit-held job does not trigger this cap, and stale or unknown relevant data is not
 treated as proof of a contradiction.
@@ -150,9 +150,9 @@ PBS and LSF use the offset from their existing remote clock for terminal timesta
 that current offset may differ across a daylight-saving transition. Their legacy
 failure-row `end` strings also remain unchanged, with `ended_at` carrying the offset. No extra SSH connection is added.
 
-### Copy-only submit flags
+### Copy-only submit command
 
-Where to run can copy flags or `#SBATCH` header lines using the requested GPU count and
+Where to run can copy an `sbatch` command, its flags alone or `#SBATCH` header lines, using the requested GPU count and
 optional run time. A safe QoS name always comes from the selected option. GPU model
 spelling comes from current scheduler node records in that cluster, regardless of health,
 and must have one unambiguous safe spelling matching the request case-insensitively.
@@ -160,10 +160,26 @@ Account and partition come from your own current jobs or recent failures in that
 including current jobs from twin logins with the same cluster and username. A partition
 also needs a currently observed usable matching node. Unknown or unsafe flags are
 combined into one visible note; model, multi-node and zero-time notes remain separate.
-Neither copied format includes notes. Uniform known node capacity permits an exact
+No copied format includes notes. Uniform known node capacity permits an exact
 multi-node split; other layouts remain manual. This is not a submission or an access check.
 See [request copying](../metrics.md#copying-requests-and-reusing-job-shapes)
 for the evidence, rounding and preset rules.
+
+## Output and memory of one job
+
+**Show output** in a job's details reads that job from its cluster at that moment, over the same
+SSH login as collection:
+
+- the last 60 lines of its output file, 8,000 characters at most. The path comes from `scontrol show job`;
+  when the job has a separate, non-empty error file, that one is shown.
+- requested and peak memory from `sacct`. Peak memory (`MaxRSS`) is the largest single task,
+  sampled at intervals, so it is compared with the job's request only for a job of one task on
+  one node.
+
+Nothing is stored or logged, because output may hold secrets, and read-only mode does not offer
+the button. Slurm forgets a job's output path some minutes after it ends (`MinJobAge`); after
+that ComputeDeck says so and shows the memory only. It is not available for other schedulers or
+for a source collected by a collection machine.
 
 ## Queue estimates and fair-share
 

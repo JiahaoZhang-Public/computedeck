@@ -6,13 +6,14 @@ read those figures. `—` means unknown or no measurement; `≥ n` is a known su
 with named missing evidence. Neither means zero.
 
 - **Freshness** in the topbar uses the oldest enabled source’s last successful collection. If any enabled source has never succeeded, it says "Not collected yet". Disabled sources and manual SSH checks do not make the fleet age newer. The top bar shows the number of items that still need attention (service faults always show); when none do, it shows only this age, in a neutral colour. A turning Refresh icon means a collection is running, and Refresh can queue the other sources. Open it on any page for source ages, next attempts, backoff and service faults. The age can look older than in earlier releases because it no longer follows the newest source.
-- **GPUs in use** counts GPUs allocated to your running jobs and running cloud instances. For SSH GPU machines it counts all users’ GPUs with visible compute processes or an empty process list with known memory and either memory use at least max(1024 MiB, 5% of total GPU memory) or utilization at least 5%. Unavailable process visibility (for example on AMD GPUs), or missing memory without visible processes, remains unknown. A monitored machine added by hand counts while its last SSH check, less than 20 minutes old, reached it; otherwise its use is unknown. Machines with monitoring off are excluded and included in the tile's count of what is not counted. A partial total is its own trigger: the number (“≥ 27”, accessible name “≥ 27, 5 not counted”) opens a list that names each unmeasured machine or login, explains why and links to it. Checking a cloud instance over SSH never changes the GPUs its provider lists. When a source has not been collected recently, the number is a subtotal and is labeled as such.
+- **Free GPUs** leads Overview. It adds up the unallocated GPUs on the usable nodes of your clusters and names the two clusters with the most. A cluster whose nodes were not collected makes it a lower bound that opens the logins concerned; a cluster without usable GPUs adds none. Your own limits can still be smaller: ask Where to run. Until a source has been read for the first time, Overview shows no figures and leads with what stops the collection.
+- **GPUs in use** counts GPUs allocated to your running jobs and running cloud instances. For SSH GPU machines it counts all users’ GPUs with visible compute processes or an empty process list with known memory and either memory use at least max(1024 MiB, 5% of total GPU memory) or utilization at least 5%. Unavailable process visibility (for example on AMD GPUs), or missing memory without visible processes, remains unknown. A monitored machine added by hand counts while its last SSH check, less than 20 minutes old, reached it; otherwise its use is unknown. Machines with monitoring off are excluded and included in the tile's count of what is not counted. A partial total is its own trigger: the number (“≥ 27”, accessible name “≥ 27, 6 not counted”) opens a list that names each unmeasured machine or login, explains why and links to it. Checking a cloud instance over SSH never changes the GPUs its provider lists. When a source has not been collected recently, the number is a subtotal and is labeled as such.
 - **Provider-reported running** instances (for example RunPod) count their listed GPUs as held, with the label "Running (reported by provider)". This is an allocation report, not a readiness check. `desired_running` remains unknown because it can mean provisioning. Stopped, terminated, deleted, desired-stopped and desired-terminated instances hold no GPUs. A missing GPU count or a stale source still makes the total partial. The same lifecycle table drives the headline, history and low-use suggestions.
 - **SSH checks** of a cloud instance are kept across provider listings while its host, port and user stay the same, so a failed connection stays failed until it is checked again. A listing that reports the instance no longer holds GPUs clears the old check, even if it retains an endpoint. The check shows its own age next to the listing's; counting a provider's allocation never makes an old utilization reading fresh.
 - **Usable capacity** includes only healthy nodes from enabled, current sources. Down, drained, reserved, UNKNOWN, FUTURE, ERROR and nonresponsive (`*`) nodes are unavailable. Slurm nodes must belong to a partition. Power-saving nodes with idle, free or empty base states, and PBS provisioning, sleep and wait-provisioning nodes, cannot contribute current usable or free GPUs. Nodes with assigned work remain usable and retain their allocations even with power flags. DYNAMIC_FUTURE is not the FUTURE state and does not exclude an idle node. Non-faulty resting Slurm power-saving nodes (with or without CLOUD) and PBS sleep/provisioning nodes are labelled **available on demand**, never free now. They remain healthy for cluster status and do not count as unhealthy nodes. Usable, unavailable and on-demand GPU counts are separate parts of the total inventory; GPUs on unknown-state nodes remain unknown. An outage reads "0 usable · N unavailable", alongside the total inventory. **Unallocated** GPUs are usable capacity minus the allocations on those usable nodes. QoS limits and your access still constrain where you can run.
 - **QoS limits** are what the scheduler shows for your login. Limits alone do not prove access. The planner shows verified and unknown-access options together, with one access note per login. Only options without an association are collapsed. Limits of different QoS do not add up.
-- **Where to run** estimates account for this login's eligible queued jobs in the same QoS. Held, dependency, begin-time and array-task-limit jobs are excluded. Eligible jobs are considered in listed order, subtracting each only if it fits the room left after previously counted jobs. A larger job is skipped because it cannot start first. If the remaining queued GPUs starting first would leave insufficient headroom for the request, the option reads "Likely to wait for your queue". This is an estimate, not FIFO or a promise of scheduling order. Unknown queued GPU counts that could consume remaining room, or a job list that is no longer current, prevent a "Likely" estimate. An unlimited room is unaffected by queued demand, even when its GPU count is unknown. Model-specific limits count the matching queued GPUs; generic limits count all models. "Room used by queue", in each option's details, shows the reduction in available headroom across these limits, rather than the total GPUs requested by all queued jobs. Kubernetes resource-quota usage already includes admitted pending pods, so those queues are not subtracted again. An option whose access could not be verified shows the estimate **Unknown**, with the reason in its details. The best-estimate card is the first table row, and appears only when that row's estimate is likely or possible. Within a verdict, options sort by fitting on one node, room after the queue, free GPUs, then verified access.
-  If an eligible pending job waits on a personal-limit reason even though its known GPU request fits the collected headroom, a "Likely" estimate becomes "Possible". The explanation names the job and scheduler code: the scheduler may count differently or enforce limits that were not collected. This does not assert that the new request will wait. Larger limit-held jobs do not trigger this cap; stale jobs, unknown relevant counts or models, and Kubernetes resource quotas do not supply contradiction evidence. If any finite per-model GPU cap exists, GPU-limit evidence must name exactly the requested model. Job-count and submit-count waits (`QOSMaxJobsPerUserLimit`, `QOSMaxSubmitJobPerUserLimit`, `AssocMaxJobsLimit`, `AssocMaxSubmitJobLimit`) still cap the estimate when QoS count limits are missing or unlimited. Association limits are separate from QoS limits and are not collected; a wait can also reflect an uncollected partition QoS limit. Any collected jobs or submit rule already at its limit prevents contradiction evidence. Zero-GPU GRES waits and CPU-limit waits are not used because their resource headroom is not evaluated. CPU-only running jobs consume no model-specific GPU headroom. The queue column uses short translated reason-class labels and keeps the raw code on hover; unrecognised reasons remain visible as reported.
+- **Where to run** estimates account for this login's eligible queued jobs in the same QoS. Held, dependency, begin-time and array-task-limit jobs are excluded. Eligible jobs are considered in listed order, subtracting each only if it fits the room left after previously counted jobs. A larger job is skipped because it cannot start first. If the remaining queued GPUs starting first would leave insufficient headroom for the request, the option reads "Likely to wait behind your jobs". This is an estimate, not FIFO or a promise of scheduling order. Unknown queued GPU counts that could consume remaining room, or a job list that is no longer current, prevent "Likely to start". An unlimited room is unaffected by queued demand, even when its GPU count is unknown. Model-specific limits count the matching queued GPUs; generic limits count all models. Queued GPUs that are not subtracted are counted in the option's details ("Not subtracted"). "Room used by queue", in each option's details, shows the reduction in available headroom across these limits, rather than the total GPUs requested by all queued jobs. Kubernetes resource-quota usage already includes admitted pending pods, so those queues are not subtracted again. An option whose access could not be verified shows the estimate **Unknown**, with the reason in its details. The best-estimate card is the first table row, and appears only when that row reads "Likely to start" or "Might start". Opened from a queued job, the card says instead where to submit the job, or that waiting looks best; the queue the job is already in is not offered, and a wait the job asked for itself (a dependency, a hold, a begin time or an array limit) gets no other queue. Within a verdict, options sort by fitting on one node, room after the queue, free GPUs, then verified access.
+  If an eligible pending job waits on a personal-limit reason even though its known GPU request fits the collected headroom, "Likely to start" becomes "Might start". The explanation names the job and scheduler code: the scheduler may count differently or enforce limits that were not collected. This does not assert that the new request will wait. Larger limit-held jobs do not trigger this cap; stale jobs, unknown relevant counts or models, and Kubernetes resource quotas do not supply contradiction evidence. If any finite per-model GPU cap exists, GPU-limit evidence must name exactly the requested model. Job-count and submit-count waits (`QOSMaxJobsPerUserLimit`, `QOSMaxSubmitJobPerUserLimit`, `AssocMaxJobsLimit`, `AssocMaxSubmitJobLimit`) still cap the estimate when QoS count limits are missing or unlimited. Association limits are separate from QoS limits and are not collected; a wait can also reflect an uncollected partition QoS limit. Any collected jobs or submit rule already at its limit prevents contradiction evidence. Zero-GPU GRES waits and CPU-limit waits are not used because their resource headroom is not evaluated. CPU-only running jobs consume no model-specific GPU headroom. The queue column uses short translated reason-class labels and keeps the raw code on hover; unrecognised reasons remain visible as reported.
   Sources with the same cluster and username share one option per QoS, preferring current QoS-limit data, then current job data, then the latest successful collection. Jobs attributed to either current twin are counted once, using their newest observation, even when the retained QoS source's job list is not current; an empty twin QoS list adds no extra row; different usernames remain separate options.
 
   若同一登录、同一 QoS 的可调度等待作业因个人配额受限，而已知 GPU 请求仍能放入采集到的余量，“很可能”会降为“可能”。说明列出作业和调度器原因码，提示调度器计数可能不同，也可能存在未采集到的限制，不保证新作业一定等待。超过余量的作业不触发此规则；过期作业、相关数量或型号未知的数据以及 Kubernetes 资源配额不作为矛盾证据。存在有限的型号 GPU 配额时，GPU 限制作业必须具有与请求一致的单一已知型号。作业数和提交数等待（`QOSMaxJobsPerUserLimit`、`QOSMaxSubmitJobPerUserLimit`、`AssocMaxJobsLimit`、`AssocMaxSubmitJobLimit`）在 QoS 计数上限缺失或无限制时仍会降低估计。关联限制独立于 QoS 限制且未被采集，等待也可能来自未采集的分区 QoS 限制。若已采集的任一作业数或提交数规则已达上限，则不提供矛盾证据。零 GPU 作业的 GRES 等待和 CPU 限制等待不触发矛盾提示，因为对应资源的余量未计算。纯 CPU 运行作业不占用特定型号 GPU 配额。排队列对已识别的原因显示简短分类标签，悬停可见原始代码；未识别的原因直接显示调度器原文。同一集群和用户名的重复连接按 QoS 合并，优先保留 QoS 配额数据当前有效的来源，其次比较作业数据是否当前有效，最后比较最近成功采集时间；两条连接的当前作业按最新观测去重，即使保留的 QoS 来源没有当前作业列表也会使用另一条连接的当前作业，空 QoS 列表的重复连接不再增加额外行，不同用户名保持独立。
@@ -25,7 +26,7 @@ with named missing evidence. Neither means zero.
 
 - **Utilization** is a percentage, separate from allocation. GPU utilization is weighted by the number of GPUs observed, and the coverage figure reports how many GPUs contributed. CPU and memory utilization are simple means of available samples, not weighted by cores or RAM. Samples come from current running jobs and reachable SSH readings less than twelve minutes old; missing samples are left out, not treated as idle. Machines with monitoring off do not contribute. An instance reading covers the visible host, which can include more than the container. The twenty-minute rule for a hand-added machine's allocation does not extend the twelve-minute utilization window.
 - **History** uses the same server allocation and utilization figures as Overview and Usage. Periods without data stay empty. Older points stay unchanged; excluding unmonitored machines can create a step at upgrade.
-- **Jobs counts** include only current jobs from enabled logins. If an enabled login lacks a current list, the count is partial. Last-known jobs remain visible as stale rows but do not increase the current count. The navigation badge and unfiltered Jobs count use the same server selection.
+- **Jobs counts** include only current jobs from enabled logins. If an enabled login lacks a current list, the count is partial. Last-known jobs remain visible as stale rows but do not increase the current count. The unfiltered Jobs count uses the same server selection.
 - **Prices** are for the whole instance per hour, not per GPU. Only held instances (`running` or `reported_running`) contribute to the current hourly estimate. Other states show the known price as “while running”; their running cost is unknown, never zero. Currencies are never added together.
 
 ## Scope and freshness
@@ -123,7 +124,7 @@ because it now follows the oldest enabled source instead of the newest one.
 
 ## Needs attention
 
-The Overview tile, navigation badge and attention panel count the same server list of
+The status button, its panel and the Overview list count the same server list of
 unmuted items. The first collection failure appears as a warning; two consecutive
 failures or stale data make it an error. Stale data becomes an error after three
 collection intervals. Built-in drivers classify cluster availability using the
@@ -158,7 +159,7 @@ next collection, machine check, attention action, source or machine edit/removal
 tool update. Unreadable acknowledgement rows are discarded during the same cleanup;
 dashboard reads never delete saved state.
 
-The tile, badge, health pill and list count only items that are not dismissed or snoozed.
+The status button, its panel and the list count only items that are not dismissed or snoozed.
 Those remain in the collapsed "Dismissed (N)" group with Restore and their snooze expiry,
 when applicable. This state is saved on the service and shared by all viewers. Background-task
 faults and unreadable rows cannot be dismissed. In example data, dismissing and restoring change
@@ -170,7 +171,7 @@ only; the cause, readings, cost and times are in the detail each row opens.
 不会重新提醒。问题解决后，下次采集、机器检查、待处理项操作、数据源或机器的编辑/删除，
 或工具更新会清除其已保存的确认状态。无法读取的确认记录也会在清理时删除；读取概览不会删除保存的状态。
 
-概览卡片、导航徽标、健康状态标记和列表只统计未忽略、未暂缓的项目。这些项目保留在默认折叠的
+状态按钮、其面板和列表只统计未忽略、未暂缓的项目。这些项目保留在默认折叠的
 “已忽略（N）”中，可点“恢复”，并显示暂缓截止时间。状态保存在服务端，所有查看者共享。后台任务
 故障和无法读取的数据行不能忽略。示例数据中，忽略和恢复只改变当前页面：不发送任何请求，刷新后复原。
 每行只写“是什么”和状态；原因、读数、费用和时间在该行打开的详情中。
@@ -226,6 +227,14 @@ Pod 运行中或最终成功时，此前的容器失败仍产生 `job.failed` �
 记账窗口无法覆盖完整空档时，未知结果会说明历史查询范围的限制。
 
 ## Exploring activity / 浏览动态
+
+**Since your last visit** on Overview counts the job events recorded after this browser last had
+ComputeDeck open, once at least an hour has passed. Each count opens Activity for exactly those
+jobs and that period. Cancelled jobs and unknown outcomes are not counted as failed or completed. The time of
+the last visit is kept in the browser and never sent.
+
+中文：总览上的“上次查看以来”统计此浏览器上次打开 ComputeDeck 之后记录的作业事件（间隔至少一小时）。
+点击数字可在动态页面中查看同一时间段内的这些作业。取消和结果未知的作业不计入失败或完成。上次访问时间只保存在浏览器中。
 
 Open **Activity** from the sidebar, or **All activity** on Overview or Jobs. Choose
 Failed, Jobs, Sources, Gaps, My changes or Plugins; Plugins currently shows changes to
@@ -370,7 +379,7 @@ Jobs and Overview group two or more listed elements with the same cluster and ar
 into one row. Filtering by tab, cluster or search happens first, so a summary includes only
 the matching elements; a single matching element remains an ordinary job row. Searching
 matches the array id as well as element ids. Overview takes its first eight rows after grouping.
-Tiles, navigation badges, tabs and panel counts still count elements using the server summary.
+Tiles, tabs and panel counts still count elements using the server summary.
 
 The array row shows one summary ("30 jobs · 4 running", or "· N queued" when nothing runs),
 queue or QoS (`mixed` when they differ), and a short label for the most common reported pending
@@ -398,7 +407,7 @@ opening the row lists each job, and a failure seen once stays an ordinary row.
 
 作业页和总览把同一集群、同一数组中至少两个已列出的元素合并为一行。先按标签、集群和
 搜索条件筛选，再分组，因此摘要只包含匹配的元素；仅匹配一个元素时仍显示普通作业行。
-搜索同时匹配数组 ID 和元素 ID。总览在分组后取前八行。卡片、导航徽标、标签和面板的
+搜索同时匹配数组 ID 和元素 ID。总览在分组后取前八行。卡片、标签和面板的
 计数仍按元素计算，使用服务端汇总。
 
 数组摘要显示数量非零的运行中（含配置和收尾）、等待中及其他状态、队列或 QoS、分区
@@ -550,11 +559,13 @@ visible processes. The reason code is unchanged; it does not imply the process q
 
 ### Copying requests and reusing job shapes
 
-Where to run offers **Copy submit flags** on Slurm options estimated likely, possible,
+Where to run offers **Copy command** on Slurm options estimated likely, possible,
 behind your queue or busy, unless a per-job rule decides the verdict. It copies only;
-the toast confirms that nothing was submitted. Example mode disables this copy action.
-The format switch chooses flags alone (no command or comments) or `#SBATCH` header lines
-and remembers the choice in this browser when storage is available.
+the toast confirms that nothing was submitted. When several logins of the cluster are
+connected, the option and the toast name the login to run it with. The command is
+`sbatch <flags> your-job.sh`, with the name of your own script to put in. The menu beside
+it chooses the flags alone or `#SBATCH` header lines instead and remembers the choice in
+this browser when storage is available.
 
 QoS always comes from the selected option when its name can be used safely in a flag.
 Model spelling comes from current scheduler node records for this cluster, regardless of
@@ -563,7 +574,7 @@ partition still require an unambiguous value from your own current jobs or recen
 failures in that QoS. Current jobs from any twin login with the same cluster and
 username can provide evidence. A partition also needs a currently observed usable
 matching node. Missing or unsafe flags are combined into one visible note. Model
-omissions, multi-node layout and zero-time notes stay separate; neither copied format
+omissions, multi-node layout and zero-time notes stay separate; no copied format
 contains these notes. A model containing spaces, or without one unambiguous current
 spelling, is omitted with a note to add the model before submitting. Generic GPU counts
 and entered run time come from the request. Positive hours round to the nearest minute
@@ -593,15 +604,15 @@ Prefilling run time in presets and drawer links remains deferred in this slice. 
 `time_limit` (including Slurm/PBS failure records and example data); a later change could
 fill hours from it when known and parseable.
 
-中文：“在哪里运行”在 Slurm 的较可能启动、可能、较可能等待你的排队作业及空闲不足选项上提供“复制提交参数”，
-由每作业规则决定的选项除外。操作只复制，提示明确说明未提交任何作业；示例模式禁用此复制按钮。
-可选择不含命令或注释的单行参数，或 `#SBATCH` 脚本头部，格式偏好在浏览器允许时保存。
+中文：“在哪里运行”在 Slurm 的“很可能开始”“可能开始”“可能排在你的作业之后”和“空闲不足”选项上提供“复制命令”，
+由每作业规则决定的选项除外。操作只复制，提示明确说明未提交任何作业。同一集群连接了多个登录身份时，选项和提示会写明该用哪个身份运行。复制的命令为 `sbatch <参数> your-job.sh`，请换成自己的脚本名。
+旁边的菜单可改为只复制参数或 `#SBATCH` 脚本头部，格式偏好在浏览器允许时保存。
 QoS 始终来自所选选项，只要名称可安全用于参数。型号写法来自该集群当前的调度器节点记录，
 不受节点健康状态影响：忽略大小写匹配后必须只有一种可安全用于参数的写法。账户和分区仍需
 同一集群、用户名和 QoS 的当前作业或近期失败记录提供唯一值；任一相同账户的重复连接都可
 提供当前作业证据。分区还必须出现在当前观测的、符合型号且可用的节点上。
-未知或不安全的参数合并为一行提示，型号、多节点布局和零运行时间的提示保持独立；两种复制
-格式均不包含提示文字。包含空格或无法确认唯一当前写法的型号会省略，提示提交前补充。
+未知或不安全的参数合并为一行提示，型号、多节点布局和零运行时间的提示保持独立；复制的
+内容均不包含提示文字。包含空格或无法确认唯一当前写法的型号会省略，提示提交前补充。
 GPU 数和运行时间来自表单；正数小时四舍五入到分钟（至少一分钟），零因在 Slurm
 表示不限时而省略。仅在所有匹配可用节点的 GPU 容量一致且已知、请求超过单节点容量并可整除时
 添加节点数，同时把 GPU 参数改为每节点数量；其他已知多节点需求只提示，不推测布局。
@@ -705,13 +716,19 @@ GPUhub API 文档未说明小时基础价格是每 GPU 还是每容器，因此�
 ## Usage & cost: now and over range
 
 Usage & cost (`#/usage`) is the home of the allocation/utilization chart; Overview
-links to it. **Now** uses `summary.groups` for your GPUs in use and `summary.spend`
-for hourly rates by group, with currencies kept separate. The top eight groups are
-shown separately; Other retains any unknown members as a lower bound. Unknown values
+links to it. It leads with one **Spend today** card for each currency, with the last seven
+days in one line below it, the currency with most spent in seven days first, and one
+**GPU-hours, 7 days** card for all connected logins together. Then come GPUs in use now, the
+spend rate now and GPU utilization, and the chart. With no price and no spend recorded,
+GPU-hours, GPUs in use and GPU utilization lead. Until the history arrives, the cards hold
+placeholders, as the order of the currencies is not yet known. The tables are behind one
+disclosure, which also holds the average CPU and memory utilization; a link with `by=` opens
+it. The current figures use `summary.groups` for your GPUs
+in use and `summary.spend` for hourly rates by group, with currencies kept separate. The top
+eight groups are shown separately; Other retains any unknown members as a lower bound. Unknown values
 use an empty hatched track. Missing prices, uncertain lifecycle states and unavailable
 cloud connections remain named behind the figures themselves: each partial figure opens the
-list. The spend panel is tagged Estimate and the **Per day at this rate** tile is a projection
-at the current rate, not a bill. Priced running instances are a table (Instance, Rate,
+list. The current rate is an estimate, not a bill. Priced running instances are a table (Instance, Rate,
 Running for, Cost so far) whose rows open their drawers by keyboard or pointer; a run only
 seen running, not reported by the provider, reads as a lower bound. No run detail is shown
 when the start is unknown. Disabled connections are excluded.
@@ -730,7 +747,7 @@ boundary hourly buckets are prorated, including timezone offsets and DST boundar
 Days cut off by the range show the local start or end time they cover.
 
 Partial days show observation coverage (on hover in the daily tables, as a mark on the
-period tiles); uncertain quantities show lower bounds or unknown. Before-upgrade days and days without collection read **Not recorded**, not
+period figures); uncertain quantities show lower bounds or unknown. Before-upgrade days and days without collection read **Not recorded**, not
 zero. GPU-hours rows use the time that the group's allocation or lower bound was known;
 a collected but entirely unknown group reads **Not measured**. Groups without an enabled
 source are omitted from new samples even when cloud instances are retained, so paused
@@ -738,11 +755,11 @@ groups leave missing time. Hand-added platform groups remain included.
 Spend coverage still means collection time, not proof that every price was known.
 Values following ≥ are rounded down to the displayed precision. Historical groups
 no longer configured carry a “removed” label.
-Daily spend and the **Spend today** / **Spend, last 7 days** tiles are **estimated from hourly prices
+Daily spend and the **Spend today** cards with their seven-day lines are **estimated from hourly prices
 observed while ComputeDeck was collecting, not a bill**. The two headline totals use
-the last seven days, independent of the selected range, so they sit above the **Over time**
-panel; the range control is in that panel's heading and changes everything in it: the daily
-tables, the bars by login and the chart. They exclude collection
+the last seven days, independent of the selected range, so they lead the page; the range
+control in the heading of **Over time** changes the chart, the daily tables and the bars by
+login. They exclude collection
 gaps and do not reconstruct provider billing, storage charges or prices before
 observation. They are separate from each instance's start-time-based estimate.
 
@@ -776,10 +793,15 @@ The example includes two currencies, a collection gap and pre-upgrade history, t
 
 ## 用量与费用：当前与所选时间范围
 
-「用量与费用」（`#/usage`）集中展示用量趋势图，概览通过链接进入。「当前」直接读取
+「用量与费用」（`#/usage`）集中展示用量趋势图，概览通过链接进入。页面先为每个币种显示一张「今天
+费用」卡片，下面一行是近七天费用（七天内花费最多的币种在前），另有一张「近 7 天 GPU 小时」卡片，
+合计所有已连接的登录身份。随后是当前使用中的 GPU、当前每小时费用和 GPU 利用率，然后是趋势图。
+没有价格也没有费用记录时，改由 GPU 小时、使用中的 GPU 和 GPU 利用率领先。历史数据到达前币种顺序
+未知，卡片只显示占位块。各表格收在一个折叠区内（CPU 与内存平均利用率也在其中），带 `by=` 的链接
+会将其展开。当前数值直接读取
 服务端分组汇总，展示你使用中的 GPU 及每小时费用，不混合币种。前八组单独显示，
 「其他」包含未知项时仍标为下界；未知数值使用空的斜线条，并列出未测量或费用未知的
-对象。按当前费率推算的每日费用始终标注为预测、非账单。可通过键盘打开有价格的运行中
+对象。当前费率为估算、非账单。可通过键盘打开有价格的运行中
 实例详情；起始时间未知时不追加运行详情。停用的连接不参与统计。当前数据不受时间范围影响。
 
 「所选时间范围」将 `24h`、`7d`、`30d` 保存在 URL 中；旧链接 `24` 对应 24h，
@@ -796,8 +818,8 @@ The example includes two currencies, a collection gap and pre-upgrade history, t
 暂停期间也保持缺失。手动添加的平台分组仍会记录。
 费用覆盖率仍只表示采集时长，不保证所有价格均已知。
 ≥ 后的数值按显示精度向下取整。已移除的历史分组标注「已移除」。
-今日与最近七天的估算固定使用最近七天的数据，不随范围切换改变，因此位于「历史用量」面板
-上方；范围切换位于该面板标题处，面板内的每日表格、按登录身份的条形图和趋势图都随它变化。
+今日与最近七天的估算固定使用最近七天的数据，不随范围切换改变，因此位于页面最前；
+范围切换位于「历史用量」标题处，趋势图、每日表格和按登录身份的条形图都随它变化。
 这些数值仅来自采集期间观察到
 的小时价格，并非账单，不补算采集间断、存储费或采集前价格，与实例本次运行估算分开。
 
@@ -904,7 +926,8 @@ other users' job ids are never stored or logged.
 
 The drawer shows Slurm's estimated start in your timezone, with a relative time
 such as “in ~3 h”. This comes from your own job's `StartTime`, so it can appear
-even when the cluster hides other users' jobs. The estimate can change. Missing
+even when the cluster hides other users' jobs. It leads as **Expected start** while the
+time is ahead, for every wait that the job did not ask for itself. The estimate can change. Missing
 or unreadable estimates show as unavailable. Older snapshots without
 `expected_start_at` say the estimate has yet to be collected. See the
 [Slurm driver](drivers/slurm.md#job-requests-and-times) for timezone handling.
@@ -927,6 +950,7 @@ Resources 作业仅在该分区的前方作业数和同优先级作业数均为�
 
 详情面板按你的时区显示 Slurm 预计开始时间，并附上“约 3 小时后”这样的相对时间。
 预计时间取自你自己作业的 `StartTime`，即使集群隐藏其他用户的作业，也可以显示。
+只要时间未过，且不是作业自身要求的等待，就以“预计开始”列在前面。
 预计时间可能变化。Slurm 未提供时间或时间无法解析时，面板会提示暂时无法获取。
 没有 `expected_start_at` 字段的旧快照会提示尚未采集。时区处理详见
 [Slurm 驱动说明](drivers/slurm.md#job-requests-and-times)。

@@ -2,7 +2,7 @@
 
 # ComputeDeck
 
-**3.0.0rc1 is a pre-release.** [Try the candidate](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v3.0.0rc1) or [install the latest stable version](https://github.com/JiahaoZhang-Public/computedeck/releases/latest).
+**4.0.0rc1 is a pre-release.** [Try the candidate](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v4.0.0rc1) or [install the latest stable version](https://github.com/JiahaoZhang-Public/computedeck/releases/latest).
 
 ComputeDeck is a read-only dashboard for your GPU work, wherever it runs: Slurm, PBS, LSF
 and Kubernetes clusters, cloud GPU accounts and your own SSH machines. It shows what is
@@ -12,7 +12,7 @@ needs no administrator access and no agent on the clusters.
 
 [中文](README.zh-CN.md) · [Install](docs/install.md) · [Running ComputeDeck](docs/deployment.md) · [Configuration](docs/configuration.md) · [Plugins](docs/plugins.md) · [Changelog](CHANGELOG.md)
 
-![ComputeDeck overview with built-in example data: GPUs in use, queued and running totals, a Needs attention list and current jobs on two clusters](docs/assets/screens/overview.png)
+![ComputeDeck overview with built-in example data: free GPUs per cluster, totals in use and queued, the jobs that failed with their causes, a Needs attention list and the state of each cluster](docs/assets/screens/overview.png)
 
 *Screenshots use ComputeDeck's built-in example data.*
 
@@ -24,6 +24,9 @@ needs no administrator access and no agent on the clusters.
 - **Where your next run fits.** Compare usable GPUs, QoS limits and your own queue by GPU
   model, count and run time, with the evidence behind each estimate. Copy matching Slurm
   flags; ComputeDeck never submits anything.
+- **A message when a job ends.** Choose **Tell me when it ends** on a job or array and get a
+  desktop notification, an email or a webhook call. In a script, `computedeck wait <job>`
+  does the same.
 - **Cloud GPUs and their cost.** Instances on RunPod, Lambda, AWS EC2, Vast.ai and GPUhub
   with known hourly prices, cost so far, daily usage and hints about GPUs that sit idle.
 - **Free GPUs on your machines.** Per-GPU memory, utilization and owners on SSH machines,
@@ -31,6 +34,8 @@ needs no administrator access and no agent on the clusters.
 - **Problems you can fix.** One Needs attention list you can clear item by item, a count
   of what still needs attention on every page (the age of the data when nothing does), and
   connection checks that name the step and the machine that failed.
+- **Why a job failed.** The failed jobs of the last day lead the page, each with its cause.
+  On Slurm, read a job's last output lines and compare its peak memory with the request.
 - **Sources you cannot reach directly.** Reach a cluster through a jump host or a
   collection machine, so ComputeDeck can run on your laptop. Add-source forms suggest
   host aliases from your `~/.ssh/config`.
@@ -40,9 +45,9 @@ needs no administrator access and no agent on the clusters.
 
 <table>
   <tr>
-    <td width="40%"><img src="docs/assets/screens/job-detail.png" alt="Details of a queued job beside the job list: the scheduler's pending reason in plain words, the next step and the typical wait"></td>
+    <td width="40%"><img src="docs/assets/screens/job-detail.png" alt="Details of a queued job beside the job list: the scheduler's pending reason in plain words, the next step, the typical wait and the expected start"></td>
     <td width="40%"><img src="docs/assets/screens/where-to-run.png" alt="Where to run for four H100 GPUs over 24 hours: the best estimate, the options that can take the request, and the rest folded under one line"></td>
-    <td width="20%"><img src="docs/assets/screens/phone-overview.png" alt="The overview on a phone, with Needs attention and current jobs stacked in one column"></td>
+    <td width="20%"><img src="docs/assets/screens/phone-overview.png" alt="The overview on a phone: free GPUs, the other totals and the jobs that failed, stacked in one column"></td>
   </tr>
 </table>
 
@@ -92,10 +97,11 @@ uv run computedeck serve --open
 
 The app opens at `http://127.0.0.1:8710`. Then:
 
-- Turn on **Example data** to look around without connecting anything. Example mode
-  blocks changes until you turn it off.
-- Add a cluster under **Sources → Add source** with the SSH alias and username you
-  already use; SSH must log in without prompts. For a cloud account, enter a credential
+- Choose **Explore example data** to look around without connecting anything. Example
+  mode blocks changes until you turn it off.
+- Choose **Find my clusters** to add the clusters and GPU machines of your `~/.ssh/config`
+  together, or run `computedeck setup` in a terminal. SSH must log in without prompts.
+- Add anything else under **Sources → Add source**. For a cloud account, enter a credential
   reference such as `env:RUNPOD_API_KEY`, not the key. See
   [configuration](docs/configuration.md) and the [Slurm guide](docs/drivers/slurm.md).
 - A source this computer cannot reach directly gets a **Route** in its form; add jump
@@ -103,6 +109,9 @@ The app opens at `http://127.0.0.1:8710`. Then:
 - Use **Test connection**, or `uv run computedeck doctor`, when a source fails. The
   [diagnostics guide](docs/doctor.md) explains each result. `computedeck --version` shows
   what is installed.
+
+**In the terminal**, `computedeck status`, `jobs` and `gpus` answer from the same figures, and
+`computedeck wait <job>` returns when a job ends. See [the terminal guide](docs/terminal.md).
 
 ## Supported sources
 
@@ -153,6 +162,12 @@ and Team messages tools start switched off.
 
 **[3.0 development plan](docs/3.0-roadmap.md)** · [Follow an experiment](docs/experiments.md) · [Track progress](https://github.com/JiahaoZhang-Public/computedeck/projects) on job triage, saved experiments, recovery and resource decisions.
 
+- **4.0 (pre-release):** from first run to daily use: messages when a job ends, answers in the
+  terminal, checked daily copies of your data with a restore command, pages that lead with what
+  failed, what it cost and what to do next, and a layout that fits a tablet, a phone and larger
+  text.
+- **3.0 (pre-release):** job triage, saved views and experiments, recovery that keeps your place,
+  and alternatives for a particular job.
 - **2.0:** a command palette and keyboard shortcuts, a sidebar that folds to a rail, sortable
   tables, a phone tab bar, pages where the main figure leads, repeated failures as one row,
   usage by login and a next step for every failing source.

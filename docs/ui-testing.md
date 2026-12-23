@@ -14,6 +14,10 @@ bash scripts/check-ui.sh
 bash scripts/check-ui.sh 'jobs|gallery'
 ```
 
+`large-text.spec.ts` opens every page with the browser's own text at twice its usual size and
+fails if one scrolls sideways. Tests that check a size use `textSize`, since touch screens
+scale all text up.
+
 `check-ui.sh` builds into a temporary directory, checks bundle sizes, binds a free loopback
 port, waits for readiness, runs Playwright, then stops the service and removes its build and
 data on success or failure, returning non-zero on failed builds, size checks, startup,
@@ -540,7 +544,7 @@ bash scripts/check-ui.sh "$layer_checks"
 ```
 
 The suite checks beside panels versus modal sheets, heading focus and focus return,
-Escape/Back, cold links and resize across 1200 px. Focus views and nested confirmations
+Escape/Back, cold links and resize across 1024 px. Focus views and nested confirmations
 check safe focus, no backdrop dismissal, lower-modal inertness and both Tab directions.
 Menus cover keyboard navigation, flipping clear of the trigger and touch sheets; Vitest
 also checks typeahead. Outside clicks on blank content return focus to the popover trigger;
@@ -583,7 +587,7 @@ See [layers-spike.md](layers-spike.md) for the decision record and owner-only ma
 
 **中文：F6 浮层检查。** `layers.overlays.spec.ts` 覆盖六种 Chromium 和六种 WebKit 组合，
 上面的筛选命令只运行该文件的测试。检查旁侧面板与模态抽屉、标题焦点与焦点恢复、
-Escape/返回、直接链接和跨 1200 px 缩放；聚焦视图及嵌套确认检查安全初始焦点、遮罩不关闭、
+Escape/返回、直接链接和跨 1024 px 缩放；聚焦视图及嵌套确认检查安全初始焦点、遮罩不关闭、
 低层模态 inert 和双向 Tab。菜单覆盖键盘、避免遮住触发控件的翻转与触屏抽屉，Vitest 另查
 按字检索。点击浮层外空白内容后焦点回到触发控件；点击外部输入框则保留其聚焦与输入。
 三条通知共用模态内宿主，检查悬停/聚焦时撤销暂停、错误持续显示、Escape 先清通知；
