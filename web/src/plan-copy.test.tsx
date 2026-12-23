@@ -21,7 +21,13 @@ beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, '', '/?demo=true#/plan');
   const data = serverDemo();
-  ctx = { data, groups: groupsOf(data), copy: vi.fn(), demo: false } as unknown as Ctx;
+  ctx = {
+    data,
+    groups: groupsOf(data),
+    tools: [],
+    copy: vi.fn(),
+    demo: false,
+  } as unknown as Ctx;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -67,6 +73,9 @@ const optionRow = (name: string, username: string, qos: string) =>
       row.querySelector(`td[data-label="${t('job.qos')}"]`)?.textContent === qos,
   )!;
 
+/** Several logins of the cluster are connected, so the message says which one to use. */
+const copied = (name = 'alice') => t('plan.submit.copiedAs', { name });
+
 it.each(['en', 'zh-CN'] as const)(
   'copies flags with the explicit copy-only toast and visible notes (%s)',
   async (locale) => {
@@ -77,7 +86,7 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => buttons()[0].click());
     expect(ctx.copy).toHaveBeenCalledWith(expect.stringContaining('--gres=gpu:1'), {
       kind: 'command',
-      message: t('plan.submit.copied'),
+      message: copied('bob'),
     });
     expect(vi.mocked(ctx.copy).mock.calls[0][0]).not.toContain('#');
     // Unconfirmed flags are named with the flags themselves, never behind the details.
@@ -108,6 +117,7 @@ it.each(['en', 'zh-CN'] as const)(
         choice.getAttribute('aria-checked'),
       ]),
     ).toEqual([
+      [t('plan.submit.command'), 'false'],
       [t('plan.submit.line'), 'false'],
       [t('plan.submit.header'), 'true'],
     ]);
@@ -117,7 +127,7 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => buttons()[0].click());
     expect(ctx.copy).toHaveBeenLastCalledWith(expect.stringContaining('#SBATCH'), {
       kind: 'command',
-      message: t('plan.submit.copied'),
+      message: copied('bob'),
     });
   },
 );
@@ -134,7 +144,7 @@ it('works when format storage cannot be read or written', async () => {
   await act(async () => buttons()[0].click());
   expect(ctx.copy).toHaveBeenCalledWith(expect.stringContaining('#SBATCH'), {
     kind: 'command',
-    message: t('plan.submit.copied'),
+    message: copied('bob'),
   });
 });
 
@@ -151,9 +161,13 @@ it.each(['en', 'zh-CN'] as const)(
       String(job.gpu_count),
     );
     expect(host.querySelector<HTMLSelectElement>('.plan-form select')!.value).toBe(job.gpu_type);
-    expect(host.querySelector('.plan-from')!.textContent).toContain(
-      t('plan.forJob', { name: job.name, count: job.gpu_count }),
-    );
+    const line = () => host.querySelector('.plan-from > span')!.textContent;
+    expect(line()).toContain(t('plan.forJob', { name: job.name }));
+    // A request that came from a job is one line; its form opens on demand.
+    const form = host.querySelector<HTMLElement>('#plan-request')!;
+    expect(form.hidden).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('.plan-from span button')!.click());
+    expect(form.hidden).toBe(false);
     const tagged = [...host.querySelectorAll('.plan-table tbody tr')].filter((row) =>
       row.textContent!.includes(t('plan.waitsHere')),
     );
@@ -162,19 +176,17 @@ it.each(['en', 'zh-CN'] as const)(
     expect(planOptions(ctx.data, request)).toEqual(before);
     await act(async () => setRouteParams({ gpus: '8', model: null, hours: '12' }));
     expect(host.querySelector<HTMLSelectElement>('.plan-form select')!.value).toBe('');
-    expect(host.querySelector('.plan-from')!.textContent).toContain(
-      t('plan.forJob', { name: job.name, count: job.gpu_count }),
-    );
-    expect(host.querySelector('.plan-from')!.textContent).not.toContain(
-      t('plan.forJob', { name: job.name, count: 8 }),
-    );
+    expect(line()).toContain(t('plan.forJob', { name: job.name }));
+    expect(line()).toContain(t('plan.request.noModel', { count: 8 }));
+    expect(form.hidden).toBe(false);
     ctx.data.jobs = ctx.data.jobs.filter((item) => item.id !== job.id);
     await render();
-    expect(host.querySelector('.plan-from')!.textContent).toBe(
-      t('plan.fromMissing', { id: job.id }),
-    );
+    expect(line()).toBe(t('plan.fromMissing', { id: job.id }));
+    expect(form.hidden).toBe(false);
     expect(host.querySelector<HTMLInputElement>('.plan-form input')!.value).toBe('8');
-    await act(async () => host.querySelector<HTMLButtonElement>('.plan-from button')!.click());
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('.plan-from .icon-button')!.click(),
+    );
     expect(routeParams().get('from')).toBeNull();
     expect(routeParams().get('gpus')).toBe('8');
     expect(window.location.search).toBe('?demo=true');
@@ -276,14 +288,14 @@ it('returns to a failure even when the scheduler has requeued the same ID', asyn
   window.history.replaceState(null, '', plan);
   await render();
   expect(host.querySelector('.plan-from')!.textContent).toContain(failure.name);
-  const back = host.querySelector<HTMLAnchorElement>('.plan-origin a')!.hash;
+  const back = host.querySelector<HTMLAnchorElement>('.plan-from a')!.hash;
   expect(new URLSearchParams(back.split('?')[1]).get('failure')).toBe(failure.id);
   ctx.data.recent_failures = [];
   await render();
   expect(host.querySelector('.plan-from')!.textContent).toContain(
     t('plan.fromMissing', { id: failure.id }),
   );
-  expect(host.querySelector('.plan-origin a')).toBeNull();
+  expect(host.querySelector('.plan-from a')).toBeNull();
 });
 
 it('preset chips fill only the request and job context, leaving a typed run time', async () => {
@@ -327,6 +339,38 @@ it('never offers Kubernetes copy actions', async () => {
   expect(host.querySelector(`[aria-label^="${t('plan.submit.format')}"]`)).toBeNull();
 });
 
+it('counts the queued GPUs that the room does not subtract', async () => {
+  window.history.replaceState(null, '', '/?demo=true#/plan?gpus=4&model=H100&hours=24');
+  await render();
+  // rl-agent / rollout asks for 16 GPUs, more than the room left for this login.
+  const note = t('plan.queuedMore', { count: 16 });
+  expect(host.querySelector('.plan-best details')!.textContent).toContain(note);
+  expect(explained(optionRow('Cluster B', 'alice', 'long'))).toContain(note);
+});
+
+it.each(['en', 'zh-CN'] as const)(
+  'says whose login runs the command only where several are connected (%s)',
+  async (locale) => {
+    setLocale(locale);
+    const job = ctx.data.jobs.find((job) => job.name === 'llm-sft / ablation')!;
+    window.history.replaceState(null, '', `/?demo=true#/plan?from=${encodeURIComponent(job.id)}`);
+    await render();
+    const card = () => host.querySelector('.plan-best')!;
+    const note = (name: string) => t('plan.submit.runAs', { name, cluster: 'Cluster A' });
+    expect(card().textContent).toContain(note('bob'));
+    await act(async () => card().querySelector<HTMLButtonElement>('.plan-submit button')!.click());
+    expect(ctx.copy).toHaveBeenLastCalledWith(expect.stringContaining('-q long'), {
+      kind: 'command',
+      message: copied('bob'),
+    });
+    ctx.data.sources = ctx.data.sources.filter((source) => source.username !== 'bob');
+    ctx.data.sources = ctx.data.sources.filter((source) => source.username !== 'carol');
+    window.history.replaceState(null, '', '/?demo=true#/plan');
+    await render();
+    expect(host.textContent).not.toContain(note('alice'));
+  },
+);
+
 it('uses recent failures but not stale live jobs as evidence for copied flags', async () => {
   const source = ctx.data.sources.find((item) => item.id === ctx.data.jobs[0].source_id)!;
   source.capabilities = source.capabilities!.filter((item) => item !== 'jobs');
@@ -340,12 +384,12 @@ it('uses recent failures but not stale live jobs as evidence for copied flags', 
   await act(async () => copyRow().querySelector<HTMLButtonElement>('.plan-submit button')!.click());
   expect(ctx.copy).toHaveBeenCalledWith(expect.stringContaining('-A demo-lab'), {
     kind: 'command',
-    message: t('plan.submit.copied'),
+    message: copied(),
   });
 });
 
 it.each(['en', 'zh-CN'] as const)(
-  'shows the job count rather than the form count and uses a name-only banner for unknown or zero (%s)',
+  'summarises the current request and opens the form for an unknown or zero job count (%s)',
   async (locale) => {
     setLocale(locale);
     const job = ctx.data.jobs.find((item) => item.name === 'llm-sft / ablation')!;
@@ -355,20 +399,17 @@ it.each(['en', 'zh-CN'] as const)(
       `#/plan?gpus=4&model=H100&from=${encodeURIComponent(job.id)}`,
     );
     await render();
-    expect(host.querySelector('.plan-from')!.textContent).toBe(
-      t('plan.forJob', { name: job.name, count: 1 }),
+    const line = () => host.querySelector('.plan-from > span')!.textContent;
+    expect(line()).toBe(
+      `${t('plan.forJob', { name: job.name })} · ${t('plan.request', { count: 4, model: 'H100' })} · ${t('plan.change')}`,
     );
     expect(host.querySelector<HTMLInputElement>('.plan-form input')!.value).toBe('4');
     for (const count of [null, 0]) {
       job.gpu_count = count;
       window.history.replaceState(null, '', `#/plan?from=${encodeURIComponent(job.id)}`);
       await render();
-      expect(host.querySelector('.plan-from')!.textContent).toBe(
-        t('plan.forJob.nameOnly', { name: job.name }) + t('plan.fromUnknown'),
-      );
-      expect(host.querySelector('.plan-from')!.textContent).not.toContain(
-        t('plan.forJob', { name: job.name, count: 1 }),
-      );
+      expect(line()).toBe(t('plan.forJob', { name: job.name }) + t('plan.fromUnknown'));
+      expect(host.querySelector<HTMLElement>('#plan-request')!.hidden).toBe(false);
       expect(host.querySelector<HTMLInputElement>('.plan-form input')!.value).toBe('1');
     }
   },
@@ -428,7 +469,7 @@ it('copies current jobs from a twin when the kept login has stale jobs, but excl
   await act(async () => copyRow().querySelector<HTMLButtonElement>('.plan-submit button')!.click());
   expect(ctx.copy).toHaveBeenLastCalledWith(expect.stringContaining('-p gpu -A twin-account'), {
     kind: 'command',
-    message: t('plan.submit.copied'),
+    message: copied(),
   });
   twin.stale = true;
   await render();
@@ -458,7 +499,7 @@ it.each(['en', 'zh-CN'] as const)(
     const command = host.querySelector<HTMLPreElement>('.machine-command')!;
     expect(command.tabIndex).toBe(0);
     expect(command.getAttribute('aria-label')).toBeTruthy();
-    const machineCopy = host.querySelector<HTMLButtonElement>('.machine-actions button')!;
+    const machineCopy = host.querySelector<HTMLButtonElement>('.row-actions button')!;
     expect(machineCopy.disabled).toBe(false);
     await act(async () => machineCopy.click());
     expect(ctx.copy).toHaveBeenLastCalledWith(command.textContent, {

@@ -12,8 +12,8 @@
 }
 .gallery-caption {
   padding-inline: 16px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: var(--fg-subtle);
 }
 .gallery-row label {

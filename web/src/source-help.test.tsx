@@ -268,7 +268,9 @@ describe('a failing source on the page', () => {
           configure={configure}
         />,
       );
-      const [ssh, limited, unset, unknown] = [...document.querySelectorAll('.health-row')];
+      const [ssh, limited, unset, unknown] = [
+        ...document.querySelectorAll('.health-row:not(.counted)'),
+      ];
       // The translated line is the disclosure itself; only the remote's words are folded.
       expect(ssh.querySelector('summary')!.textContent).toBe(t('msg.ssh_failed'));
       expect(ssh.querySelector('details p')!.textContent).toBe('Permission denied (publickey).');
@@ -308,11 +310,11 @@ describe('a failing source on the page', () => {
       );
       await show(view({ code: 'ssh_failed', detail: 'Permission denied (publickey).' }));
       const callout = () => host.querySelector('.callout.red')!;
-      expect(callout().children).toHaveLength(2);
-      expect(callout().querySelector('.lead')!.textContent).toBe(
-        `${t('msg.ssh_failed')}: Permission denied (publickey).`,
-      );
-      expect(callout().children[1].textContent).toContain(t('help.ssh'));
+      // The cause leads; what ssh said follows it, smaller.
+      expect(callout().children).toHaveLength(3);
+      expect(callout().querySelector('.lead')!.textContent).toBe(t('msg.ssh_failed'));
+      expect(callout().children[1].textContent).toBe('Permission denied (publickey).');
+      expect(callout().children[2].textContent).toContain(t('help.ssh'));
       expect(callout().querySelector('code')!.textContent).toBe('ssh cluster-c');
       expect(host.textContent).not.toContain(t('sources.errorNext'));
       await show(view({ code: 'credential_required' }));

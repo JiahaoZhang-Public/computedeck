@@ -34,13 +34,15 @@ export function Value({
         <span className="value-unknown-mark">—</span>
       ) : (
         <>
-          {kind === 'lower'
-            ? '≥ '
-            : kind === 'estimate'
-              ? '≈ '
-              : kind === 'lastKnown'
-                ? `${t('display.lastKnown')} `
-                : ''}
+          {kind === 'lower' ? (
+            <span className="bound">≥ </span>
+          ) : kind === 'estimate' ? (
+            '≈ '
+          ) : kind === 'lastKnown' ? (
+            `${t('display.lastKnown')} `
+          ) : (
+            ''
+          )}
           {currency
             ? money(value, currency, kind === 'lower')
             : number(kind === 'lower' ? Math.floor(value * 1000) / 1000 : value)}

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { wcagTags, test, expect, ready } from './fixtures';
+import { wcagTags, test, expect, ready, textSize } from './fixtures';
 import { checkLayout } from './checks';
 import { tokens } from '../src/theme/tokens';
 import aliases from '../src/theme/compat-map.json' with { type: 'json' };
@@ -254,7 +254,8 @@ test('table row boxes include hairlines: density, compact class and coarse point
       const two = coarse ? 60 : dense ? 52 : 64;
       const heights = await table
         .locator('tbody tr')
-        .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+        // Browsers lay out in fractions of a pixel once text is scaled.
+        .evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().height)));
       expect(heights, `${density}, .compact=${compactClass}, coarse=${coarse}`).toEqual([
         single,
         two,
@@ -267,7 +268,7 @@ test('table row boxes include hairlines: density, compact class and coarse point
         await table
           .locator('tbody tr')
           .last()
-          .evaluate((row) => row.getBoundingClientRect().height),
+          .evaluate((row) => Math.round(row.getBoundingClientRect().height)),
       ).toBe(single);
       await table.evaluate((node) => {
         const body = node.querySelector('tbody')!;
@@ -359,7 +360,7 @@ test('table numbers and metrics stay tabular and mono cells share the table text
   // Exercise both frozen classes together on the same plugin-style table cell.
   await number.evaluate((cell) => cell.classList.add('mono'));
   await expect(number).toHaveCSS('font-family', /ui-monospace/);
-  await expect(number).toHaveCSS('font-size', '13px');
+  await expect(number).toHaveCSS('font-size', await textSize(page, 13));
   await expect(number).toHaveCSS('font-variant-numeric', 'tabular-nums');
   for (const route of ['jobs', 'resources', 'sources']) {
     await page.goto(`/?demo=true#/${route}`);
@@ -369,7 +370,7 @@ test('table numbers and metrics stay tabular and mono cells share the table text
     if (route === 'sources') expect(await cells.count()).toBeGreaterThan(0);
     for (const cell of await cells.all()) {
       await expect(cell).toHaveCSS('font-family', /ui-monospace/);
-      await expect(cell).toHaveCSS('font-size', '13px');
+      await expect(cell).toHaveCSS('font-size', await textSize(page, 13));
     }
     for (const cell of await page.locator('.table td.num').all())
       await expect(cell).toHaveCSS('font-variant-numeric', 'tabular-nums');

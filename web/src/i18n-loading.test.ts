@@ -63,3 +63,11 @@ it('ignores invalid hints and works when storage is blocked', async () => {
   expect(() => rememberServerLocale('zh-CN')).not.toThrow();
   expect(startupLocale()).toBe('en');
 });
+
+it('starts in the language of the browser when nothing else decides', async () => {
+  const { rememberServerLocale, startupLocale } = await import('./i18n');
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-TW');
+  expect(startupLocale()).toBe('zh-CN');
+  rememberServerLocale('en');
+  expect(startupLocale()).toBe('en');
+});

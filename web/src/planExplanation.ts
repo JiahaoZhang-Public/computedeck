@@ -1,4 +1,5 @@
 import { relativeTime, sourceHasData } from './domain';
+import { expectedStart, jobReason, jobWaiting, relativeStart, waitsOnItself } from './jobFacts';
 import { locale, t, type MessageKey } from './i18n';
 import {
   comparePlans,
@@ -6,7 +7,9 @@ import {
   type PlanOption,
   type PlanRequest,
   type QosRule,
+  type Verdict,
 } from './plan';
+import type { Job } from './types';
 
 export const RULES: Record<QosRule['kind'], Partial<Record<QosRule['effect'], MessageKey>>> = {
   perJob: { limit: 'plan.why.perJob' },
@@ -219,4 +222,88 @@ export function planComparison(best: PlanOption, next: PlanOption, request: Plan
     best: value(best),
     next: value(next),
   });
+}
+
+/** Verdicts of a request that cannot run there as asked. */
+export const UNFIT: Verdict[] = ['none', 'unavailable', 'wall', 'limit'];
+
+/** "on Cluster B as bob with QoS long": only what differs or is known. */
+function submitWhere(option: PlanOption, job: Job) {
+  return [
+    option.source.cluster_id !== job.cluster_id &&
+      t('plan.answer.on', { name: option.source.name }),
+    option.source.username && t('plan.answer.as', { name: option.source.username }),
+    option.qos && t('plan.answer.qos', { name: option.qos }),
+  ]
+    .filter(Boolean)
+    .join(locale() === 'zh-CN' ? '' : ' ');
+}
+
+/**
+ * What to do about a queued job, and below it how the job waits now. Known facts only: an
+ * unknown duration or reason is left out, and nothing is promised to start.
+ */
+export function queueAnswer({
+  job,
+  cluster,
+  driver,
+  current,
+  offline,
+  best,
+  others,
+  machine,
+}: {
+  job: Job;
+  cluster: string;
+  driver: string;
+  /** The job was in the latest collection of its login. */
+  current: boolean;
+  offline: boolean;
+  best: PlanOption | null;
+  /** Every accessible option other than the queue the job is in. */
+  others: PlanOption[];
+  /** A machine with enough matching GPUs free. */
+  machine: { name: string; free: number; unknown: number } | undefined;
+}) {
+  const time = current ? jobWaiting(job) : '—';
+  const waiting = t(
+    !current
+      ? 'plan.answer.last'
+      : time === '—'
+        ? 'plan.answer.waitingNoTime'
+        : 'plan.answer.waiting',
+    { time, cluster, user: job.user },
+  );
+  const reason = current ? jobReason(job, driver) : null;
+  const parts = [
+    reason && reason.label !== t('job.short.waiting')
+      ? t('plan.answer.reason', { waiting, reason: reason.label })
+      : t('plan.answer.noReason', { waiting }),
+  ];
+  const expected = current && expectedStart(job);
+  if (expected) parts.push(t('plan.answer.expected', { when: relativeStart(expected) }));
+  const now = parts.join(locale() === 'zh-CN' ? '' : ' ');
+  return { lead: advice(), now };
+
+  function advice() {
+    if (waitsOnItself(job, driver)) return t('plan.answer.blocked');
+    if (offline) return null;
+    if (best)
+      return t('plan.answer.submit', {
+        where: submitWhere(best, job),
+        verdict: t(best.verdict === 'likely' ? 'plan.answer.likely' : 'plan.answer.possible'),
+      });
+    if (machine)
+      return t('plan.answer.machine', {
+        name: machine.name,
+        count: machine.unknown ? `≥ ${machine.free}` : machine.free,
+      });
+    if (!others.length) return t('plan.answer.only');
+    const unknown = others.filter(
+      (option) =>
+        !UNFIT.includes(option.verdict) &&
+        (option.access === 'unknown' || option.verdict === 'unknown'),
+    ).length;
+    return unknown ? t('plan.answer.unknown', { count: unknown }) : t('plan.answer.stay');
+  }
 }

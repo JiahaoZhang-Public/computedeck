@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { desktopSidebarMedia } from './breakpoints';
 import App from './App';
 import { api } from './api';
 import { goKeys, pageTitles, tabItems } from './app/nav';
@@ -95,7 +96,7 @@ function wide(matches = true) {
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...media,
     media: query,
-    matches: matches && query.includes('861'),
+    matches: matches && query === desktopSidebarMedia,
   }));
 }
 const palette = () => container.querySelector('.palette');
@@ -301,12 +302,9 @@ describe('keyboard shortcuts', () => {
     await key('Escape');
     // Settings shows the same switch.
     await render('settings');
-    const select = container.querySelector<HTMLSelectElement>('#appearance-shortcuts')!;
-    expect(select.value).toBe('off');
-    await act(async () => {
-      select.value = 'on';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const setting = container.querySelector<HTMLInputElement>('#appearance-shortcuts')!;
+    expect(setting.checked).toBe(false);
+    await act(async () => setting.click());
     expect(window.localStorage.getItem('computedeck.shortcuts')).toBe('on');
     (document.activeElement as HTMLElement | null)?.blur();
     await key('g');
@@ -371,13 +369,17 @@ describe('keyboard shortcuts', () => {
 });
 
 describe('sidebar and tab bar', () => {
-  it('names its sections and collapses to a rail that is remembered', async () => {
+  it('lists the daily pages before setup and collapses to a rail that is remembered', async () => {
     wide();
     await render();
-    // No tool is on here, so the third section has nothing to name.
-    expect([...container.querySelectorAll('.nav-label')].map((item) => item.textContent)).toEqual([
-      t('nav.group.compute'),
-      t('nav.group.manage'),
+    const groups = [...container.querySelectorAll('.nav-group')].map((group) =>
+      [...group.querySelectorAll('a')].map((link) => link.getAttribute('href')),
+    );
+    expect(groups).toEqual([
+      ['overview', 'jobs', 'plan', 'resources', 'cloud', 'usage', 'activity'].map(
+        (id) => `#/${id}`,
+      ),
+      ['#/sources', '#/toolbox'],
     ]);
     const toggle = container.querySelector<HTMLElement>('.sidebar-toggle')!;
     expect(toggle.getAttribute('aria-label')).toBe(t('nav.collapse'));
@@ -403,21 +405,16 @@ describe('sidebar and tab bar', () => {
     expect(container.querySelector('.sidebar-toggle')?.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('opens as a drawer on a narrow window, from the top bar and from the tab bar', async () => {
+  it('needs no toggle on a narrow window: every page is in the rail or the tab bar', async () => {
     wide(false);
     await render('jobs');
-    const toggle = container.querySelector<HTMLElement>('.sidebar-toggle')!;
-    expect(toggle.getAttribute('aria-label')).toBe(t('nav.open'));
+    expect(container.querySelector('.sidebar-toggle')).toBeNull();
     await key('[');
     expect(window.localStorage.getItem('computedeck.sidebar')).toBeNull();
     await key('k', { ctrlKey: true });
     await type(t('nav.collapse'));
     expect(options()).toHaveLength(0);
     await key('Escape');
-    await act(async () => toggle.click());
-    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(true);
-    await key('Escape');
-    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(false);
 
     const tabs = container.querySelector('.tabbar')!;
     expect(tabs.getAttribute('aria-label')).toBe(t('nav.tabs'));
@@ -427,8 +424,54 @@ describe('sidebar and tab bar', () => {
     expect(tabs.querySelector('[aria-current="page"]')?.textContent).toContain('Jobs');
     const more = tabs.querySelector<HTMLElement>('button')!;
     expect(more.textContent).toBe(t('nav.more'));
-    await act(async () => more.click());
-    expect(container.querySelector('.sidebar')?.classList.contains('open')).toBe(true);
-    expect(more.getAttribute('aria-expanded')).toBe('true');
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('as links and as an app', () => {
+  it('opens a row in a tab of its own with ⌘ or Ctrl, by click or by Enter', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    await render('jobs?state=running');
+    const row = container.querySelector<HTMLElement>('main [data-detail-key="job"]')!;
+    const press = (target: Element, init: MouseEventInit) =>
+      act(async () => {
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+      });
+    await press(row.querySelector('td')!, { metaKey: true });
+    await press(row, { ctrlKey: true });
+    row.focus();
+    await key('Enter', { ctrlKey: true });
+    expect(open).toHaveBeenCalledTimes(3);
+    for (const [url, target, features] of open.mock.calls) {
+      const { hash, search } = new URL(String(url));
+      expect(search).toBe('?demo=true');
+      expect(hash).toMatch(/^#\/jobs\?/);
+      expect(routeParams(hash).get('state')).toBe('running');
+      expect(routeParams(hash).get('job')).toBe(row.dataset.detailId);
+      expect([target, features]).toEqual(['_blank', 'noopener']);
+    }
+    // This page stays as it was; a plain click still opens the row here.
+    expect(routeParams().get('job')).toBeNull();
+    await press(row, {});
+    expect(routeParams().get('job')).toBe(row.dataset.detailId);
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
+  it('puts the number of items that need attention on the app icon, never the example ones', async () => {
+    const setAppBadge = vi.fn(async (count: number) => void count);
+    Object.defineProperty(navigator, 'setAppBadge', { value: setAppBadge, configurable: true });
+    try {
+      await render();
+      expect(setAppBadge).toHaveBeenLastCalledWith(0);
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      window.history.replaceState(null, '', '/#/overview');
+      await act(async () => root.render(<App />));
+      await settle();
+      expect(data.attention_count).toBeGreaterThan(0);
+      expect(setAppBadge).toHaveBeenLastCalledWith(data.attention_count);
+    } finally {
+      delete (navigator as { setAppBadge?: unknown }).setAppBadge;
+    }
   });
 });

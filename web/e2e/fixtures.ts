@@ -8,6 +8,13 @@ export function deferred() {
   return { promise, resolve };
 }
 
+/** A size given at the default text size, as computed here: touch screens scale all text up. */
+export const textSize = (page: Page, px: number) =>
+  page.evaluate((size) => {
+    const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return `${Number(((size / 16) * root).toPrecision(6))}px`;
+  }, px);
+
 export const wcagTags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 const configuredDemoNow = process.env.COMPUTEDECK_DEMO_NOW;

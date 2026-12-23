@@ -3,7 +3,7 @@ import type { Group } from '../groups';
 import { instanceGroupKey } from '../groups';
 import { partialCount, sourceHasData } from '../domain';
 import { t } from '../i18n';
-import { sourceState } from '../labels';
+import { sourceState, statusLabel } from '../labels';
 import { recentlyReachable } from './util';
 
 /** Allocation, capacity and state of one cluster or platform. */
@@ -34,6 +34,13 @@ export function groupSummary(data: Dashboard, group: Group) {
         ? 'reachable'
         : 'unverified'
       : 'unconfigured';
+  // Trouble with some of the logins names them: the figures of the others still hold.
+  const inState = enabledSources.filter((source) => sourceState(source) === state);
+  const logins = inState.map((source) => source.username).filter(Boolean);
+  const stateLabel =
+    ['error', 'stale'].includes(state) && logins.length && inState.length < enabledSources.length
+      ? `${statusLabel(state)} · ${logins.join(', ')}`
+      : undefined;
   const times = enabledSources.length
     ? enabledSources.map((source) => source.last_success)
     : instances.map((item) => item.observed_at).filter(Boolean);
@@ -41,7 +48,7 @@ export function groupSummary(data: Dashboard, group: Group) {
     times.length && times.every(Boolean)
       ? (times as string[]).sort((a, b) => Date.parse(a) - Date.parse(b))[0]
       : undefined;
-  return { ids, instances, scoped, nodes, state, updated };
+  return { ids, instances, scoped, nodes, state, stateLabel, updated };
 }
 
 /** A platform whose instance list could not be read has an unknown count, not zero. */

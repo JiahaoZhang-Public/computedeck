@@ -404,7 +404,7 @@ describe.each(['en', 'zh-CN'] as const)('honest planner presentation in %s', (lo
     expect(best.querySelector('strong')!.textContent).toBe(options[0].source.name);
     expect(best.querySelector('strong + .status')).not.toBeNull();
     const identity = `${t('plan.option.login', { name: options[0].source.username })} · ${t('plan.option.qos', { name: options[0].qos! })}`;
-    expect(best.querySelector(':scope > .muted')!.textContent).toBe(identity);
+    expect(best.querySelector(':scope > .muted')!.textContent).toContain(identity);
     const first = root.querySelector('.plan-table tbody tr.plan-option-row')!;
     // A narrow card names the same parts beside the cluster.
     expect(first.querySelector('.plan-option-sub')!.textContent).toBe(identity);

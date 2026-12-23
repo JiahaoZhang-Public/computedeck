@@ -75,14 +75,6 @@ export function sourceState(source: Source) {
     return source.cluster_state!;
   return source.status;
 }
-export function connectedSource(source: Source) {
-  return (
-    source.enabled &&
-    ['ready', 'syncing'].includes(source.status) &&
-    !!source.last_success &&
-    !source.stale
-  );
-}
 
 const kindOrder = ['error', 'warn', 'unknown', 'wait', 'off', 'ok'];
 /** What a State column sorts by: trouble first, then by the word shown, in any language. */

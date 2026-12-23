@@ -229,6 +229,10 @@ describe('copy-only Slurm flags', () => {
       const line = submitFlags(option, request, jobs, [node], 'line')!;
       const header = submitFlags(option, request, jobs, [node], 'header')!;
       expect(line.text).toBe('-q normal --gres=gpu:A100:4 -t 1-00:30:00');
+      // The script comes last: flags after its name would be the script's own.
+      expect(submitFlags(option, request, jobs, [node], 'command')!.text).toBe(
+        `sbatch ${line.text} your-job.sh`,
+      );
       expect(header.text).toBe(
         ['#SBATCH -q normal', '#SBATCH --gres=gpu:A100:4', '#SBATCH -t 1-00:30:00'].join('\n'),
       );
@@ -280,12 +284,13 @@ describe('copy-only Slurm flags', () => {
 describe('job presets', () => {
   it('encodes job ids and uses only a single model present in the planner', () => {
     const { job, node } = fixture();
-    const link = jobPlanLink({ ...job, id: 'cluster:123_1 & more' }, [node]);
+    const link = jobPlanLink({ ...job, id: 'cluster:123_1 & more', time_limit: null }, [node]);
     const params = new URLSearchParams(link.split('?')[1]);
     expect(params.get('from')).toBe('cluster:123_1 & more');
     expect(params.get('gpus')).toBe('4');
     expect(params.get('model')).toBe('A100');
     expect(params.has('hours')).toBe(false);
+    expect(jobPlanLink({ ...job, time_limit: '1-00:00:00' }, [node])).toContain('hours=24');
     for (const model of ['A100,H100', 'unlisted', null])
       expect(jobPlanLink({ ...job, gpu_type: model }, [node])).not.toContain('model=');
   });

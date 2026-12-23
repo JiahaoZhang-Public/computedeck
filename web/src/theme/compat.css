@@ -19,7 +19,7 @@
   align-items: center;
   gap: 10px;
   padding: 8px 24px;
-  font-size: 14px;
+  font-size: 0.875rem;
   border-bottom: 1px solid var(--border);
 }
 .banner.amber {
@@ -49,8 +49,8 @@
   border-radius: var(--r-control);
   background: var(--bg-raised);
   color: var(--text);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   font-weight: 500;
   white-space: nowrap;
   transition:
@@ -79,7 +79,7 @@
   align-items: center;
   gap: 4px;
   color: var(--accent-text);
-  font-size: 14px;
+  font-size: 0.875rem;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -91,7 +91,7 @@
   background: var(--status-error-bg);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
-  font-size: 14px;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
 /* A section is its heading and content on the page itself: no card around it. */
@@ -111,18 +111,18 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
 }
 .panel-header p {
   margin-top: 2px;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .panel-note {
   padding: 10px 16px;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.6;
 }
 .panel-header + .panel-note,
@@ -139,15 +139,15 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
 }
 /* Header: a tinted band with small quiet labels; rows apart by one hairline. */
 .table th {
   text-align: left;
   font-weight: 500;
-  font-size: 13px;
-  line-height: 16px;
+  font-size: 0.8125rem;
+  line-height: 1rem;
   color: var(--text-3);
   padding: 10px 12px;
   background: var(--bg-sunken);
@@ -158,8 +158,8 @@
 .table td {
   --cell-border-h: 1px;
   color: var(--text-2);
-  line-height: 20px;
-  padding: calc((var(--row-h) - 20px - var(--cell-border-h)) / 2) 12px;
+  line-height: 1.25rem;
+  padding: calc((var(--row-h) - 1.25rem - var(--cell-border-h)) / 2) 12px;
   border-bottom: var(--cell-border-h) solid var(--border);
   vertical-align: middle;
   white-space: nowrap;
@@ -208,12 +208,12 @@
 }
 .table tr.note-row td {
   padding-top: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .sub {
   display: block;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 0.8125rem;
   margin-top: 1px;
 }
 .table td > strong {
@@ -223,7 +223,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
+  font-size: 0.875rem;
   white-space: nowrap;
   color: var(--text-2);
 }
@@ -318,6 +318,6 @@
 }
 
 .table :where(tr:has(.sub)) td {
-  /* Two 20px lines and the existing .sub margin; content can always grow. */
-  padding-block: calc((var(--row-two-h) - 41px - var(--cell-border-h)) / 2);
+  /* Two lines and the existing .sub margin; content can always grow. */
+  padding-block: calc((var(--row-two-h) - 2.5rem - 1px - var(--cell-border-h)) / 2);
 }

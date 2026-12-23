@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { Bookmark, Pencil } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Bookmark, Pencil, SlidersHorizontal } from 'lucide-react';
 import {
   hasMissingLogin,
   jobScope,
@@ -12,12 +12,12 @@ import { JobViewEditor } from './JobViewEditor';
 import { useRouteParam } from '../useRouteParam';
 import { groupLabel, sourceLabel } from '../groups';
 import { t } from '../i18n';
-import { groupArrays, jobCount, jobsMissing, listedJobs } from '../domain';
+import { groupArrays, jobCount, jobsMissing, listedJobs, partialCount } from '../domain';
 import { jobSortValues } from '../jobFacts';
+import { routeHash } from '../routes';
 import { Chips, Empty, Panel } from '../ui';
 import { useSort } from '../ui/SortHeader';
 import type { Ctx } from './shared';
-import { ActivityPanel } from './Activity';
 import { FailuresTable, JobsMissingNote, JobsNotCollected, JobsTable, SearchBox } from './shared';
 
 export function JobsPage({ ctx }: { ctx: Ctx }) {
@@ -30,6 +30,14 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
   const [requestedTab, setTab] = useRouteParam('state', 'all');
   const tab = ['all', 'running', 'pending', 'failed'].includes(requestedTab) ? requestedTab : 'all';
   const sort = useSort('sort', jobSortValues(groups));
+  // On a phone search and cluster wait behind one button, which says how many are set.
+  const [filtering, setFiltering] = useState(false);
+  const filters = Number(!!query.trim()) + Number(group !== 'all');
+  // The chips scroll sideways on a phone; a linked tab must still be in sight.
+  const tabs = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabs.current?.querySelector('.active')?.scrollIntoView?.({ block: 'nearest' });
+  }, [tab]);
   const clusters = groups.filter(
     (item) => item.kind === 'cluster' && (!scope || item.sources.some(scope.source)),
   );
@@ -70,6 +78,13 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
       missing.length || Number(missingLogin),
     );
   };
+  // The Overview's figure for queued GPUs leads here, so it is here too.
+  const queuedGpus =
+    tab === 'pending' && !query && !scope && summary?.known_requested
+      ? t('plan.request.noModel', {
+          count: partialCount(summary.requested, summary.known_requested),
+        })
+      : undefined;
   const hasClusters = data.sources.some((source) => source.kind === 'cluster' && source.enabled);
   // Failure records are an exception worth a line only when some logins do not provide them.
   const partialCoverage =
@@ -94,7 +109,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
     );
   const source = view?.scope.kind === 'prefix' ? logins[0] : undefined;
   const failureCount = covered.length
-    ? jobCount(failures.length, view && (partialCoverage || missingLogin) ? 1 : 0)
+    ? jobCount(failures.length, partialCoverage || (view && missingLogin) ? 1 : 0)
     : '—';
   return (
     <>
@@ -163,7 +178,7 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
         </p>
       )}
       {/* Views of the list are page tabs under the title; filters sit in the toolbar. */}
-      <div className="page-tabs">
+      <div className="page-tabs" ref={tabs}>
         <Chips
           label={t('jobs.tabs')}
           value={tab}
@@ -183,29 +198,41 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
         />
       </div>
       <Panel>
-        <div className="toolbar">
-          <SearchBox ctx={ctx} placeholder={t('jobs.search')} />
-          {(clusters.length > 1 || (view && group !== 'all')) && (
-            <select
-              className="chip"
-              value={group}
-              onChange={(event) => ctx.setGroup(event.target.value)}
-              aria-label={t('jobs.byCluster')}
-            >
-              <option value="all">{t('jobs.allClusters')}</option>
-              {clusters.map((item) => (
-                <option key={item.key} value={item.key}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          )}
+        <div className="toolbar jobs-toolbar">
+          <button
+            type="button"
+            className="button filter-toggle"
+            aria-expanded={filtering}
+            onClick={() => setFiltering(!filtering)}
+          >
+            <SlidersHorizontal size={14} />
+            {filters ? t('jobs.filtersOn', { count: filters }) : t('jobs.filters')}
+          </button>
+          <div className={filtering ? 'job-filters open' : 'job-filters'}>
+            <SearchBox ctx={ctx} placeholder={t('jobs.search')} />
+            {(clusters.length > 1 || (view && group !== 'all')) && (
+              <select
+                className="chip"
+                value={group}
+                onChange={(event) => ctx.setGroup(event.target.value)}
+                aria-label={t('jobs.byCluster')}
+              >
+                <option value="all">{t('jobs.allClusters')}</option>
+                {clusters.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <span className="toolbar-end">
             <button className="button" onClick={() => setEditing(true)}>
               {view ? <Pencil size={14} /> : <Bookmark size={14} />}
               {t(view ? 'views.edit' : 'views.save')}
             </button>
             <ResultCount
+              also={queuedGpus}
               value={
                 tab === 'failed'
                   ? failureCount
@@ -256,7 +283,14 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
               sort={sort}
               empty={
                 query ? (
-                  <Empty title={t('jobs.empty.query')} />
+                  <Empty
+                    title={t('jobs.empty.query')}
+                    action={
+                      <button className="button" onClick={() => ctx.setQuery('')}>
+                        {t('search.clear')}
+                      </button>
+                    }
+                  />
                 ) : missing.length ? (
                   <JobsNotCollected groups={groups} missing={missing} partial={collected} />
                 ) : view ? (
@@ -289,17 +323,11 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
         )}
       </Panel>
       {!view && (
-        <ActivityPanel
-          key={String(ctx.demo)}
-          sources={data.sources}
-          tools={ctx.tools}
-          demo={ctx.demo}
-          token={data.token}
-          onOpen={ctx.openEvent}
-          category="jobs"
-          cluster={group}
-          query={query}
-        />
+        <p className="panel-note">
+          <a className="link" href={routeHash('activity')}>
+            {t('activity.all')}
+          </a>
+        </p>
       )}
     </>
   );
@@ -308,9 +336,11 @@ export function JobsPage({ ctx }: { ctx: Ctx }) {
 /** "≥ 36 jobs": the result count of the current view; a partial number is its own trigger. */
 function ResultCount({
   value,
+  also,
   trigger,
 }: {
   value: number | string;
+  also?: string;
   trigger?: (value: number | string) => ReactNode;
 }) {
   // The number is its own element (it may be a button); the words around it stay translated.
@@ -323,6 +353,7 @@ function ResultCount({
       {before}
       {trigger ? trigger(value) : value}
       {after}
+      {also && ` · ${also}`}
     </span>
   );
 }

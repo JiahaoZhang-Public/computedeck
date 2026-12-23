@@ -14,13 +14,37 @@
   flex-wrap: wrap;
 }
 .chart-readout {
-  margin: 12px 0;
-  min-height: 100px;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font: var(--type-small);
+  color: var(--text-2);
 }
-.chart-readout [data-active='true'] {
-  font-weight: 600;
+.chart-when,
+.chart-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.chart-when > .chart-tools {
+  margin-inline-start: auto;
+}
+/* The tallest reading keeps its room, so moving along the plot never moves the plot. */
+.chart-values {
+  align-items: start;
+  gap: 8px 48px;
+  min-height: 88px;
+  margin-top: 8px;
+}
+.chart-values strong,
+.chart-values small {
+  display: block;
+}
+.chart-values strong {
+  font: var(--type-title-l);
+  color: var(--text);
+}
+.chart-values [data-active='true'] {
+  color: var(--text);
 }
 .chart-plot {
   touch-action: pan-y;
@@ -30,12 +54,11 @@
 }
 .chart-multiple svg {
   width: 100%;
-  height: 120px;
   display: block;
 }
 .chart-multiple > div,
 .chart-ticks {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .chart-kit svg * {
   vector-effect: non-scaling-stroke;
@@ -71,9 +94,13 @@
   min-width: 150px;
 }
 .chart-loading {
-  min-height: 280px;
-  border-block: 1px dashed var(--border-strong);
-  padding: 16px;
+  height: 664px;
+  border-radius: var(--r-pop);
+}
+@media not all and (min-width: 37.5em) {
+  .chart-loading {
+    height: 640px;
+  }
 }
 @media (forced-colors: active) {
   .chart-multiple {
@@ -99,7 +126,7 @@
 }
 .bucket-axis,
 .bucket-gap-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   fill: var(--fg-default);
 }
 .bucket-gap-label {
@@ -120,7 +147,7 @@
 }
 .bucket-bound-label {
   fill: currentColor;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .bucket-now {
@@ -147,7 +174,7 @@
 }
 .chart-about {
   margin-top: 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .chart-about summary {
   width: fit-content;

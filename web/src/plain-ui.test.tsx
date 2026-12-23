@@ -151,7 +151,7 @@ describe('what needs a look comes first', () => {
     expect(fine.length).toBeGreaterThan(0);
     expect(fine.length).toBeLessThan(data.sources.length);
     // Rows outside the fold are the ones in trouble, a failure first.
-    const open = [...panel.querySelectorAll(':scope > .health-row')];
+    const open = [...panel.querySelectorAll(':scope > .health-row:not(.counted)')];
     expect(open).toHaveLength(data.sources.length - fine.length);
     expect(open[0].querySelector('.status.red')).not.toBeNull();
     const folded = panel.querySelector('.health-fine')!;

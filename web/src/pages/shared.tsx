@@ -25,6 +25,7 @@ import type { Filter, Page } from '../routes';
 import { routeHash } from '../routes';
 import type { Locale } from '../i18n';
 import { hasLayer } from '../layers/stack';
+import { listRows } from '../shortcuts';
 import { t } from '../i18n';
 import type { PluginProps, WebPlugin } from '../plugins';
 import {
@@ -90,6 +91,8 @@ export type Ctx = {
   reload: () => Promise<void>;
   /** Plugins in the Toolbox, on or off. */
   tools: Tool[];
+  /** Set until `tools` has arrived once: empty then means unknown, not none. */
+  toolsPending?: 'loading' | 'failed';
   /** Switch a tool or save its settings; rejects with the server's message. */
   updateTool: (id: string, body: unknown) => Promise<Tool>;
   /** Open the source form: edit `source`, or add one, optionally of a driver, cluster or kind. */
@@ -161,6 +164,17 @@ export function SearchBox({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
+          // Down goes to the list below; Enter opens its row when only one is left.
+          if (['ArrowDown', 'Enter'].includes(event.key) && !event.nativeEvent.isComposing) {
+            const field = event.currentTarget;
+            const rows = listRows().filter(
+              (row) => field.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
+            );
+            if (!rows.length || (event.key === 'Enter' && rows.length > 1)) return;
+            event.preventDefault();
+            rows[0].focus();
+            if (event.key === 'Enter') rows[0].click();
+          }
           // Escape empties the field, unless a pane or dialog is open: that closes first and
           // the search stays as it is.
           if (event.key === 'Escape' && query && !hasLayer()) {
@@ -267,7 +281,13 @@ function GpuCell({
   ) : (
     count
   );
-  return requested ? <span className="requested">{text}</span> : <>{text}</>;
+  if (!requested) return <>{text}</>;
+  return (
+    <span className="requested" title={t('jobs.gpu.requested')}>
+      {text}
+      <span className="sr-only"> {t('jobs.gpu.requested')}</span>
+    </span>
+  );
 }
 
 /** Beside a job list that is partly unknown: one mark that names whose jobs are missing. */
@@ -513,6 +533,7 @@ function ArrayRow({
   const user = arrayField(array.jobs, 'user');
   const types = [...new Set(array.jobs.map((job) => job.gpu_type || ''))];
   const gpuType = types.length === 1 ? types[0] : null;
+  const queued = !array.running && array.pending > 0;
   const unknownGpus =
     array.unknownGpus > 0 ? t('jobs.array.unknownGpus', { count: array.unknownGpus }) : undefined;
   const driver =
@@ -547,7 +568,11 @@ function ArrayRow({
       </td>
       <td className="num" data-label="GPU">
         <span title={unknownGpus}>
-          <GpuCell count={array.heldGpus} type={gpuType} />
+          <GpuCell
+            count={queued ? array.requestedGpus : array.heldGpus}
+            type={gpuType}
+            requested={queued}
+          />
         </span>
         {unknownGpus && <span className="sr-only">, {unknownGpus}</span>}
       </td>
@@ -642,6 +667,10 @@ export function FailuresTable({
               <Fragment key={row.id}>
                 <tr
                   className="clickable fold-row"
+                  // Folded, the row stands for these, in this order, to the pane's previous and next.
+                  data-detail-members={
+                    expanded ? undefined : JSON.stringify(row.jobs.map((job) => job.id))
+                  }
                   tabIndex={0}
                   aria-expanded={expanded}
                   onClick={toggle}

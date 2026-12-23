@@ -1,5 +1,6 @@
+import type { SyntheticEvent } from 'react';
 import { canonicalHash } from '../routes';
-import { routeParams, setRouteParams } from '../useRouteParam';
+import { routeParams, routeUrl, setRouteParams } from '../useRouteParam';
 
 export const detailKeys = [
   'job',
@@ -13,6 +14,17 @@ export const detailKeys = [
 ] as const;
 export function detailValues(values: Record<string, string | null> = {}) {
   return { ...Object.fromEntries(detailKeys.map((key) => [key, null])), ...values };
+}
+/** ⌘ or Ctrl with a click or Enter opens a row in a tab of its own, as it does for a link. */
+export function openRowInTab(event: SyntheticEvent) {
+  const native = event.nativeEvent as MouseEvent | KeyboardEvent;
+  if (!(native.metaKey || native.ctrlKey) || ('key' in native && native.key !== 'Enter')) return;
+  const row = (event.target as Element).closest<HTMLElement>('[data-detail-id], a, button');
+  const { detailKey, detailId } = row?.dataset ?? {};
+  if (!detailKey || !detailId) return;
+  event.preventDefault();
+  event.stopPropagation();
+  window.open(routeUrl(detailValues({ [detailKey]: detailId })), '_blank', 'noopener');
 }
 export function formKeys(params = routeParams()) {
   return ['add', 'edit', 'repair', 'step', ...(params.get('section') === 'ssh' ? ['section'] : [])];
@@ -49,26 +61,4 @@ export function replaceLayer(values: Record<string, string | null>) {
   const state = window.history.state;
   setRouteParams(values);
   window.history.replaceState(state, '', window.location.href);
-}
-
-/** Step within the rendered list, including its current grouping, filters and order. */
-export function stepVisibleDetail(direction: number) {
-  const params = routeParams();
-  const rows = [...document.querySelectorAll<HTMLElement>('main [data-detail-key]')].filter(
-    (row) => !row.closest('.drawer') && row.getClientRects().length > 0,
-  );
-  const current = rows.find((row) => params.get(row.dataset.detailKey!) === row.dataset.detailId);
-  if (!current) return;
-  const container = current.closest('[data-detail-list]');
-  if (!container) return;
-  const list = rows.filter((row) => row.closest('[data-detail-list]') === container);
-  const next = list[list.indexOf(current) + direction];
-  if (next) {
-    next.scrollIntoView({ block: 'nearest' });
-    replaceLayer(
-      detailValues({
-        [next.dataset.detailKey!]: next.dataset.detailId!,
-      }),
-    );
-  }
 }

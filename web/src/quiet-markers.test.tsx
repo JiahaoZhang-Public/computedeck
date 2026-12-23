@@ -145,8 +145,8 @@ describe.each(['en', 'zh-CN'] as const)('quiet markers in %s', (locale) => {
     expect(allocated.querySelector('.stat-value')!.textContent).toMatch(/^≥ \d+$/);
     const trigger = allocated.querySelector<HTMLButtonElement>('.stat-value button');
     expect(expectPartial(trigger, what)).toBe(allocated.querySelector('.stat-value')!.textContent);
-    expect(allocated.querySelector('.stat-hint')).toBeNull();
-    expectNotVisible(what);
+    // How many are left out is said beneath the figure, not only behind it.
+    expect(allocated.querySelector('.stat-hint')!.textContent).toBe(what);
     const list = await open(trigger);
     const entries = [...list.querySelectorAll('li')];
     expect(entries.map((entry) => entry.textContent)).toEqual(
@@ -214,11 +214,11 @@ describe.each(['en', 'zh-CN'] as const)('quiet markers in %s', (locale) => {
     );
   });
 
-  it('does not open a clickable row when its marker is used', async () => {
+  it('does not open a place when its marker is used', async () => {
     setLocale(locale);
     const ctx = context(serverDemo());
     await show(<OverviewPage ctx={ctx} />);
-    const marker = host.querySelector<HTMLButtonElement>('tr.clickable button.partial')!;
+    const marker = host.querySelector<HTMLButtonElement>('.places button.partial')!;
     expect(marker.textContent).toMatch(/^≥ \d+$/);
     await open(marker);
     marker.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

@@ -1,11 +1,12 @@
 import type { Bucket, ChartSeries } from './types';
 
 export const W = 760;
-export const H = 120;
+export const H = 180;
 export const LEFT = 36;
 export const timeX = (at: number, start: number, end: number, width = W) =>
   LEFT + ((at - start) / (end - start)) * (width - LEFT - 8);
-export const y = (value: number, max: number) => H - 8 - (value / max) * (H - 16);
+export const y = (value: number, max: number, height = H) =>
+  height - 8 - (value / max) * (height - 16);
 
 /** Break only at gaps; an edge touching a lower bound is dashed. */
 export function segments(buckets: Bucket[]) {

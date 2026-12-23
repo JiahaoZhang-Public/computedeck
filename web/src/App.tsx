@@ -5,11 +5,15 @@ import {
   testSource,
   setSourcePaused,
   useSourceInFlight,
+  onSourcesAdded,
 } from './sourceActions';
 import { dismissErrorRow, focusReadingTarget } from './layers/focus';
+import { holdScroll } from './focusPlace';
 import { CopyContext, createCopy } from './copy';
 import { routeParams, setRouteParams } from './useRouteParam';
 import { computeHealth } from './health';
+import { reloadPage } from './refresh';
+import { useHeartbeat } from './away';
 import { useVisibleInterval } from './useVisibleInterval';
 import { usePollCadence } from './data/cadence';
 import { createLiveStore } from './data/store';
@@ -24,13 +28,14 @@ import { StatusLabel } from './ui/Status';
 import { Time } from './ui/Time';
 import { Toasts } from './layers/Toasts';
 import type { Toast, ToastAction } from './layers/Toasts';
-import { hasModalLayer } from './layers/stack';
+import { hasLayer } from './layers/stack';
 import {
   openLayer,
   closeLayer,
   detailKeys,
   detailValues,
   formKeys as getFormKeys,
+  openRowInTab,
 } from './layers/routes';
 import type { Modal, Detail } from './app/Layers';
 import { Routes } from './app/Routes';
@@ -44,6 +49,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import type { RefObject } from 'react';
 import type {
   Attention,
   CollectionNode,
@@ -66,6 +72,7 @@ import {
   errorText,
   isLocale,
   loadLocale,
+  browserLocale,
   rememberServerLocale,
   setLocale,
   storeLocale,
@@ -96,6 +103,40 @@ const Shortcuts = lazyView(async () => ({
 
 const startPages = [...corePages, '__gallery', ...pagesOf(buildTimePlugins).map((page) => page.id)];
 
+/** Stands in for the palette's field while its code is on the way, so nothing typed is lost. */
+function EarlyField({
+  typedRef,
+  close,
+}: {
+  typedRef: RefObject<{ text: string; from: HTMLElement | null }>;
+  close: () => void;
+}) {
+  const hold = useCallback(
+    (field: HTMLInputElement | null) => {
+      if (!field) return;
+      typedRef.current = { text: '', from: document.activeElement as HTMLElement | null };
+      field.focus({ preventScroll: true });
+    },
+    [typedRef],
+  );
+  return (
+    <input
+      ref={hold}
+      className="sr-only"
+      // Typing scrolls its field into view: this one is always there.
+      style={{ position: 'fixed', top: 0 }}
+      aria-label={t('palette.title')}
+      onChange={(event) => (typedRef.current.text = event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        typedRef.current.from?.focus();
+        close();
+      }}
+    />
+  );
+}
+
 export default function App() {
   return <LocaleGate>{(language) => <Application initialLocale={language} />}</LocaleGate>;
 }
@@ -119,6 +160,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     data: served,
     health,
     tools,
+    toolsPending,
     nodes,
     error,
     needsToken,
@@ -248,7 +290,9 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   useEffect(() => {
     if (!eventId || selected) return;
     let cancelled = false;
-    void api<DeckEvent[]>(`/events?id=${encodeURIComponent(eventId)}&demo=${demo}`).then(
+    void api<DeckEvent[]>(
+      `/events?id=${encodeURIComponent(eventId)}&demo=${demo}&delivery=true`,
+    ).then(
       (rows) => {
         if (cancelled) return;
         if (rows[0]) setSelectedEvent({ demo, event: rows[0] });
@@ -344,7 +388,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   useEffect(() => {
     loadBundles(tools.filter((tool) => tool.enabled && tool.web).map((tool) => tool.web as string));
   }, [tools]);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const toggleCollapsed = useCallback(() => {
     setCollapsed((value) => {
@@ -353,8 +397,8 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     });
   }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // The palette is one keystroke away: have its code ready before the first Cmd/Ctrl+K, so
-  // what is typed right after the shortcut lands in its field.
+  const typedRef = useRef({ text: '', from: null as HTMLElement | null });
+  // The palette is one keystroke away: have its code ready before the first Cmd/Ctrl+K.
   useEffect(() => {
     const timer = window.setTimeout(
       () => void import('./palette/Palette').catch(() => undefined),
@@ -362,6 +406,10 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     );
     return () => window.clearTimeout(timer);
   }, []);
+  // A later opening that needs no stand-in must not find an earlier one's.
+  useEffect(() => {
+    if (!paletteOpen) typedRef.current = { text: '', from: null };
+  }, [paletteOpen]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const loadId = useRef(0);
@@ -369,7 +417,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const dashboardToken = useRef<string | undefined>(undefined);
   const auxTokens = useRef<Record<string, string | undefined>>({});
   const lastAuxLoad = useRef(-Infinity);
-  const activePoll = useRef<{ startedAt: number; promise: Promise<void> } | null>(null);
+  const activePoll = useRef<{ startedAt: number; promise: Promise<unknown> } | null>(null);
   const [followUntil, setFollowUntil] = useState(0);
   const followSources = useRef<string[] | null>(null);
   const latestCollecting = useRef<string[]>([]);
@@ -444,18 +492,14 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     const request = localeChange.current;
     void api<Settings>('/settings')
       .then(async (settings) => {
-        if (
-          cancelled ||
-          storedLocale() ||
-          request !== localeChange.current ||
-          !isLocale(settings.language)
-        )
+        const language = settings.language_set === false ? browserLocale() : settings.language;
+        if (cancelled || storedLocale() || request !== localeChange.current || !isLocale(language))
           return;
-        rememberServerLocale(settings.language);
-        await loadLocale(settings.language);
+        rememberServerLocale(language);
+        await loadLocale(language);
         if (cancelled || storedLocale() || request !== localeChange.current) return;
-        setLocale(settings.language);
-        setLocaleState(settings.language);
+        setLocale(language);
+        setLocaleState(language);
       })
       .catch(() => undefined);
     return () => {
@@ -471,12 +515,21 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
 
   useEffect(() => {
     let previous = canonicalHash(window.location.hash);
-    const onHashChange = () => {
+    const onHashChange = (event: Event) => {
       const next = canonicalHash(window.location.hash);
       if (previous.split('?')[0] !== next.split('?')[0]) {
-        setSidebarOpen(false);
+        setMoreOpen(false);
         window.scrollTo(0, 0);
-      }
+        // The link or row that led here is gone or stays behind: the new page's heading takes
+        // the focus, unless a pane or dialog has it. Back keeps its own scroll position.
+        window.setTimeout(() => {
+          if (!hasLayer()) focusReadingTarget(null, null, true);
+        });
+      } else if (
+        event.type === 'popstate' &&
+        detailKeys.some((key) => routeParams(previous).has(key))
+      )
+        holdScroll();
       previous = next;
     };
     window.addEventListener('hashchange', onHashChange);
@@ -489,10 +542,10 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const navigate = useCallback(
     (next: Page, filter: Filter = 'all') => {
       const hash = routeHash(next, filter);
-      if (window.location.hash === hash) setSidebarOpen(false);
+      if (window.location.hash === hash) setMoreOpen(false);
       else window.location.hash = hash;
     },
-    [setSidebarOpen],
+    [setMoreOpen],
   );
   const setGroup = (filter: Filter) => {
     setRouteParams({ group: filter === 'all' ? null : filter, provider: null });
@@ -545,6 +598,9 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           if (changed(toolbox)) {
             auxTokens.current.toolbox = tokenOf(toolbox);
             patch.tools = toolbox;
+            patch.toolsPending = undefined;
+          } else if (!dashboardOnly && !toolbox && live.getSnapshot().toolsPending) {
+            patch.toolsPending = 'failed';
           }
           if (changed(machines)) {
             auxTokens.current.nodes = tokenOf(machines);
@@ -560,6 +616,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
                 driversLoaded.current = false;
               });
           }
+          return true;
         })
         .catch((reason) => {
           if (requestId !== loadId.current) return;
@@ -568,9 +625,10 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
             error: errorText(reason, 'error.service'),
             loading: false,
           });
+          return false;
         });
     },
-    [demo, publish, readOnly],
+    [demo, live, publish, readOnly],
   );
   useEffect(
     () => () => {
@@ -601,6 +659,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     });
   }, [load, followUntil, cadence]);
   useVisibleInterval(poll, followUntil ? 1000 : cadence);
+  useHeartbeat();
   const followCollection = useCallback((sourceIds: string[] | null = null) => {
     followSources.current = sourceIds;
     followLoaded.current = false;
@@ -609,23 +668,33 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     activePoll.current = null;
     setFollowUntil(Date.now() + 60000);
   }, []);
-  useEffect(() => {
-    function keydown(event: KeyboardEvent) {
-      if (event.defaultPrevented || hasModalLayer()) return;
-      if (event.key === 'Escape') setSidebarOpen(false);
-    }
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, []);
-
+  useEffect(
+    () =>
+      onSourcesAdded((ids) => {
+        followCollection(ids);
+        void load();
+        notify(t('find.added', { count: ids.length }));
+      }),
+    [followCollection, load, notify],
+  );
+  const refreshError = useRef('');
   async function refresh(sourceId?: string) {
     setRefreshing(true);
+    // What the last try said no longer holds.
+    const last = refreshError.current;
+    refreshError.current = '';
+    setToasts((items) => items.filter((item) => item.text !== last));
+    const failed = (text: string) => {
+      refreshError.current = text;
+      notify(text, 'error');
+    };
     try {
       if (readOnly) {
-        await load();
+        await Promise.all([load(), reloadPage()]);
       } else if (demo) {
-        notify(t('toast.demoReloaded'));
-        await load();
+        const [loaded, page] = await Promise.all([load(), reloadPage()]);
+        if (loaded !== false && page) notify(t('toast.demoReloaded'));
+        else failed(t('error.refresh'));
       } else {
         const result = await api<{ status: string }>(
           '/refresh',
@@ -635,8 +704,10 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
         notify(result.status === 'running' ? t('toast.collecting') : t('toast.collectStarted'));
       }
     } catch (reason) {
-      notify(errorText(reason, 'error.refresh'), 'error');
+      failed(errorText(reason, 'error.refresh'));
     } finally {
+      // The open page's own reads are of the service's records: none of them asks a cluster.
+      if (!readOnly && !demo) await reloadPage();
       setRefreshing(false);
     }
   }
@@ -696,7 +767,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
         undo: true,
         run: () => {
           void setSourcePaused(source, !source.enabled)
-            .then(() => load())
+            .then(async () => void (await load()))
             .catch((reason) => notify(errorText(reason, 'error.service'), 'error'));
         },
       });
@@ -822,13 +893,22 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
   };
   const healthState = computeHealth(data, health, error, needsToken, demo, nodes);
+  // An installed app shows on its icon how many items need attention, while it is open to know.
+  const badge = demo ? 0 : healthState.count;
+  useEffect(() => {
+    if (!('setAppBadge' in navigator)) return;
+    const show = (count: number) => void navigator.setAppBadge(count).catch(() => undefined);
+    const clear = () => show(0);
+    show(badge);
+    window.addEventListener('pagehide', clear);
+    return () => window.removeEventListener('pagehide', clear);
+  }, [badge]);
   // Nothing connected yet: there is nothing to collect.
   const canRefresh =
     dataPages.includes(page) &&
     !needsToken &&
     (demo || !!error || !data || data.sources.length + data.instances.length > 0);
   useShortcuts({
-    suspended: paletteOpen,
     togglePalette: () => {
       // Signing in comes first; the palette would have nothing to offer.
       if (needsToken) return;
@@ -851,7 +931,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     },
     navigate: (next) => {
       navigate(next);
-      // Once the new page is shown, focus leaves the page that was left for its heading.
+      // Also when only filters change (G J on a filtered Jobs page): to the heading.
       window.setTimeout(() => focusReadingTarget());
     },
   });
@@ -875,7 +955,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     diagnose,
     changeLocale,
     navigate,
-    reload: load,
+    reload: async () => void (await load()),
     updateTool,
     configure,
     collect,
@@ -890,7 +970,8 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     openJob: (item) => setDetail({ kind: 'job', item }),
     openEvent: (event) => {
       setSelectedEvent({ demo, event });
-      openLayer(detailValues({ event: String(event.id) }));
+      // Stepping from one event to the next adds no Back stop.
+      openLayer(detailValues({ event: String(event.id) }), !!eventId);
     },
     openArray: (item) => setDetail({ kind: 'array', item }),
     openInstance: (item) => setDetail({ kind: 'instance', item }),
@@ -921,19 +1002,20 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     drivers,
     nodes,
     tools,
+    toolsPending,
     sourceInFlight,
   };
   const ctx: Ctx | null = data ? { ...context, data } : null;
 
   return (
     <CopyContext value={copy}>
-      <div className="app-shell">
+      <div className="app-shell" onClickCapture={openRowInTab} onKeyDownCapture={openRowInTab}>
         <Frame
           ctx={context}
           data={data}
           page={page}
-          sidebarOpen={sidebarOpen}
-          setSidebarOpen={setSidebarOpen}
+          moreOpen={moreOpen}
+          setMoreOpen={setMoreOpen}
           healthOpen={healthOpen}
           setHealthOpen={setHealthOpen}
           healthState={healthState}
@@ -990,8 +1072,11 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
         </Frame>
         <Toasts items={toasts} dismiss={dismissToast} announcement={announcement} />
         {paletteOpen && (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={<EarlyField typedRef={typedRef} close={() => setPaletteOpen(false)} />}
+          >
             <Palette
+              typedRef={typedRef}
               ctx={{ ...context, data }}
               page={page}
               refresh={canRefresh ? () => void refresh() : undefined}

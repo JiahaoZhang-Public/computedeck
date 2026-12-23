@@ -57,7 +57,7 @@ export default function UnmeasuredPopover({
             ))}
           </ul>
         )}
-        {note && <p>{note}</p>}
+        {note && note !== title && <p>{note}</p>}
       </div>
     </Popover>
   );

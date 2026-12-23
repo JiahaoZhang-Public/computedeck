@@ -3,7 +3,7 @@ import { timeRange } from './events';
 import { t } from './i18n';
 import type { MessageKey } from './i18n';
 import { jobTime } from './jobFacts';
-import type { FailedJob, Job } from './types';
+import type { Dashboard, FailedJob, Job, Source, Unmeasured } from './types';
 
 const REPORTED: Record<string, MessageKey> = {
   OUT_OF_MEMORY: 'failure.memory',
@@ -45,6 +45,53 @@ export function failureExplanation(job: Job, driver: string) {
   if (driver === 'pbs' && /^-\d+$/.test(job.exit_code ?? ''))
     return { summary: t('failure.schedulerCode', { code: job.exit_code! }), evidence: null };
   return { summary: null, evidence: null };
+}
+
+/**
+ * The cluster logins whose failures of the last 24 hours are not known, each with why. While
+ * one is listed the count is a lower bound; while all are, there is no count.
+ */
+export function failureCoverage(data: Dashboard) {
+  const logins = data.sources.filter((source) => source.kind === 'cluster' && source.enabled);
+  const covered = new Set(data.failure_history_sources ?? []);
+  const why = (source: Source) =>
+    source.error || source.status === 'error'
+      ? 'summary_source_failed'
+      : !source.last_success
+        ? 'summary_not_collected'
+        : source.stale
+          ? 'summary_source_stale'
+          : 'summary_capability_missing';
+  const missing: Unmeasured[] = logins
+    .filter((source) => !covered.has(source.id))
+    .map((source) => ({
+      subject: { kind: 'source', id: source.id, name: source.name },
+      reason: { code: why(source) },
+    }));
+  return { logins: logins.length, missing, known: missing.length < logins.length };
+}
+
+/** Failures that share a job name or array on one cluster, the latest first. */
+export function failuresByName(jobs: FailedJob[]): FailedJob[][] {
+  const at = (job: FailedJob) => Date.parse(job.ended_at || job.end || '') || 0;
+  return foldRepeats(
+    [...jobs].sort((a, b) => at(b) - at(a)),
+    (job) => JSON.stringify([job.cluster_id, job.array_id ? [job.array_id] : job.name]),
+  ).map((same) => (Array.isArray(same) ? same : [same]));
+}
+
+/** The commonest plain cause of some failures, how many it covers, and the first job it did. */
+export function commonCause(jobs: FailedJob[], driver: (job: Job) => string) {
+  const causes = new Map<string, FailedJob[]>();
+  for (const job of jobs) {
+    const cause = failureExplanation(job, driver(job))?.summary ?? t('failure.unreported');
+    causes.set(cause, [...(causes.get(cause) ?? []), job]);
+  }
+  const [cause, same] = [...causes].sort((a, b) => b[1].length - a[1].length)[0];
+  const count = same.length;
+  const text =
+    count === jobs.length ? cause : t('failure.mostly', { count, total: jobs.length, cause });
+  return { text, job: same[0] };
 }
 
 /**

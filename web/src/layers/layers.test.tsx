@@ -3,6 +3,7 @@ import { act, StrictMode, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { besideMedia } from '../breakpoints';
 import { ContextPanel, FocusView } from './Surface';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useConfirm } from './useConfirm';
@@ -47,6 +48,26 @@ async function key(key: string, options = {}) {
     window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true, ...options })),
   );
 }
+
+it('leaves J and K to a question asked over the pane', async () => {
+  const step = vi.fn();
+  await render(
+    <ContextPanel labelledBy="panel-title" close={() => {}} onStep={step}>
+      <h2 id="panel-title">Job</h2>
+      <ConfirmDialog title="?" outcome="!" close={() => {}} confirm={() => {}} />
+    </ContextPanel>,
+  );
+  const press = (selector: string) =>
+    act(async () =>
+      container
+        .querySelector(selector)!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })),
+    );
+  await press('[data-safe]');
+  expect(step).not.toHaveBeenCalled();
+  await press('#panel-title');
+  expect(step).toHaveBeenCalledOnce();
+});
 
 it.each(['en', 'zh-CN'] as const)(
   'confirmation in %s defaults to Keep, returns a decision once and restores focus',
@@ -124,7 +145,7 @@ it('desktop panels are nonmodal and j/k replaces their subject, ignoring fields 
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...media,
     media: query,
-    matches: query.includes('1200'),
+    matches: query === besideMedia,
   }));
   const step = vi.fn();
   const close = vi.fn();
@@ -141,11 +162,11 @@ it('desktop panels are nonmodal and j/k replaces their subject, ignoring fields 
   await act(async () =>
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })),
   );
-  expect(step).toHaveBeenCalledWith(1);
+  expect(step).toHaveBeenCalledWith(1, panel);
   await act(async () =>
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true })),
   );
-  expect(step).toHaveBeenCalledWith(-1);
+  expect(step).toHaveBeenCalledWith(-1, panel);
   await act(async () =>
     panel
       .querySelector('input')!
@@ -299,7 +320,7 @@ it("keeps a form open when Escape only dismisses a field's suggestions", async (
   expect(close).toHaveBeenCalledOnce();
 });
 
-it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts before the layer', async () => {
+it('Undo pauses on hover and focus, errors persist, Escape belongs to an open layer before toasts', async () => {
   vi.useFakeTimers();
   const undo = vi.fn();
   const close = vi.fn();
@@ -308,12 +329,21 @@ it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts befo
       { id: 1, text: 'Saved', tone: 'ok', action: { label: 'Undo', undo: true, run: undo } },
       { id: 2, text: 'Error', tone: 'error' },
     ]);
+    const [open, setOpen] = useState(true);
     return (
       <>
-        <FocusView labelledBy="title" close={close}>
-          <h2 id="title">Form</h2>
-          <button>Safe</button>
-        </FocusView>
+        {open && (
+          <FocusView
+            labelledBy="title"
+            close={() => {
+              close();
+              setOpen(false);
+            }}
+          >
+            <h2 id="title">Form</h2>
+            <button>Safe</button>
+          </FocusView>
+        )}
         <Toasts
           items={items}
           dismiss={(id) =>
@@ -338,13 +368,14 @@ it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts befo
   expect(undo).toHaveBeenCalledOnce();
   await act(async () => vi.advanceTimersByTime(60000));
   expect(container.querySelector('.toast.error')).not.toBeNull();
-  const focused = document.activeElement;
-  await key('Escape');
-  expect(container.querySelectorAll('.toast')).toHaveLength(0);
-  expect(document.activeElement).toBe(focused);
-  expect(close).not.toHaveBeenCalled();
   await key('Escape');
   expect(close).toHaveBeenCalledOnce();
+  expect(document.querySelectorAll('.toast')).toHaveLength(1);
+  // With nothing else open it dismisses the notification, and the focus stays where it is.
+  const focused = document.activeElement;
+  await key('Escape');
+  expect(document.querySelectorAll('.toast')).toHaveLength(0);
+  expect(document.activeElement).toBe(focused);
 });
 
 it('confirmation never dismisses from its backdrop and cancels on browser Back', async () => {
@@ -955,27 +986,29 @@ it('supports named icon triggers and checked menu items in keyboard order', asyn
   expect(items[1].getAttribute('aria-checked')).toBe('false');
   expect(document.activeElement).toBe(items[0]);
 });
-it('steps only within an explicit detail list and clears every competing panel key', async () => {
-  const { stepVisibleDetail, detailKeys } = await import('./routes');
+it('steps only within one detail list, through folded rows in their order', async () => {
+  const { findSteps } = await import('./step');
   await render(
     <main>
       <ul data-detail-list>
         <li data-detail-key="job" data-detail-id="a" />
-        <li data-detail-key="job" data-detail-id="b" />
+        <li data-detail-members='["b","c"]' />
       </ul>
       <ul data-detail-list>
-        <li data-detail-key="instance" data-detail-id="c" />
+        <li data-detail-key="instance" data-detail-id="d" />
       </ul>
     </main>,
   );
-  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-  history.replaceState(null, '', '#/overview?job=a&node=x');
-  stepVisibleDetail(1);
-  expect(window.location.hash).toBe('#/overview?job=b');
-  stepVisibleDetail(1);
-  expect(window.location.hash).toBe('#/overview?job=b');
-  expect(detailKeys).toContain('source');
+  const at = (key: string, id: string) => {
+    const { steps, index } = findSteps({ key, id });
+    return [index, steps.map((step) => step.id)];
+  };
+  expect(at('failure', 'c')).toEqual([2, ['a', 'b', 'c']]);
+  // A job is the same job whether a list calls it current or failed.
+  expect(at('failure', 'a')).toEqual([0, ['a', 'b', 'c']]);
+  expect(at('instance', 'd')).toEqual([0, ['d']]);
+  expect(at('job', 'gone')).toEqual([-1, []]);
+  expect(findSteps({ key: 'job', id: 'x' }, [{ key: 'job', id: 'x' }]).index).toBe(0);
 });
 
 it('preserves Settings sections while closing an SSH overlay alias or form', async () => {

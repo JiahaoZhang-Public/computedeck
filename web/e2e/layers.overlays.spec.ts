@@ -78,7 +78,7 @@ test('C1 panel: heading focus, responsive inertness, Escape/Back and cold links'
   const layer = page.locator('.context-panel, dialog.drawer');
   await expect(layer).toBeVisible();
   await expect(layer.getByRole('heading', { name: 'build-small' })).toBeFocused();
-  if (viewport!.width >= 1200) {
+  if (viewport!.width >= 1024) {
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await page.keyboard.press('j');
     await expect(layer.getByRole('heading', { name: 'train-small' })).toBeFocused();
@@ -265,12 +265,15 @@ test('C18 three toasts: modal host, Undo pause, persistent error and Escape with
   await page.keyboard.press('Meta+z');
   await expect(undo).toHaveCount(0);
   await expect(safe).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(stack.locator('.toast')).toHaveCount(0);
-  await expect(safe).toBeFocused();
-  await expect(form).toBeVisible();
+  // With a dialog open Escape is the dialog's; the notifications stay until nothing else is open.
   await page.keyboard.press('Escape');
   await expect(form).toHaveCount(0);
+  await expect(page.locator('.toast.error')).toHaveCount(1);
+  const opener = page.getByRole('button', { name: w.form, exact: true });
+  await expect(opener).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await expect(opener).toBeFocused();
   const errorRow = page.locator('.layer-errors > div');
   await expect(errorRow.locator('.status-shape.severity-error')).toBeVisible();
   await expect(errorRow.locator('time')).toHaveAttribute('datetime', /T/);
@@ -330,7 +333,7 @@ for (const address of addresses) {
     const layer = page.locator(
       address.kind === 'focus'
         ? 'dialog.focus-view'
-        : viewport!.width >= 1200
+        : viewport!.width >= 1024
           ? '.context-panel'
           : 'dialog.drawer',
     );
@@ -339,7 +342,7 @@ for (const address of addresses) {
       await expect(
         layer.getByRole('heading', { name: headings[address.heading], exact: true }),
       ).toBeVisible();
-      if (address.kind === 'focus' || viewport!.width < 1200)
+      if (address.kind === 'focus' || viewport!.width < 1024)
         expect(await layer.evaluate((node) => node.matches(':modal'))).toBe(true);
       else await expect(layer).not.toHaveAttribute('aria-modal');
       if (address.kind === 'panel' && address.heading === 'diagnosis')
@@ -396,7 +399,7 @@ test('a source pane from a link waits for its source and then takes focus', asyn
   // Nothing opens to say the source is missing while it is still loading.
   await expect(page.locator('.context-panel, dialog[open]')).toHaveCount(0);
   await ready(page);
-  const layer = page.locator(viewport!.width >= 1200 ? '.context-panel' : 'dialog.drawer');
+  const layer = page.locator(viewport!.width >= 1024 ? '.context-panel' : 'dialog.drawer');
   await expect(layer.getByRole('heading', { name: 'Cluster A', exact: true })).toBeFocused();
 });
 
@@ -583,11 +586,15 @@ for (const route of ['jobs?state=pending', 'cloud?q=box']) {
       bottom: node.getBoundingClientRect().bottom,
       width: node.getBoundingClientRect().width,
       barBottom: document.querySelector('.topbar')!.getBoundingClientRect().bottom,
-      panelWidth: parseFloat(getComputedStyle(node).getPropertyValue('--panel-w')),
+      // 25rem, but never more than two fifths of the window.
+      panelWidth: Math.min(
+        25 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+        innerWidth * 0.4,
+      ),
     }));
     expect(geometry.top).toBe(geometry.barBottom);
     expect(geometry.bottom).toBe(800);
-    expect(geometry.width).toBe(geometry.panelWidth);
+    expect(geometry.width).toBeCloseTo(geometry.panelWidth, 0);
     const selected = async (index: number) => {
       await expect(panel.locator('#detail-title')).toContainText(shown[index].name);
       const params = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1]);

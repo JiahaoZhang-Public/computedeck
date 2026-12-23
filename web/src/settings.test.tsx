@@ -44,12 +44,13 @@ it('opens with appearance, then thresholds, tools and the service', () => {
     t('settings.service'),
   ]);
   // Theme and language lead; every control keeps its id.
-  expect([...panels[0].querySelectorAll('select')].map((select) => select.id)).toEqual([
+  expect([...panels[0].querySelectorAll('select, input')].map((field) => field.id)).toEqual([
     'appearance-theme',
     'settings-language',
     'appearance-density',
     'appearance-clock',
     'appearance-shortcuts',
+    'settings-demo',
   ]);
 });
 

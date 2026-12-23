@@ -4,7 +4,7 @@ import { api } from '../api';
 import { errorText, isLocale, locales, t } from '../i18n';
 import { relativeTime } from '../domain';
 import { readClock, saveClock, type Clock } from '../format';
-import { Panel, Status } from '../ui';
+import { Panel, Status, Switch } from '../ui';
 import {
   readTheme,
   readDensity,
@@ -199,9 +199,16 @@ function LowUseSettings({ ctx }: { ctx: Ctx }) {
   );
 }
 
+/** The page reloads when example data is switched; the switch keeps the focus. */
+let switched = false;
+
 function AppearanceSettings({ ctx }: { ctx: Ctx }) {
+  useEffect(() => {
+    if (switched) document.getElementById('settings-demo')?.focus();
+    switched = false;
+  }, []);
   const [theme, setTheme] = useState(readTheme);
-  // The sidebar's switch changes the same preference.
+  // The search's actions change the same preference.
   useEffect(() => {
     const sync = () => setTheme(readTheme());
     window.addEventListener(THEME_EVENT, sync);
@@ -287,17 +294,31 @@ function AppearanceSettings({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="setting-row">
         <label htmlFor="appearance-shortcuts">{t('shortcuts.single')}</label>
-        <select
+        <Switch
           id="appearance-shortcuts"
-          aria-describedby="appearance-shortcuts-hint"
-          value={shortcuts ? 'on' : 'off'}
-          onChange={(event) => saveKeyShortcuts(event.target.value === 'on')}
-        >
-          <option value="on">{t('common.on')}</option>
-          <option value="off">{t('common.off')}</option>
-        </select>
+          label=""
+          name={t('shortcuts.single')}
+          describedBy="appearance-shortcuts-hint"
+          checked={shortcuts}
+          onChange={saveKeyShortcuts}
+        />
         <small id="appearance-shortcuts-hint">{t('shortcuts.singleHint')}</small>
       </div>
+      {!ctx.readOnly && (
+        <div className="setting-row">
+          <label htmlFor="settings-demo">{t('nav.demo')}</label>
+          <Switch
+            id="settings-demo"
+            label=""
+            name={t('nav.demo')}
+            checked={ctx.demo}
+            onChange={() => {
+              switched = true;
+              ctx.toggleDemo();
+            }}
+          />
+        </div>
+      )}
     </Panel>
   );
 }

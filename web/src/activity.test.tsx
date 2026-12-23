@@ -6,14 +6,14 @@ import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import { setLocale, t } from './i18n';
-import { dateTime } from './domain';
-import { jobTime } from './jobFacts';
 import { groupsOf } from './groups';
 import { serverDemo } from './test-server';
-import { ActivityPage as ActivityPageView, ActivityPanel, ActivityTeaser } from './pages/Activity';
+import { ActivityPage as ActivityPageView, ActivityTeaser } from './pages/Activity';
 import type { Ctx } from './pages/shared';
 import type { DeckEvent } from './types';
 import { setRouteParams, useRouteParam } from './useRouteParam';
+import { JobDetail } from './pages/Details';
+import { eventJob } from './events';
 
 vi.mock('./api', () => ({ api: vi.fn() }));
 const request = vi.mocked(api);
@@ -96,13 +96,13 @@ afterEach(async () => {
 });
 
 it.each(['en', 'zh-CN'] as const)(
-  'keeps errors distinct from empty and retains the last good panel in %s',
+  'keeps errors distinct from empty and retains the last good rows in %s',
   async (language) => {
     setLocale(language);
     request.mockRejectedValue(new Error('offline'));
-    await render(<ActivityPanel demo={false} />);
+    await render(<ActivityPage ctx={context()} />);
     expect(container.textContent).toContain(t('activity.error'));
-    expect(container.textContent).not.toContain(t('activity.empty'));
+    expect(container.textContent).not.toContain(t('activity.empty24h'));
     expect(container.querySelector('.panel-note:not([role="alert"])')).toBeNull();
     request.mockResolvedValue([event(1)]);
     await click(t('common.retry'));
@@ -111,9 +111,34 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => vi.advanceTimersByTime(15000));
     expect(container.textContent).toContain(t('activity.error'));
     expect(container.textContent).toContain('train-1');
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('#/activity');
   },
 );
+
+it('returns to the same place after Back, and not on a new visit', async () => {
+  request.mockResolvedValue([event(2), event(1)]);
+  const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  await render(<ActivityPage ctx={context()} />);
+  const row = () => container.querySelector<HTMLElement>('[data-place="1"]')!;
+  Object.defineProperty(window, 'scrollY', { value: 300, configurable: true });
+  await act(async () => row().focus());
+  const entry = window.history.state;
+  // Leaving: the next entry is current, and the page scrolls to its top before this list goes.
+  window.history.pushState(null, '', '/#/jobs');
+  Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
+  window.dispatchEvent(new Event('scroll'));
+  await render(null);
+  window.history.replaceState(entry, '', '/#/activity');
+  Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
+  await render(<ActivityPage ctx={context()} />);
+  expect(scrollTo).toHaveBeenCalledWith(0, 300);
+  expect(document.activeElement).toBe(row());
+  await render(null);
+  scrollTo.mockClear();
+  window.history.replaceState(null, '', '/#/activity');
+  await render(<ActivityPage ctx={context()} />);
+  expect(scrollTo).not.toHaveBeenCalled();
+  expect(entry.place).toBeTruthy();
+});
 
 it('pages older rows and holds new rows behind a pill until clicked', async () => {
   const initial = Array.from({ length: 30 }, (_, i) => event(100 - i));
@@ -134,6 +159,21 @@ it('pages older rows and holds new rows behind a pill until clicked', async () =
   await click(t('activity.new', { count: '1' }));
   expect(container.textContent).toContain('train-101');
   expect(document.activeElement?.getAttribute('aria-label')).toBe(t('activity.title'));
+});
+
+it('keeps to jobs that went one way until another kind is chosen', async () => {
+  window.history.replaceState(null, '', '/#/activity?type=jobs&outcome=completed');
+  request.mockResolvedValue([event(1)]);
+  await render(<ActivityPage ctx={context()} />);
+  expect(request.mock.calls[0][0]).toContain('category=jobs&outcome=completed');
+  // The page still says so when the range, and with it the request, changes.
+  await click(t('activity.range.7d'));
+  expect(request.mock.calls.at(-1)![0]).toContain('range=7d&category=jobs&outcome=completed');
+  expect(container.textContent).toContain(t('event.outcome.completed'));
+  await click(t('activity.range.24h'));
+  await click(t('activity.filter.sources'));
+  expect(window.location.hash).toBe('#/activity?type=sources');
+  expect(request.mock.calls.at(-1)![0]).not.toContain('outcome');
 });
 
 it('restores URL filters, debounces search, and ignores obsolete requests', async () => {
@@ -246,35 +286,17 @@ it.each(['en', 'zh-CN'] as const)(
 );
 
 it.each(['en', 'zh-CN'] as const)(
-  'expands recorded facts and opens live or historical jobs in %s',
+  'opens a job row in one step, also inside a batch, in %s',
   async (language) => {
     setLocale(language);
     const ctx = context();
     const row = event(1);
-    delete row.data.job!.elapsed;
     request.mockResolvedValue([row]);
     await render(<ActivityPage ctx={ctx} />);
-    const summary = container.querySelector('summary')!;
-    await act(async () => summary.click());
-    expect(container.textContent).toContain('1:0');
-    expect(container.textContent).toContain('gpu-1');
-    expect([...container.querySelectorAll('dt')].map((item) => item.textContent)).not.toContain(
-      t('jobs.col.elapsed'),
-    );
-    expect(container.querySelector('time')?.title).toBeTruthy();
-    expect(container.querySelector('a')?.getAttribute('href')).toContain(
-      'job_filter=example%3Acluster-b%3A1',
-    );
-    await click(t('activity.openSnapshot'));
+    expect(container.querySelector('summary')).toBeNull();
+    const button = container.querySelector<HTMLButtonElement>('button.event-row')!;
+    await act(async () => button.click());
     expect(ctx.openEvent).toHaveBeenCalledWith(row);
-    ctx.data.jobs.push({ ...ctx.data.jobs[0], id: row.data.job!.id!, source_id: row.source_id! });
-    await render(<ActivityPage ctx={ctx} />);
-    await click(t('activity.openJob'));
-    expect(ctx.openJob).toHaveBeenCalled();
-    await click(t('activity.openSource'));
-    expect(ctx.diagnose).toHaveBeenCalledWith(
-      ctx.data.sources.find((source) => source.id === row.source_id),
-    );
   },
 );
 
@@ -353,10 +375,29 @@ it.each(['en', 'zh-CN'] as const)(
       'dot red',
       'dot green',
       'dot green',
-      'dot gray',
+      undefined,
     ]);
+    // Your own change is a kind of entry, not a state: quiet words and no mark.
+    expect(rendered[4].querySelector('.event-state')?.className).toBe('event-state kind');
   },
 );
+
+it('folds search and cluster behind one button and keeps the range in view', async () => {
+  request.mockResolvedValue([]);
+  await render(<ActivityPage ctx={context()} />);
+  const toggle = container.querySelector<HTMLButtonElement>('.filter-toggle')!;
+  const fold = container.querySelector('.job-filters')!;
+  expect(toggle.textContent).toBe(t('jobs.filters'));
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(fold.querySelector('input')).not.toBeNull();
+  expect(fold.querySelector('select')).not.toBeNull();
+  expect(fold.querySelector('.segmented')).toBeNull();
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(fold.classList.contains('open')).toBe(true);
+  await act(async () => setRouteParams({ q: 'train' }));
+  expect(toggle.textContent).toBe(t('jobs.filtersOn', { count: 1 }));
+});
 
 it.each(['en', 'zh-CN'] as const)(
   'omits the teaser loading note after an initial error in %s',
@@ -366,6 +407,7 @@ it.each(['en', 'zh-CN'] as const)(
     await render(<ActivityTeaser ctx={context()} />);
     expect(container.textContent).toContain(t('activity.error'));
     expect(container.querySelector('.panel-note:not([role="alert"])')).toBeNull();
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('#/activity');
   },
 );
 
@@ -517,7 +559,7 @@ it.each(['en', 'zh-CN'] as const)(
 );
 
 it.each(['en', 'zh-CN'] as const)(
-  'formats expanded end times and hides internal event types in %s',
+  'formats the recorded end time in the job panel and hides internal event types in %s',
   async (language) => {
     setLocale(language);
     const ctx = context();
@@ -525,19 +567,16 @@ it.each(['en', 'zh-CN'] as const)(
       const row = event(1);
       row.data.ended_at = index === 0 ? end : null;
       row.data.job!.end = end;
-      request.mockResolvedValue([row]);
-      await render(<ActivityPage key={end} ctx={ctx} />);
-      await act(async () => container.querySelector('summary')!.click());
-      const facts = container.querySelector('.activity-details')!;
-      expect(facts.textContent).not.toContain('job.finished');
-      const ended = [...facts.querySelectorAll('dl > div')].find(
+      await render(<JobDetail key={end} job={eventJob(row)!} event={row} ctx={ctx} />);
+      expect(container.textContent).not.toContain('job.finished');
+      const ended = [...container.querySelectorAll('dl.kv > div')].find(
         (item) => item.querySelector('dt')?.textContent === t('jobs.col.ended'),
       )!;
-      expect(ended.querySelector('dd')!.textContent).toBe(
-        index === 0 ? dateTime(end) : jobTime(end),
+      expect(ended.textContent).not.toContain('2026-10-21T16:52:00+00:00');
+      if (index === 1) expect(ended.textContent).toContain(t('job.schedulerTime', { time: end }));
+      expect(container.querySelector('a[href*="job_filter"]')?.getAttribute('href')).toContain(
+        'job_filter=example%3Acluster-b%3A1',
       );
-      if (index === 0) expect(facts.textContent).not.toContain(end);
-      else expect(ended.textContent).toContain(t('job.schedulerTime', { time: end }));
     }
   },
 );

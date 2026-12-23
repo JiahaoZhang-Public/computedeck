@@ -64,8 +64,11 @@ export function rememberServerLocale(locale: Locale) {
   }
 }
 
+/** The browser's own language, where neither the viewer nor the server chose one. */
+export const browserLocale = (): Locale => (navigator.language?.startsWith('zh') ? 'zh-CN' : 'en');
+
 export function startupLocale(): Locale {
-  return storedLocale() ?? rememberedServerLocale() ?? 'en';
+  return storedLocale() ?? rememberedServerLocale() ?? browserLocale();
 }
 
 export function storeLocale(locale: Locale) {

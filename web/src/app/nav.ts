@@ -21,37 +21,24 @@ import type { Tool } from '../types';
 
 export type NavItem = { id: CorePage; label: MessageKey; icon: LucideIcon };
 
-// Keep the daily destinations first, independent of how many tools are installed.
-export const navGroups: { label?: MessageKey; items: NavItem[] }[] = [
-  {
-    items: [
-      { id: 'overview', label: 'nav.overview', icon: LayoutDashboard },
-      { id: 'jobs', label: 'nav.jobs', icon: ListChecks },
-      { id: 'resources', label: 'nav.clusters', icon: Server },
-      { id: 'usage', label: 'nav.usage', icon: Gauge },
-      { id: 'toolbox', label: 'nav.toolbox', icon: Puzzle },
-    ],
-  },
-  {
-    label: 'nav.group.compute',
-    items: [
-      { id: 'plan', label: 'nav.plan', icon: Compass },
-      { id: 'cloud', label: 'nav.cloud', icon: Cloud },
-    ],
-  },
-  {
-    label: 'nav.group.manage',
-    items: [
-      { id: 'activity', label: 'nav.activity', icon: History },
-      { id: 'sources', label: 'nav.sources', icon: Cable },
-    ],
-  },
+/** The pages people read every day: my work, where it can run, what it used. */
+export const dailyItems: NavItem[] = [
+  { id: 'overview', label: 'nav.overview', icon: LayoutDashboard },
+  { id: 'jobs', label: 'nav.jobs', icon: ListChecks },
+  { id: 'plan', label: 'nav.plan', icon: Compass },
+  { id: 'resources', label: 'nav.clusters', icon: Server },
+  { id: 'cloud', label: 'nav.cloud', icon: Cloud },
+  { id: 'usage', label: 'nav.usage', icon: Gauge },
+  { id: 'activity', label: 'nav.activity', icon: History },
 ];
+/** The pages that set ComputeDeck up. The tools that are on stand between them. */
+export const sourcesItem: NavItem = { id: 'sources', label: 'nav.sources', icon: Cable };
+export const toolboxItem: NavItem = { id: 'toolbox', label: 'nav.toolbox', icon: Puzzle };
 export const settingsItem: NavItem = { id: 'settings', label: 'nav.settings', icon: Settings2 };
 
 /** A phone's bottom tabs: the four questions asked on the move. Everything else is under More. */
 export const tabItems: NavItem[] = (['overview', 'jobs', 'plan', 'activity'] as const).map((id) =>
-  navGroups.flatMap((group) => group.items).find((item) => item.id === id)!,
+  dailyItems.find((item) => item.id === id)!,
 );
 
 export const dataPages: Page[] = [
@@ -99,9 +86,9 @@ export function goKeyOf(page: Page) {
 /** Keep the keyboard order stable as sidebar groups and pins change. */
 export function navEntries(tools: Tool[], plugins: WebPlugin[], locale: Locale) {
   const keys = Object.values(goKeys);
-  const pages = navGroups
-    .flatMap((group) => group.items)
-    .sort((a, b) => keys.indexOf(a.id) - keys.indexOf(b.id));
+  const pages = [...dailyItems, sourcesItem, toolboxItem].sort(
+    (a, b) => keys.indexOf(a.id) - keys.indexOf(b.id),
+  );
   return [...pages, ...enabledToolPages(tools), settingsItem]
     .map(({ id, label, icon }): { id: Page; label: string; icon: LucideIcon } => ({
       id,

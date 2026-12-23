@@ -21,13 +21,17 @@ import {
   jobSeconds,
   jobTime,
   jobWaiting,
+  expectedStart,
   queueEstimate,
+  relativeStart,
   startEstimateLabel,
+  waitsOnItself,
 } from '../jobFacts';
 import { groupLabel } from '../groups';
 import { errorText, formatMessage, t } from '../i18n';
 import type { JobArray } from '../domain';
 import {
+  elapsedSeconds,
   dateTime,
   percentage,
   arrayField,
@@ -45,13 +49,16 @@ import {
 } from '../domain';
 import { directSSHCommand, routeJump } from '../connections';
 import { jobPlanLink } from '../submit';
-import { useHash } from '../routes';
+import { routeHash, useHash } from '../routes';
 import { jobTerms } from '../labels';
 import { api } from '../api';
 import { Meter, Status } from '../ui';
 import type { Ctx } from './shared';
 import { InstanceRunCost, JobsTable, MachineNodeNote, MoreJobs } from './shared';
 import { snoozeItems } from './snooze';
+import { JobOutput } from './Evidence';
+import { WatchButton } from './Watch';
+import { memoryFigure, useEvidence } from '../evidence';
 import { WaitHistory } from '../WaitHistory';
 import { typicalWait, waitSamples } from '../waitRange';
 
@@ -148,6 +155,15 @@ export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
     >
       {/* The counts lead, in the job list's own state words; the region's name says the rest. */}
       <Figures items={arrayStates(jobs)} />
+      <div className="drawer-actions">
+        <WatchButton
+          sourceId={jobs[0].source_id}
+          job={`${jobs[0].cluster_id}:${jobs[0].array_id}`}
+          name={jobs[0].name}
+          array
+          ctx={ctx}
+        />
+      </div>
       <dl className="kv">
         <div>
           <dt>{t('job.cluster')}</dt>
@@ -313,26 +329,45 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         ),
       ).find((row): row is JobArray => 'jobs' in row)
     : undefined;
-  const actions = (elsewhere || array) && (
-    <div className="drawer-actions">
-      {elsewhere && (
-        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes, origin)}>
-          {t('plan.findAnother')}
-        </a>
-      )}
-      {array && (
-        <button
-          type="button"
-          className="button"
-          title={`${array.name} ${arrayLabel(array.array_id)}`}
-          onClick={() => ctx.openArray(array)}
-        >
-          <ChevronLeft size={14} />
-          {t('drawer.array')}
-        </button>
-      )}
-    </div>
-  );
+  const evidence = useEvidence(job, ctx.demo);
+  const live = event
+    ? ctx.data.jobs.find((item) => item.id === job.id && item.source_id === job.source_id)
+    : undefined;
+  // Output is read from Slurm, for a job that failed or one that still runs.
+  const canRead =
+    driver === 'slurm' &&
+    (ctx.demo || !ctx.readOnly) &&
+    (!!failure || (job.state.toUpperCase() === 'RUNNING' && (!historical || !!live)));
+  const actions = [
+    elsewhere && (
+      // Reading the output is the one clear button, where it is offered.
+      <a
+        key="place"
+        className={canRead ? 'button' : 'button primary'}
+        href={jobPlanLink(job, ctx.data.nodes, origin)}
+      >
+        {t('plan.findAnother')}
+      </a>
+    ),
+    !historical && (
+      <WatchButton key="watch" sourceId={job.source_id} job={job.id} name={job.name} ctx={ctx} />
+    ),
+    array && (
+      <button
+        key="array"
+        type="button"
+        className="button"
+        title={`${array.name} ${arrayLabel(array.array_id)}`}
+        onClick={() => ctx.openArray(array)}
+      >
+        <ChevronLeft size={14} />
+        {t('drawer.array')}
+      </button>
+    ),
+  ].filter(Boolean);
+  const actionRow = actions.length > 0 && <div className="drawer-actions">{actions}</div>;
+  // A failed job leads with its cause, so what to do next comes after it.
+  const actionsLast = phone || !!failure;
   const inspection = command && (
     <section className="drawer-section">
       <h3>{t('failure.inspection')}</h3>
@@ -353,7 +388,28 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
   const samples = ownHistory && !typical ? waitSamples(...request) : null;
   const waited = jobSeconds(job);
   const exit = exitCode(job);
-  const gpus = `${(pending ? gpu.requested : gpu.allocated) ?? '—'} × ${job.gpu_type || 'GPU'}`;
+  const limit = pending ? 0 : elapsedSeconds(job.time_limit);
+  const timeUsed = limit && waited != null ? Math.min(100, (waited / limit) * 100) : null;
+  const utilization = [
+    { label: 'GPU', value: job.gpu_utilization },
+    { label: 'CPU', value: job.cpu_utilization },
+    { label: t('common.memory'), value: job.memory_utilization },
+  ];
+  // An ended job holds nothing now; what it had is what the scheduler recorded.
+  const held = pending ? gpu.requested : historical ? job.gpu_count : gpu.allocated;
+  const gpus = `${held ?? '—'} × ${job.gpu_type || 'GPU'}`;
+  const ranFor = {
+    label: t(unknownEnd || event?.type === 'job.started' ? 'jobs.col.elapsed' : 'failure.ranFor'),
+    value:
+      job.elapsed && job.time_limit
+        ? t('failure.ranLimit', {
+            elapsed: jobElapsed(job.elapsed),
+            limit: jobElapsed(job.time_limit),
+          })
+        : jobElapsed(job.elapsed),
+  };
+  // The scheduler's own estimate, while it is still ahead.
+  const expected = waitsOnItself(job, driver) ? null : expectedStart(job);
   const overview = (
     <>
       {!historical && ctx.data.summary.jobs.missing_source_ids.includes(job.source_id) && (
@@ -400,8 +456,6 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
           {nextStep && <p>{nextStep}</p>}
         </div>
       )}
-      {/* What to do about a failure comes straight after it; other ended jobs keep it in Details. */}
-      {failure && inspection}
       {explanation && (
         <div className="callout">
           <p className="lead">
@@ -468,56 +522,72 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
                       ? t('wait.noHistory')
                       : t(samples ? 'wait.few' : 'wait.none', { count: samples }),
                 },
+                ...(expected
+                  ? [
+                      {
+                        label: t('job.expectedStart'),
+                        value: (
+                          <span title={dateTime(expected)}>
+                            <ClockText>{() => relativeStart(expected)}</ClockText>
+                          </span>
+                        ),
+                        tag: t('job.expectedStart.by'),
+                      },
+                    ]
+                  : []),
                 { label: t('job.requestedGpus'), value: gpus },
               ]
-            : historical
+            : failure
               ? [
-                  {
-                    label: t(
-                      unknownEnd || event?.type === 'job.started'
-                        ? 'jobs.col.elapsed'
-                        : 'failure.ranFor',
-                    ),
-                    value:
-                      job.elapsed && job.time_limit
-                        ? t('failure.ranLimit', {
-                            elapsed: jobElapsed(job.elapsed),
-                            limit: jobElapsed(job.time_limit),
-                          })
-                        : jobElapsed(job.elapsed),
-                  },
-                  ...(exit.text != null
-                    ? [
-                        {
-                          label: t('jobs.col.exitCode'),
-                          value: <span title={exit.title}>{exit.text}</span>,
-                        },
-                      ]
-                    : []),
-                  ...(job.ended_at || job.end
-                    ? [
-                        {
-                          label: t('jobs.col.ended'),
-                          value: <ClockText>{() => failureEnd(job)}</ClockText>,
-                        },
-                      ]
-                    : []),
-                ]
-              : [
+                  ranFor,
+                  ...(driver === 'slurm' ? [memoryFigure(evidence.data)] : []),
                   { label: t('job.allocatedGpus'), value: gpus },
-                  { label: t('jobs.col.elapsed'), value: jobElapsed(job.elapsed) },
-                  { label: t('job.node'), value: job.node || '—' },
                 ]
+              : historical
+                ? [
+                    ranFor,
+                    ...(exit.text != null
+                      ? [
+                          {
+                            label: t('jobs.col.exitCode'),
+                            value: <span title={exit.title}>{exit.text}</span>,
+                          },
+                        ]
+                      : []),
+                    ...(job.ended_at || job.end
+                      ? [
+                          {
+                            label: t('jobs.col.ended'),
+                            value: <ClockText>{() => failureEnd(job)}</ClockText>,
+                          },
+                        ]
+                      : []),
+                  ]
+                : [
+                    { label: t('job.allocatedGpus'), value: gpus },
+                    { label: t('jobs.col.elapsed'), value: ranFor.value },
+                    { label: t('job.node'), value: job.node || '—' },
+                  ]
         }
       />
       {!historical && (
         <Metrics
           values={[
-            { label: 'GPU', value: job.gpu_utilization },
-            { label: 'CPU', value: job.cpu_utilization },
-            { label: t('common.memory'), value: job.memory_utilization },
+            ...(timeUsed != null ? [{ label: t('job.timeUsed'), value: timeUsed }] : []),
+            ...(utilization.some((item) => item.value != null) ? utilization : []),
           ]}
         />
+      )}
+      {canRead && <JobOutput evidence={evidence} withMemory={!!failure} />}
+      {failure && command && (
+        <details className="drawer-more">
+          <summary>{t('failure.inspection')}</summary>
+          <CommandRow
+            text={command}
+            label={t('failure.copyInspection')}
+            copy={() => void ctx.copy(command, { kind: 'command' })}
+          />
+        </details>
       )}
       {pending && (
         <details className="drawer-more">
@@ -536,10 +606,20 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
       )}
     </>
   );
+  const copyValue = (value: string, label: string) => (
+    <button
+      type="button"
+      className="link"
+      aria-label={t('common.copyValue', { value: label })}
+      onClick={() => void ctx.copy(value)}
+    >
+      {t('common.copy')}
+    </button>
+  );
   const details = (
     <>
       <dl className="kv">
-        {!historical && (job.ended_at || job.end) && (
+        {(!historical || failure) && (job.ended_at || job.end) && (
           <div>
             <dt>{t('jobs.col.ended')}</dt>
             <dd title={jobTime(job.ended_at || job.end)}>
@@ -547,7 +627,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
             </dd>
           </div>
         )}
-        {!historical && exit.text != null && (
+        {(!historical || failure) && exit.text != null && (
           <div>
             <dt>{t('jobs.col.exitCode')}</dt>
             <dd title={exit.title}>{exit.text}</dd>
@@ -555,8 +635,29 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         )}
         <div>
           <dt>{t('job.id')}</dt>
-          <dd className="mono">{job.id}</dd>
+          <dd>
+            <span className="mono">{job.id}</span> {copyValue(job.id, t('job.id'))}
+          </dd>
         </div>
+        {job.reason && !/^none$/i.test(job.reason) && (
+          <div>
+            <dt>{t('job.reasonCode')}</dt>
+            <dd>
+              <span className="mono">{job.reason}</span>{' '}
+              {copyValue(job.reason, t('job.reasonCode'))}
+            </dd>
+          </div>
+        )}
+        {!!event?.delivery?.length && (
+          <div>
+            <dt>{t('activity.notified')}</dt>
+            <dd>
+              {event.delivery
+                .map((status) => t(`notify.status.${status}`))
+                .join(t('common.listSeparator'))}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>{t('job.cluster')}</dt>
           <dd>{groupLabel(ctx.groups, job.cluster_id)}</dd>
@@ -581,9 +682,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         )}
         <div>
           <dt>{pending ? t('job.requestedGpus') : t('job.allocatedGpus')}</dt>
-          <dd>
-            {(pending ? gpu.requested : gpu.allocated) ?? '—'} × {job.gpu_type || 'GPU'}
-          </dd>
+          <dd>{gpus}</dd>
         </div>
         <div>
           <dt>{t('job.cpus')}</dt>
@@ -607,7 +706,7 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         )}
         {(!historical || (job.submitted_at && job.started_at)) && (
           <div>
-            <dt>{t('job.waiting')}</dt>
+            <dt>{t(pending ? 'job.waiting' : 'job.waited')}</dt>
             <dd>{jobWaiting(job)}</dd>
           </div>
         )}
@@ -654,18 +753,38 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
         </div>
       </dl>
       {!failure && inspection}
+      {event && (
+        <div className="activity-actions">
+          {live && (
+            <button className="link" onClick={() => ctx.openJob(live)}>
+              {t('activity.openJob')}
+            </button>
+          )}
+          <a
+            className="link"
+            href={`${routeHash('activity')}?job_filter=${encodeURIComponent(job.id)}&range=30d`}
+          >
+            {t('activity.jobHistory')}
+          </a>
+          {source && (
+            <button className="link" onClick={() => ctx.diagnose(source)}>
+              {t('activity.openSource')}
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
   return (
     <div className="drawer-body">
-      {!phone && actions}
+      {!actionsLast && actionRow}
       <DrawerTabs
         tabs={[
           { id: 'overview', label: t('drawer.overview'), content: overview },
           { id: 'details', label: t('drawer.details'), content: details },
         ]}
       />
-      {phone && actions}
+      {actionsLast && actionRow}
     </div>
   );
 }

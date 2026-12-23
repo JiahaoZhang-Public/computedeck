@@ -77,7 +77,11 @@ export function JobViewEditor({
         ? !!prefix.trim() && sources.some((item) => item.id === source)
         : group === 'all' || sources.some((item) => item.cluster_id === group);
   function submit() {
-    if (!key || duplicate || !validScope) return;
+    if (!key || duplicate) return;
+    if (!validScope) {
+      if (kind === 'selection') setError(t('views.chooseJob'));
+      return;
+    }
     const updated = {
       name: key,
       pinned,
@@ -96,6 +100,9 @@ export function JobViewEditor({
       if (!save(views.filter((item) => item !== view))) setError(t('views.storageError'));
     }
   }
+  const tab = view?.state ?? state;
+  const opensOn =
+    tab === 'failed' ? t('jobs.failed24h') : tab && tab !== 'all' && statusLabel(tab.toUpperCase());
   return (
     <>
       <FocusView labelledBy="view-title" close={close} initial="#view-name">
@@ -117,6 +124,7 @@ export function JobViewEditor({
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 maxLength={64}
+                pattern=".*\S.*"
                 required
               />
             </label>
@@ -173,6 +181,7 @@ export function JobViewEditor({
                   {t('views.prefix')}
                   <input
                     required
+                    pattern=".*\S.*"
                     value={prefix}
                     onChange={(event) => setPrefix(event.target.value)}
                   />
@@ -202,6 +211,7 @@ export function JobViewEditor({
                 ? t('views.selectedCount', { count: members.length })
                 : t('views.preview', { count: visible.length })}
             </strong>
+            {opensOn && <p className="span-two muted">{t('views.opensOn', { state: opensOn })}</p>}
             <div
               ref={list}
               className="span-two view-members"
@@ -276,9 +286,7 @@ export function JobViewEditor({
             <button type="button" className="button" onClick={close}>
               {t('common.cancel')}
             </button>
-            <button className="button primary" disabled={!key || duplicate || !validScope}>
-              {t('common.save')}
-            </button>
+            <button className="button primary">{t('common.save')}</button>
           </footer>
         </form>
       </FocusView>

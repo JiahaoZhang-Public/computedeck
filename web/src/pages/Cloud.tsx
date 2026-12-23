@@ -48,34 +48,6 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
   const hasApiSource = data.sources.some((source) => source.kind === 'cloud');
   return (
     <>
-      {/* Views of the instance list are page tabs; the platform is a filter chip. */}
-      <div className="page-tabs">
-        <Chips
-          value={use}
-          onChange={setUse}
-          label={t('lowUse.title')}
-          options={[
-            { value: 'all', label: t('filter.all'), count: scoped.length },
-            {
-              value: 'low',
-              label: t('lowUse.filter', { minutes: data.low_use_settings?.window_minutes ?? 60 }),
-              count: low.length,
-            },
-            { value: 'unknown', label: t('lowUse.unknownFilter'), count: unknown.length },
-          ]}
-        />
-      </div>
-      <div className="toolbar bare">
-        <SearchBox ctx={ctx} placeholder={t('cloud.search')} />
-        <GroupFilter ctx={ctx} options={clouds} allLabel={t('cloud.allPlatforms')} />
-        {!hasApiSource && !ctx.demo && !ctx.readOnly && (
-          <span className="toolbar-end">
-            <button className="link" onClick={() => ctx.configure(undefined, { kind: 'cloud' })}>
-              {t('cloud.connectApi')}
-            </button>
-          </span>
-        )}
-      </div>
       {spend?.applies && (Object.keys(spend.rates).length > 0 || spend.unpriced.length > 0) && (
         <div className="stats money">
           {(Object.keys(spend.rates).length
@@ -104,6 +76,34 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
           ))}
         </div>
       )}
+      {/* Views of the instance list are page tabs; the platform is a filter chip. */}
+      <div className="page-tabs">
+        <Chips
+          value={use}
+          onChange={setUse}
+          label={t('lowUse.title')}
+          options={[
+            { value: 'all', label: t('filter.all'), count: scoped.length },
+            {
+              value: 'low',
+              label: t('lowUse.filter', { minutes: data.low_use_settings?.window_minutes ?? 60 }),
+              count: low.length,
+            },
+            { value: 'unknown', label: t('lowUse.unknownFilter'), count: unknown.length },
+          ]}
+        />
+      </div>
+      <div className="toolbar bare">
+        <SearchBox ctx={ctx} placeholder={t('cloud.search')} />
+        <GroupFilter ctx={ctx} options={clouds} allLabel={t('cloud.allPlatforms')} />
+        {!hasApiSource && !ctx.demo && !ctx.readOnly && (
+          <span className="toolbar-end">
+            <button className="link" onClick={() => ctx.configure(undefined, { kind: 'cloud' })}>
+              {t('cloud.connectApi')}
+            </button>
+          </span>
+        )}
+      </div>
       <Panel>
         {instances.length ? (
           <div className="table-wrap">
@@ -139,6 +139,8 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
                   // Rows of a source that no longer collects keep their last reading.
                   const stale = !!source && !sourceHasData(source, 'instances');
                   const price = runningPrice(item);
+                  const low = item.low_use?.state === 'low' ? item.low_use : null;
+                  const sshFailed = !!item.ssh_alias && statusKind(item.ssh_status) === 'error';
                   return (
                     <tr
                       key={item.id}
@@ -153,6 +155,26 @@ export function CloudPage({ ctx }: { ctx: Ctx }) {
                     >
                       <td>
                         <strong>{item.name}</strong>
+                        {/* A phone's card has no utilization or SSH column: keep their warnings. */}
+                        {(low || sshFailed) && (
+                          <span className="card-marks">
+                            {low && (
+                              <span>
+                                <StatusShape kind="warn" />
+                                {t('lowUse.short', {
+                                  duration: lowUseDuration(low.covered_minutes),
+                                })}
+                                {item.gpu_utilization != null && ` · ${item.gpu_utilization}%`}
+                              </span>
+                            )}
+                            {sshFailed && (
+                              <span>
+                                <StatusShape kind="error" />
+                                {t('cloud.sshFailed')}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       </td>
                       <td className="col-high" data-label={t('usage.col.platform')}>
                         {item.platform || '—'}

@@ -9,7 +9,10 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
   const editor = page.getByRole('dialog');
   await expect(editor.locator('#view-name')).toBeFocused();
-  await expect(editor.locator('button[type=submit],button.primary').last()).toBeDisabled();
+  // Save stays pressable and points at what is missing.
+  await editor.locator('button.primary').click();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator('#view-name:invalid')).toBeFocused();
   expect(
     (await new AxeBuilder({ page }).withTags(wcagTags).include('dialog').analyze()).violations,
   ).toEqual([]);
@@ -37,10 +40,10 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
   const original = page.url();
   await page.locator('.drawer-actions a[href^="#/plan"]').click();
-  await expect(page.locator('.plan-origin')).toBeVisible();
+  await expect(page.locator('.plan-from')).toBeVisible();
   await page.reload();
   await ready(page);
-  await page.locator('.plan-origin a').click();
+  await page.locator('.plan-from a').click();
   await expect(page).toHaveURL(original);
   await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
   await page.keyboard.press('Escape');

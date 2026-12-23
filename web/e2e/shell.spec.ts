@@ -74,3 +74,42 @@ test('keyboard: G then a letter moves to the page and its heading, ? lists the s
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
 });
+
+test('a tablet keeps every page one press away, named, beside the content', async ({ page }) => {
+  const height = 800;
+  await page.setViewportSize({ width: 744, height });
+  await page.goto('/?demo=true#/overview');
+  await ready(page);
+  await expect(page.locator('.tabbar')).toBeHidden();
+  await expect(page.locator('.sidebar-toggle')).toHaveCount(0);
+  const links = page.locator('.sidebar a.nav-item');
+  expect(await links.count()).toBeGreaterThan(9);
+  for (const link of await links.all()) {
+    const box = (await link.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+    // The name is on the screen, whole, not only in a tooltip.
+    const name = link.locator('span').first();
+    await expect(name).toBeVisible();
+    expect(await name.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  }
+  await links.nth(1).click();
+  await expect(page).toHaveURL(/#\/jobs$/);
+  const rail = (await page.locator('.sidebar').boundingBox())!;
+  const content = (await page.locator('main').boundingBox())!;
+  expect(content.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+});
+
+test('a row opens in a tab of its own with ⌘ or Ctrl', async ({ page }) => {
+  await page.goto('/?demo=true#/jobs');
+  await ready(page);
+  const row = page.locator('main [data-detail-key="job"]').first();
+  const [tab] = await Promise.all([
+    page.context().waitForEvent('page'),
+    row.click({ modifiers: ['ControlOrMeta'] }),
+  ]);
+  await expect(tab).toHaveURL(/#\/jobs\?job=/);
+  await expect(tab.locator('#detail-title')).toBeVisible();
+  await expect(page).toHaveURL(/#\/jobs$/);
+  await tab.close();
+});

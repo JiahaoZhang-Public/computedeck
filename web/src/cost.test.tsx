@@ -253,9 +253,9 @@ describe.each(['en', 'zh-CN'] as const)('cost display in %s', (language) => {
     setLocale(language);
     const { item, data, ctx, cloud } = fixture();
     const spendPanel = () =>
-      [...parse(renderToStaticMarkup(<UsagePage ctx={ctx} />)).querySelectorAll('.panel')].find(
-        (panel) => panel.querySelector('h2')?.textContent === t('usage.spendNow'),
-      )!;
+      [...parse(renderToStaticMarkup(<UsagePage ctx={ctx} />)).querySelectorAll('h3')].find(
+        (heading) => heading.textContent === t('usage.spendNow'),
+      )!.parentElement!;
     item.state = 'stopped';
     ctx.data = serverDashboard(data);
     // Nothing priced is running: Cloud claims no rate, and the Spend panel says so.

@@ -1,46 +1,56 @@
 import { StatusShape } from '../ui/Status';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Menu,
-  Monitor,
-  Moon,
   PanelLeft,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
   Search,
-  Sun,
   Terminal,
   TriangleAlert,
   X,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useClock } from '../ui/clock';
 import { relativeTime } from '../format';
 import { dateTime } from '../domain';
 import { t } from '../i18n';
 import { routeHash } from '../routes';
 import type { CorePage, Page } from '../routes';
-import { dataPages, navGroups, pageTitles, settingsItem, tabItems } from './nav';
+import {
+  dailyItems,
+  dataPages,
+  pageTitles,
+  settingsItem,
+  sourcesItem,
+  tabItems,
+  toolboxItem,
+} from './nav';
 import { modKey, paletteShortcut } from '../shortcuts';
-import { desktopSidebarMedia } from '../breakpoints';
+import { desktopSidebarMedia, phoneMedia } from '../breakpoints';
 import { useMedia } from '../layers/stack';
 import { labelText, pagesOf } from '../plugins';
 import { BrandMark } from '../ui';
-import { readTheme, saveTheme, THEME_EVENT } from '../theme/preferences';
-import type { Theme } from '../theme/preferences';
-import { enabledToolPages } from '../tools';
+import { lazyView } from './lazyView';
+import { enabledToolPages, toolPages } from '../tools';
 import type { Ctx } from '../pages/shared';
 import type { Dashboard } from '../types';
 import type { computeHealth } from '../health';
+
+const MoreSheet = lazyView(
+  async () => ({ default: (await import('./MoreSheet')).MoreSheet }),
+  'more-title',
+);
 
 export function Frame({
   ctx,
   data,
   page,
-  sidebarOpen,
-  setSidebarOpen,
+  moreOpen,
+  setMoreOpen,
   healthOpen,
   setHealthOpen,
   healthState,
@@ -56,8 +66,8 @@ export function Frame({
   ctx: Omit<Ctx, 'data'>;
   data: Dashboard | null;
   page: Page;
-  sidebarOpen: boolean;
-  setSidebarOpen: (open: boolean) => void;
+  moreOpen: boolean;
+  setMoreOpen: (open: boolean) => void;
   healthOpen: boolean;
   setHealthOpen: (open: boolean) => void;
   healthState: ReturnType<typeof computeHealth>;
@@ -88,7 +98,11 @@ export function Frame({
   const pluginPages = pagesOf(plugins);
   const activePluginPage = pluginPages.find((item) => item.id === page);
   const toolNav = [
-    ...enabledToolPages(tools).map((item) => ({ ...item, label: t(item.label) })),
+    // With the list unread, a tool's page stays listed: the page itself says what failed.
+    ...(ctx.toolsPending === 'failed' ? toolPages : enabledToolPages(tools)).map((item) => ({
+      ...item,
+      label: t(item.label),
+    })),
     ...pluginPages.map((item) => ({ ...item, label: labelText(item.label, locale) })),
   ];
   const [pins, setPins] = useState<string[]>(() => {
@@ -111,7 +125,6 @@ export function Frame({
       // Storage can be disabled. The choice still applies to this session.
     }
   }
-  const problems = data?.attention_count ?? data?.attention?.length ?? 0;
   const isDataPage = dataPages.includes(page);
   const collecting = !!data?.collecting?.length && !needsToken;
   // Nothing connected yet: the page itself says so, and there is nothing to refresh or check.
@@ -171,13 +184,50 @@ export function Frame({
       </>
     ),
   };
+  const navLink = ({ id, icon: Icon }: { id: Page; icon: LucideIcon }, label: string) => (
+    <a
+      key={id}
+      href={routeHash(id)}
+      className={`nav-item ${page === id ? 'active' : ''}`}
+      aria-current={page === id ? 'page' : undefined}
+      title={collapsed ? label : undefined}
+      onClick={() => setMoreOpen(false)}
+    >
+      <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
+      <span>{label}</span>
+    </a>
+  );
   const wide = useMedia(desktopSidebarMedia);
-  const sidebarLabel = t(wide ? (collapsed ? 'nav.expand' : 'nav.collapse') : 'nav.open');
+  const phone = useMedia(phoneMedia);
+  const sidebarLabel = t(collapsed ? 'nav.expand' : 'nav.collapse');
   const title = activePluginPage
     ? labelText(activePluginPage.label, locale)
     : page === '__gallery'
       ? t('gallery.title')
       : t(pageTitles[page as CorePage] ?? 'nav.overview');
+
+  const menu = (
+    <>
+      <nav aria-label={t('nav.main')}>
+        <div className="nav-group">{dailyItems.map((item) => navLink(item, t(item.label)))}</div>
+        <div className="nav-group">
+          {navLink(sourcesItem, t(sourcesItem.label))}
+          {/* Pinned tools, or the first few: the rest are one step away in the Toolbox. */}
+          {(pinned.length ? pinned : toolNav.slice(0, 3)).map((item) => navLink(item, item.label))}
+          {navLink(toolboxItem, t(toolboxItem.label))}
+        </div>
+      </nav>
+      <div className="sidebar-footer">
+        {navLink(settingsItem, t(settingsItem.label))}
+        {/* Which service this page shows, and whether it answers. */}
+        <div className="service-state" title={collapsed || !wide ? serviceTitle : undefined}>
+          <span className={`dot ${error ? 'red' : data ? 'green' : ''}`} aria-hidden="true" />
+          <span>{serviceText}</span>
+          {remote && <span className="service-host">{serverName}</span>}
+        </div>
+      </div>
+    </>
+  );
 
   // Each page names itself in the tab and in history.
   useEffect(() => {
@@ -185,103 +235,29 @@ export function Frame({
   }, [title]);
   return (
     <>
-      {sidebarOpen && (
-        <button
-          className="scrim"
-          aria-label={t('nav.close')}
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <aside className="sidebar">
         <div className="brand">
           <BrandMark size={20} />
           <strong className="brand-name">
             Compute<b>Deck</b>
           </strong>
         </div>
-        <nav aria-label={t('nav.main')}>
-          {navGroups.map((navGroup, index) => (
-            <div className="nav-group" key={index}>
-              {navGroup.label && <div className="nav-label">{t(navGroup.label)}</div>}
-              {navGroup.items.map(({ id, label, icon: Icon }) => (
-                <a
-                  key={id}
-                  href={routeHash(id)}
-                  className={`nav-item ${page === id ? 'active' : ''}`}
-                  aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? t(label) : undefined}
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{t(label)}</span>
-                  {id === 'overview' && problems > 0 && (
-                    <b className="badge" title={t('nav.problems', { count: problems })}>
-                      {problems}
-                    </b>
-                  )}
-                </a>
-              ))}
-            </div>
-          ))}
-          {toolNav.length > 0 && (
-            <div className="nav-group">
-              <div className="nav-label">{t(pinned.length ? 'nav.pinned' : 'nav.group.tools')}</div>
-              {(pinned.length ? pinned : toolNav.slice(0, 3)).map(({ id, label, icon: Icon }) => (
-                <a
-                  key={id}
-                  href={routeHash(id)}
-                  className={`nav-item ${page === id ? 'active' : ''}`}
-                  aria-current={page === id ? 'page' : undefined}
-                  title={collapsed ? label : undefined}
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{label}</span>
-                </a>
-              ))}
-            </div>
-          )}
-        </nav>
-        <div className="sidebar-footer">
-          <a
-            href={routeHash('settings')}
-            className={`nav-item ${page === 'settings' ? 'active' : ''}`}
-            aria-current={page === 'settings' ? 'page' : undefined}
-            title={collapsed ? t('nav.settings') : undefined}
-            onClick={() => setSidebarOpen(false)}
-          >
-            <settingsItem.icon size={18} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('nav.settings')}</span>
-          </a>
-          {!ctx.readOnly && (
-            <label className="demo-toggle">
-              <span>{t('nav.demo')}</span>
-              <input type="checkbox" role="switch" checked={demo} onChange={toggleDemo} />
-              <i aria-hidden="true" />
-            </label>
-          )}
-          <ThemeSwitch />
-          {/* Which service this page shows, and whether it answers. */}
-          <div className="service-state" title={collapsed ? serviceTitle : undefined}>
-            <span className={`dot ${error ? 'red' : data ? 'green' : ''}`} aria-hidden="true" />
-            <span>{serviceText}</span>
-            {remote && <span className="service-host">{serverName}</span>}
-          </div>
-        </div>
+        {menu}
       </aside>
       <div className="main">
         <header className="topbar">
-          {/* One control for the sidebar at every width: it folds to a rail of icons on a wide
-              window and opens as a drawer on a narrow one. */}
-          <button
-            className="icon-button sidebar-toggle"
-            aria-label={sidebarLabel}
-            title={sidebarLabel}
-            aria-expanded={wide ? !collapsed : sidebarOpen}
-            onClick={() => (wide ? toggleCollapsed() : setSidebarOpen(true))}
-          >
-            {wide ? <PanelLeft size={18} aria-hidden="true" /> : <Menu size={18} />}
-          </button>
+          {/* Narrower windows always show every page: a rail with names, or a phone's tabs. */}
+          {wide && (
+            <button
+              className="icon-button sidebar-toggle"
+              aria-label={sidebarLabel}
+              title={sidebarLabel}
+              aria-expanded={!collapsed}
+              onClick={toggleCollapsed}
+            >
+              <PanelLeft size={18} aria-hidden="true" />
+            </button>
+          )}
           <h1>{title}</h1>
           {(demo || ctx.readOnly) && <div className="example-mode demo-banner">{exampleMode}</div>}
           <div className="topbar-actions">
@@ -400,50 +376,19 @@ export function Frame({
           >
             <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
             <span>{t(label)}</span>
-            {id === 'overview' && problems > 0 && (
-              <b className="badge" title={t('nav.problems', { count: problems })}>
-                {problems}
-              </b>
-            )}
           </a>
         ))}
-        <button aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+        <button aria-expanded={moreOpen} aria-haspopup="dialog" onClick={() => setMoreOpen(true)}>
           <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
           <span>{t('nav.more')}</span>
         </button>
       </nav>
+      {phone && moreOpen && (
+        <Suspense fallback={null}>
+          <MoreSheet close={() => setMoreOpen(false)}>{menu}</MoreSheet>
+        </Suspense>
+      )}
     </>
-  );
-}
-
-const themes: [Theme, typeof Sun][] = [
-  ['system', Monitor],
-  ['light', Sun],
-  ['dark', Moon],
-];
-
-/** Name each appearance in the control, including on touch screens. */
-function ThemeSwitch() {
-  const [theme, setTheme] = useState(readTheme);
-  useEffect(() => {
-    const sync = () => setTheme(readTheme());
-    window.addEventListener(THEME_EVENT, sync);
-    return () => window.removeEventListener(THEME_EVENT, sync);
-  }, []);
-  return (
-    <div className="theme-switch" role="group" aria-label={t('settings.theme')}>
-      {themes.map(([value, Icon]) => (
-        <button
-          key={value}
-          aria-pressed={theme === value}
-          aria-label={t(`settings.theme.${value}`)}
-          onClick={() => saveTheme(value)}
-        >
-          <Icon size={14} aria-hidden="true" />
-          {value === 'system' ? t('settings.theme.auto') : t(`settings.theme.${value}`)}
-        </button>
-      ))}
-    </div>
   );
 }
 

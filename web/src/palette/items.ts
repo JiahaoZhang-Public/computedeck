@@ -25,10 +25,12 @@ import { locales, t } from '../i18n';
 import { sourceState, statusLabel } from '../labels';
 import type { Ctx } from '../pages/shared';
 import { labelText } from '../plugins';
+import { matchesJobQuery } from '../jobViews';
+import { routeHash } from '../routes';
 import type { Page } from '../routes';
 import { readDensity, readTheme, saveDensity, saveTheme } from '../theme/preferences';
 import type { Theme } from '../theme/preferences';
-import type { Dashboard } from '../types';
+import type { Dashboard, Job } from '../types';
 
 export const paletteGroups = [
   'recent',
@@ -54,6 +56,11 @@ export interface PaletteItem {
   /** Its keyboard shortcut, one entry per key. */
   keys?: string[];
   run: () => void;
+  /**
+   * The row that stands for this one when several of its kind match: an array for its
+   * elements, one "name, N jobs" row for equal names. That row names itself here too.
+   */
+  fold?: PaletteItem;
 }
 
 export interface PaletteHost {
@@ -74,6 +81,106 @@ const languageNames: Record<string, string[]> = {
 };
 const words = (...values: (string | null | undefined)[]) =>
   values.filter((value): value is string => !!value);
+
+type JobsState = 'all' | 'failed';
+function openJobs(query: string, state: JobsState) {
+  const params = new URLSearchParams({ q: query, ...(state === 'failed' && { state }) });
+  window.location.hash = `${routeHash('jobs')}?${params}`;
+}
+
+/** Listed jobs and arrays, then recent failures; equal names and array elements fold. */
+function jobItems(ctx: PaletteHost['ctx'], data: Dashboard) {
+  const items: PaletteItem[] = [];
+  const cluster = (id: string) => groupLabel(ctx.groups, id);
+  const item = (job: Job, id: string): PaletteItem => ({
+    id,
+    group: 'jobs',
+    // An element of an array is told apart by its index.
+    label: job.array_index ? `${job.name} [${job.array_index}]` : job.name,
+    meta: `${cluster(job.cluster_id)} · ${statusLabel(job.state)}`,
+    keywords: words(job.id, job.user, job.node, job.qos, job.partition, job.gpu_type),
+    icon: ListChecks,
+    run: () => {
+      ctx.navigate('jobs');
+      ctx.openJob(job);
+    },
+  });
+  /** Jobs of one name as one row, which opens the Jobs page searching for it. */
+  const foldNames = (jobs: Job[], state: JobsState) => {
+    const names = new Map<string, Job[]>();
+    for (const job of jobs) names.set(job.name, [...(names.get(job.name) ?? []), job]);
+    for (const [name, same] of names) {
+      const rows = same.map((job) => item(job, `${state === 'all' ? 'job' : 'failure'}:${job.id}`));
+      if (rows.length > 1) {
+        const one = (values: string[]) => (new Set(values).size === 1 ? values[0] : null);
+        const fold: PaletteItem = {
+          id: `name:${state}:${name}`,
+          group: 'jobs',
+          label: name,
+          meta: words(
+            one(same.map((job) => cluster(job.cluster_id))),
+            one(same.map((job) => statusLabel(job.state))),
+            t('jobs.array.total', { count: same.length }),
+          ).join(' · '),
+          icon: ListChecks,
+          run: () => openJobs(name, state),
+        };
+        fold.fold = fold;
+        for (const row of rows) row.fold = fold;
+        items.push(fold);
+      }
+      items.push(...rows);
+    }
+  };
+  const listed = listedJobs(data).jobs;
+  const single: Job[] = [];
+  for (const job of groupArrays(listed)) {
+    if (!('jobs' in job)) {
+      single.push(job);
+      continue;
+    }
+    const array: PaletteItem = {
+      id: `array:${job.id}`,
+      group: 'jobs',
+      label: `${job.name} ${arrayLabel(job.array_id)}`,
+      meta: `${cluster(job.cluster_id)} · ${t('jobs.array.total', { count: job.jobs.length })}`,
+      keywords: words(job.array_id, job.jobs[0]?.user, job.qos, job.partition),
+      icon: ListChecks,
+      run: () => {
+        ctx.navigate('jobs');
+        ctx.openArray(job);
+      },
+    };
+    array.fold = array;
+    items.push(
+      array,
+      ...job.jobs.map((each) => ({ ...item(each, `job:${each.id}`), fold: array })),
+    );
+  }
+  foldNames(single, 'all');
+  const ids = new Set(listed.map((job) => job.id));
+  foldNames(
+    (data.recent_failures ?? []).filter((job) => !ids.has(job.id)),
+    'failed',
+  );
+  return items;
+}
+
+/** The row under a cut-off job section: all of them, on the page that lists them. */
+export function allJobsRow({ ctx }: PaletteHost, query: string): PaletteItem | null {
+  const { data } = ctx;
+  if (!data) return null;
+  const found = (jobs: Job[]) => jobs.some((job) => matchesJobQuery(job, query, ctx.groups));
+  const current = found(listedJobs(data).jobs);
+  if (!current && !found(data.recent_failures ?? [])) return null;
+  return {
+    id: 'jobs:all',
+    group: 'jobs',
+    label: t('palette.allJobs'),
+    icon: ListChecks,
+    run: () => openJobs(query.trim(), current ? 'all' : 'failed'),
+  };
+}
 
 /** Everything the palette can open or do right now, in its default order. */
 export function paletteItems({
@@ -164,48 +271,7 @@ export function paletteItems({
     }
   if (!data) return items;
 
-  const cluster = (id: string) => groupLabel(groups, id);
-  for (const job of groupArrays(listedJobs(data).jobs)) {
-    if ('jobs' in job)
-      items.push({
-        id: `array:${job.id}`,
-        group: 'jobs',
-        label: `${job.name} ${arrayLabel(job.array_id)}`,
-        meta: `${cluster(job.cluster_id)} · ${t('jobs.array.total', { count: job.jobs.length })}`,
-        keywords: words(job.array_id, job.jobs[0]?.user, job.qos, job.partition),
-        icon: ListChecks,
-        run: () => {
-          ctx.navigate('jobs');
-          ctx.openArray(job);
-        },
-      });
-    else
-      items.push({
-        id: `job:${job.id}`,
-        group: 'jobs',
-        label: job.name,
-        meta: `${cluster(job.cluster_id)} · ${statusLabel(job.state)}`,
-        keywords: words(job.id, job.user, job.node, job.qos, job.partition, job.gpu_type),
-        icon: ListChecks,
-        run: () => {
-          ctx.navigate('jobs');
-          ctx.openJob(job);
-        },
-      });
-  }
-  for (const job of data.recent_failures ?? [])
-    items.push({
-      id: `failure:${job.id}`,
-      group: 'jobs',
-      label: job.name,
-      meta: `${cluster(job.cluster_id)} · ${statusLabel(job.state)}`,
-      keywords: words(job.id, job.user, job.qos, job.partition),
-      icon: ListChecks,
-      run: () => {
-        ctx.navigate('jobs');
-        ctx.openJob(job);
-      },
-    });
+  items.push(...jobItems(ctx, data));
   for (const item of data.instances)
     items.push({
       id: `instance:${item.id}`,

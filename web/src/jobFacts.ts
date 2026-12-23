@@ -123,6 +123,12 @@ export function relativeStart(value: string, now = Date.now()): string | null {
   });
 }
 
+/** When the scheduler expects a queued job to start, while that is still ahead. */
+export function expectedStart(job: Pick<Job, 'state' | 'expected_start_at'>) {
+  const at = PENDING_STATES.includes(job.state.toUpperCase()) ? job.expected_start_at : null;
+  return at && Date.parse(at) > Date.now() ? at : null;
+}
+
 /** Slurm's pending start estimate. A hidden queue does not hide the user's own time. */
 export function startEstimateLabel(
   job: Pick<Job, 'expected_start_at' | 'queue_unknown'>,
@@ -190,7 +196,7 @@ export function arrayStates(jobs: Job[]) {
 
 /**
  * What each column of the job list sorts by, keyed as its headers are. An array's row sorts by
- * what it shows: a value all its elements share, the GPUs it holds, the state its summary leads
+ * what it shows: a value all its elements share, the GPUs it holds or asks for, the state its summary leads
  * with.
  */
 export function jobSortValues(groups: Group[]): SortValues<Job | JobArray> {
@@ -201,7 +207,10 @@ export function jobSortValues(groups: Group[]): SortValues<Job | JobArray> {
     queue: (row) => row.qos,
     gpu: (row) => {
       // A partial "≥ 4" sorts as the 4 that are known; "—" has no number and stays unknown.
-      if ('jobs' in row) return Number(String(row.heldGpus).replace('≥ ', ''));
+      if ('jobs' in row) {
+        const queued = !row.running && row.pending > 0;
+        return Number(String(queued ? row.requestedGpus : row.heldGpus).replace('≥ ', ''));
+      }
       const gpu = jobGpuResources(row);
       return PENDING_STATES.includes(row.state.toUpperCase()) ? gpu.requested : gpu.allocated;
     },
@@ -211,4 +220,11 @@ export function jobSortValues(groups: Group[]): SortValues<Job | JobArray> {
     },
     time: (row) => ('jobs' in row ? null : jobSeconds(row)),
   };
+}
+
+// Another queue does not lift these: the job itself asks to be held back.
+const OWN_WAITS = ['dependency', 'dependencyFailed', 'hold', 'begin', 'array'];
+
+export function waitsOnItself(job: Job, driver: string) {
+  return OWN_WAITS.includes(jobReason(job, driver)?.kind ?? '');
 }

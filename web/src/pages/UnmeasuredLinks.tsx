@@ -2,8 +2,10 @@ import { Suspense, lazy, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Unmeasured } from '../types';
 import type { Ctx } from './shared';
+import { partialCount } from '../domain';
 import { t } from '../i18n';
 import { StatusShape } from '../ui/Status';
+import { Bounded } from '../ui';
 import { keepActivation } from './util';
 
 // The list only loads when opened, so the trigger costs almost nothing on first paint.
@@ -32,7 +34,7 @@ export function UnmeasuredLinks({
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const id = useId();
-  if (!items.length && !note) return value ?? null;
+  if (!items.length && !note) return <Bounded value={value ?? null} />;
   const what = label ?? t('unmeasured.count', { count: items.length });
   return (
     <>
@@ -51,7 +53,13 @@ export function UnmeasuredLinks({
         onKeyDown={keepActivation}
       >
         {/* The span carries the dotted line (styles.css, button.partial > span). */}
-        {value === undefined ? <StatusShape kind="unknown" /> : <span>{value}</span>}
+        {value === undefined ? (
+          <StatusShape kind="unknown" />
+        ) : (
+          <span>
+            <Bounded value={value} />
+          </span>
+        )}
       </button>
       {anchor && (
         <Suspense fallback={null}>
@@ -67,5 +75,19 @@ export function UnmeasuredLinks({
         </Suspense>
       )}
     </>
+  );
+}
+
+/** The GPUs in use now, over every cluster, cloud and machine that said how many. */
+export function GpusInUse({ ctx }: { ctx: Ctx }) {
+  const { allocated, known_allocated, unmeasured, unmonitored } = ctx.data.summary;
+  return (
+    <UnmeasuredLinks
+      value={partialCount(allocated, known_allocated)}
+      items={unmeasured}
+      ctx={ctx}
+      label={t('unmeasured.count', { count: unmeasured.length + unmonitored })}
+      note={unmonitored > 0 && t('summary.unmonitored', { count: unmonitored })}
+    />
   );
 }

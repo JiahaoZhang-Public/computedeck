@@ -6,7 +6,7 @@ import { instanceGroupKey } from '../groups';
 import { localized, t } from '../i18n';
 import { driverInfo, fieldValue, primaryField } from '../drivers';
 import { relativeTime } from '../domain';
-import { sourceState, statusRank } from '../labels';
+import { sourceState, statusRank, statusTone } from '../labels';
 import { routeHash } from '../routes';
 import { Empty, Panel, Status } from '../ui';
 import { SortHeader, useSort } from '../ui/SortHeader';
@@ -121,6 +121,10 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
         <RoutesPanel ctx={ctx} onChange={ctx.reload} />
       </>
     );
+  // Until a column is chosen, problems lead: failed, then in need of a look, then the rest.
+  const trouble = (source: Source) =>
+    ['red', 'amber', 'green', 'gray'].indexOf(statusTone(sourceState(source)));
+  const worst = (group: Group) => Math.min(...group.sources.map(trouble));
   const routeColumn = collected.some((group) => group.sources.some((source) => source.node));
   const row = (source: Source, group: Group) => (
     <SourceRow key={source.id} source={source} group={group} routeColumn={routeColumn} ctx={ctx} />
@@ -166,11 +170,19 @@ export function SourcesPage({ ctx }: { ctx: Ctx }) {
                 </tbody>
               ) : (
                 // A body a group: a link to one cluster or cloud scrolls to its rows.
-                collected.map((group) => (
-                  <tbody key={group.key} id={`source-group:${group.key}`} className="source-group">
-                    {group.sources.map((source) => row(source, group))}
-                  </tbody>
-                ))
+                [...collected]
+                  .sort((a, b) => worst(a) - worst(b))
+                  .map((group) => (
+                    <tbody
+                      key={group.key}
+                      id={`source-group:${group.key}`}
+                      className="source-group"
+                    >
+                      {[...group.sources]
+                        .sort((a, b) => trouble(a) - trouble(b))
+                        .map((source) => row(source, group))}
+                    </tbody>
+                  ))
               )}
             </table>
           </div>

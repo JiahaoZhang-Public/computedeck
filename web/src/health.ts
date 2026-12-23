@@ -1,6 +1,7 @@
-import { dateTime, relativeTime } from './domain';
+import { dateTime, relativeTime, uniqueNodes } from './domain';
 import { formatMessage, hasKey, localized, t } from './i18n';
-import { sourceState } from './labels';
+import type { Message } from './i18n';
+import { nodeAbnormal, sourceState } from './labels';
 import type { Attention, CollectionNode, Dashboard, Health, Tool } from './types';
 
 export function computeHealth(
@@ -120,6 +121,39 @@ export function nextAttemptText(at: string | null | undefined, collecting = fals
 export function inventoryLabel(table: string) {
   const key = `health.inventory.${table}`;
   return hasKey(key) ? t(key) : t('health.inventory.other');
+}
+
+/** One line on why an item is listed, from what the service already reports about it. */
+export function attentionCause(item: Attention, data: Dashboard) {
+  const detail = item.details[0];
+  // The remote's own words stay in the diagnosis.
+  if (detail)
+    return typeof detail === 'string' ? detail : formatMessage({ ...detail, detail: null });
+  const { error, threshold, minutes } = item.message;
+  const source = data.sources.find((source) => source.id === item.subject.id);
+  switch (item.kind) {
+    case 'source_stale':
+      return t('attention.cause.stale');
+    case 'cluster_unavailable':
+    case 'cluster_degraded': {
+      const nodes = uniqueNodes(
+        data.nodes.filter((node) => node.cluster_id === source?.cluster_id),
+      );
+      const count = nodes.filter(nodeAbnormal).length;
+      return count ? t('attention.cause.nodes', { count, total: nodes.length }) : null;
+    }
+    case 'instance_low_use':
+      return t('attention.cause.lowUse', {
+        threshold: Number(threshold),
+        minutes: Number(minutes),
+      });
+    case 'notification_failed':
+      return error ? formatMessage(error as Message) : null;
+    case 'unreadable_rows':
+      return t('health.serviceLog');
+    default:
+      return null;
+  }
 }
 
 export function attentionText(item: Attention, tools: Pick<Tool, 'id' | 'name'>[]) {

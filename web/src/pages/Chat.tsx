@@ -10,6 +10,7 @@ import { dateTime, relativeTime } from '../domain';
 import { routeHash } from '../routes';
 import { Empty, Panel } from '../ui';
 import type { Ctx } from './shared';
+import { ToolsPending } from './ToolsPending';
 
 interface Channel {
   id: string;
@@ -58,6 +59,7 @@ function size(bytes: number) {
 /** Notes and small files for everyone who opens this ComputeDeck, by channel. */
 export function ChatPage({ ctx }: { ctx: Ctx }) {
   const tool = ctx.tools.find((item) => item.id === 'chat');
+  if (ctx.toolsPending) return <ToolsPending ctx={ctx} />;
   if (!tool?.enabled)
     return (
       <Panel>
@@ -139,7 +141,9 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if (busy || !name.trim() || (!draft.trim() && !file)) return;
+    if (busy || !name.trim()) return;
+    // Blanks alone are no message: emptied, the field says so itself on the next try.
+    if (!draft.trim() && !file) return setDraft('');
     setBusy(true);
     setError(null);
     try {
@@ -169,7 +173,7 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
   function onKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      void send();
+      event.currentTarget.form?.requestSubmit();
     }
   }
 
@@ -201,29 +205,39 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
   return (
     <div className="chat">
       {confirmation}
-      <nav className="chat-channels" aria-label={t('chat.channels')}>
-        {channels.map((item) => (
-          <button
-            key={item.id}
-            className={item.id === channel ? 'active' : ''}
-            aria-current={item.id === channel ? 'true' : undefined}
-            onClick={() => {
-              if (item.id === channel) return;
-              pollId.current += 1;
-              cursor.current = { channel: item.id, lastId: 0 };
-              setChannel(item.id);
-              setMessages([]);
-              setError(null);
-            }}
-          >
-            {item.kind === 'general' ? t('chat.general') : item.label}
-            {item.kind === 'node' && <small>{t('chat.machine')}</small>}
-          </button>
-        ))}
-      </nav>
+      {/* A rail with one channel would offer no choice. */}
+      {channels.length > 1 && (
+        <nav className="chat-channels" aria-label={t('chat.channels')}>
+          {channels.map((item) => (
+            <button
+              key={item.id}
+              className={item.id === channel ? 'active' : ''}
+              aria-current={item.id === channel ? 'true' : undefined}
+              onClick={() => {
+                if (item.id === channel) return;
+                pollId.current += 1;
+                cursor.current = { channel: item.id, lastId: 0 };
+                setChannel(item.id);
+                setMessages([]);
+                setError(null);
+              }}
+            >
+              {item.kind === 'general' ? t('chat.general') : item.label}
+              {item.kind === 'node' && <small>{t('chat.machine')}</small>}
+            </button>
+          ))}
+        </nav>
+      )}
       <Panel
         className="chat-panel"
-        title={current?.kind === 'general' ? t('chat.general') : (current?.label ?? channel)}
+        // Beside a rail the selected button already names the channel.
+        title={
+          channels.length > 1
+            ? undefined
+            : current?.kind === 'general'
+              ? t('chat.general')
+              : (current?.label ?? channel)
+        }
       >
         <div className="chat-messages" ref={listRef}>
           {messages.length ? (
@@ -269,6 +283,8 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
             {t('chat.postingAs')}
             <input
               value={name}
+              required
+              pattern=".*\S.*"
               maxLength={40}
               placeholder={t('chat.namePlaceholder')}
               onChange={(event) => {
@@ -278,9 +294,11 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
             />
           </label>
           <textarea
+            aria-label={t('chat.message')}
             value={draft}
+            required={!file}
             rows={2}
-            placeholder={t('chat.placeholder', { name: name || '…' })}
+            placeholder={name ? t('chat.placeholder', { name }) : t('chat.placeholderUnnamed')}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKey}
           />
@@ -316,11 +334,7 @@ function ChatContent({ ctx }: { ctx: Ctx }) {
             )}
             <span className="grow" />
             {error && <span className="red-text">{error}</span>}
-            <button
-              type="submit"
-              className="button primary small"
-              disabled={busy || !name.trim() || (!draft.trim() && !file)}
-            >
+            <button type="submit" className="button primary small" disabled={busy}>
               {t('chat.send')}
             </button>
           </div>

@@ -23,9 +23,8 @@ export function HistoryPanel({
 }) {
   return (
     <section className="usage-trend" aria-busy={busy}>
-      <header className="panel-header">
-        <h3>{t('chart.heading')}</h3>
-      </header>
+      {/* The two plots carry their own names; the heading is for heading navigation. */}
+      <h3 className="sr-only">{t('chart.heading')}</h3>
       {data ? (
         <Chart data={data} onRange={onRange} onPage={onPage} controls={controls} />
       ) : (

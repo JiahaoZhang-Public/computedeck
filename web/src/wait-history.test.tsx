@@ -24,7 +24,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const data = structuredClone(demo);
-  ctx = { data, groups: groupsOf(data), demo: true } as Ctx;
+  ctx = { data, groups: groupsOf(data), demo: true, tools: [] as Ctx['tools'] } as Ctx;
   job = data.jobs.find((row) => row.name === 'llm-sft / ablation')!;
   window.history.replaceState(null, '', '/?demo=true#/plan');
 });

@@ -80,7 +80,8 @@ export function SourceDiagnosis({
   ]
     .filter(Boolean)
     .join(' → ');
-  const step = sourceFailure(source, nodes, server)?.step;
+  const failure = sourceFailure(source, nodes, server);
+  const step = failure?.step;
   const menu = [
     ...(collect
       ? [
@@ -129,10 +130,7 @@ export function SourceDiagnosis({
     <div className="source-diagnosis">
       <header className="drawer-header">
         <div>
-          <span className="drawer-kind">
-            {t('nav.sources')}
-            <span aria-hidden="true"> ›</span>
-          </span>
+          <span className="drawer-kind">{t('nav.sources')}</span>
           <div className="drawer-title">
             <h2 id="modal-title" tabIndex={-1}>
               {source.name}
@@ -151,6 +149,35 @@ export function SourceDiagnosis({
         )}
       </header>
       <div className="drawer-body">
+        {confirmation}
+        {offline}
+        <ClockText>
+          {() => {
+            // The cause in plain words leads; what the other side said follows, smaller.
+            const why =
+              failure?.line ||
+              formatMessage(source.error) ||
+              (collectionOverdue(source.next_due_at, active) ? t('health.overdueReason') : '');
+            if (!why && source.stale)
+              return <p className="callout amber">{t('connection.stale')}</p>;
+            return (
+              why && (
+                <div className="callout red">
+                  <p className="lead">{why}</p>
+                  {failure?.line && failure.detail && (
+                    <p className="muted raw-error">{failure.detail}</p>
+                  )}
+                  {/* The error is the scheduler's or SSH's own words; this is what to do with it. */}
+                  {step ? (
+                    <NextStepLine step={step} edit={configure} />
+                  ) : (
+                    <p>{t('sources.errorNext')}</p>
+                  )}
+                </div>
+              )
+            );
+          }}
+        </ClockText>
         {!viewOnly && (
           <div className="drawer-actions">
             <button
@@ -167,8 +194,13 @@ export function SourceDiagnosis({
             )}
           </div>
         )}
-        {confirmation}
-        {offline}
+        {readOnly && (
+          <p className="panel-note" role="status">
+            {t('toast.demoReadOnly')}
+          </p>
+        )}
+        {/* The result belongs to the button above it. */}
+        {check > 0 && <ConnectionChecks key={check} sourceId={source.id} />}
         <div className="collection-path">
           <strong>{t('connection.path')}</strong>
           <p>{path}</p>
@@ -177,33 +209,6 @@ export function SourceDiagnosis({
             <p className="red-text">{t('connection.nodeFailed', { name: route.name })}</p>
           )}
         </div>
-        {readOnly && (
-          <p className="panel-note" role="status">
-            {t('toast.demoReadOnly')}
-          </p>
-        )}
-        <ClockText>
-          {() => {
-            const why =
-              formatMessage(source.error) ||
-              (collectionOverdue(source.next_due_at, active) ? t('health.overdueReason') : '');
-            if (!why && source.stale)
-              return <p className="callout amber">{t('connection.stale')}</p>;
-            return (
-              why && (
-                <div className="callout red">
-                  <p className="lead">{why}</p>
-                  {/* The error is the scheduler's or SSH's own words; this is what to do with it. */}
-                  {step ? (
-                    <NextStepLine step={step} edit={configure} />
-                  ) : (
-                    <p>{t('sources.errorNext')}</p>
-                  )}
-                </div>
-              )
-            );
-          }}
-        </ClockText>
         {source.enabled && !source.last_success && !source.error && (
           <p className="panel-note">{t('connection.neverCollected')}</p>
         )}
@@ -241,7 +246,17 @@ export function SourceDiagnosis({
             <dd>{source.last_success ? dateTime(source.last_success) : '—'}</dd>
           </div>
           <div>
-            <dt>{t('sources.nextTry')}</dt>
+            <dt>
+              <ClockText>
+                {() =>
+                  t(
+                    collectionOverdue(source.next_due_at, active)
+                      ? 'sources.wasDue'
+                      : 'sources.nextTry',
+                  )
+                }
+              </ClockText>
+            </dt>
             <dd>{source.enabled && source.next_due_at ? dateTime(source.next_due_at) : '—'}</dd>
           </div>
           <div>
@@ -285,7 +300,6 @@ export function SourceDiagnosis({
             </ul>
           </section>
         )}
-        {check > 0 && <ConnectionChecks key={check} sourceId={source.id} />}
       </div>
     </div>
   );

@@ -2,7 +2,8 @@ import { useRouteParam, routeParams } from './useRouteParam';
 import { replaceLayer } from './layers/routes';
 import { useConfirm } from './layers/useConfirm';
 import { ConnectionChecks } from './ConnectionChecks';
-import { useState } from 'react';
+import { FindClusters } from './FindClusters';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { CheckCircle2, Loader2, MinusCircle, XCircle } from 'lucide-react';
 import type { CollectionNode, DriverField, DriverInfo, Instance, Kind, Source } from './types';
@@ -254,6 +255,10 @@ export function InstanceForm({
 
 type Step = 'type' | 'details' | 'check';
 
+// The URL changes from "add" to "edit" when a source is saved, which remounts the form.
+// Saved source id -> its last attempt before saving.
+const saving = new Map<string, string | null>();
+
 /** What an "add source" button already knows: a driver, a cluster to join, or a kind. */
 export type SourcePreset = { driver?: string; clusterName?: string; kind?: Kind };
 
@@ -382,9 +387,16 @@ export function SourceForm({
   const [savedId, setSavedId] = useState<string | null>(
     routeStep === '3' ? (source?.id ?? null) : null,
   );
-  const [justSaved, setJustSaved] = useState(false);
-  const [checkStarted, setCheckStarted] = useState(false);
-  const [previousAttempt, setPreviousAttempt] = useState<string | null>(null);
+  // Set when this form is the one that just saved: the check runs without another click.
+  const [resumed] = useState(() =>
+    source && saving.has(source.id) ? { previousAttempt: saving.get(source.id)! } : null,
+  );
+  useEffect(() => {
+    saving.clear();
+  }, []);
+  const [justSaved, setJustSaved] = useState(!!resumed);
+  const [checkStarted, setCheckStarted] = useState(!!resumed);
+  const [previousAttempt, setPreviousAttempt] = useState(resumed?.previousAttempt ?? null);
   const [formError, setFormError] = useState<string | null>(null);
   const [route, setRoute] = useState(source?.node ?? '');
   const hosts = useSshHosts(demo);
@@ -437,13 +449,16 @@ export function SourceForm({
     }
     try {
       setFormError(null);
-      setPreviousAttempt(sources.find((item) => item.id === target?.id)?.last_attempt ?? null);
+      const attempt = sources.find((item) => item.id === target?.id)?.last_attempt ?? null;
+      setPreviousAttempt(attempt);
       const result = await onSubmit(body, target?.id);
       if (enabled) {
         setJustSaved(true);
         setCheckStarted(true);
         setSavedId(result.id);
         setStep('check');
+        // Only a new source remounts.
+        if (addressed && !source) saving.set(result.id, attempt);
         if (addressed) replaceLayer({ add: null, edit: result.id, step: '3' });
       } else onCancel();
     } catch (reason) {
@@ -465,6 +480,18 @@ export function SourceForm({
         <header className="modal-header">
           <h2 id="modal-title">{t('source.add')}</h2>
         </header>
+        {hosts.length > 0 && preset.kind !== 'cloud' && (
+          <div className="type-cards find-card">
+            <TypeCard
+              title={t('find.title')}
+              hint={t('find.cardHint')}
+              onChoose={() => {
+                setSelected('find');
+                setStep('details', 'find');
+              }}
+            />
+          </div>
+        )}
         {shown.map((section) => (
           <section key={section.kind} className="type-section">
             {shown.length > 1 && <h3>{t(section.title)}</h3>}
@@ -529,7 +556,8 @@ export function SourceForm({
                     : t('source.check.done')}
           </p>
         </header>
-        {justSaved && <p>{t('source.check.savedPending')}</p>}
+        {/* A new source has nothing that was broken. */}
+        {justSaved && !resumed && <p className="dialog-note">{t('source.check.savedPending')}</p>}
         {savedId &&
           (checkStarted ? (
             <ConnectionChecks key={savedId} sourceId={savedId} />
@@ -556,6 +584,7 @@ export function SourceForm({
                 <span>
                   <strong>{row.label}</strong>
                   {row.detail && <small>{row.detail}</small>}
+                  {row.raw && <small className="muted raw-error">{row.raw}</small>}
                 </span>
               </li>
             ))}
@@ -573,6 +602,17 @@ export function SourceForm({
           </button>
         </footer>
       </>
+    );
+
+  if (selected === 'find')
+    return (
+      <FindClusters
+        demo={demo}
+        where={where}
+        sources={sources}
+        onBack={startedWithDriver ? undefined : () => setStep('type')}
+        onClose={onCancel}
+      />
     );
 
   const editing = saved ?? source;

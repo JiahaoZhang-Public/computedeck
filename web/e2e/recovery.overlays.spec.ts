@@ -46,6 +46,9 @@ test('comparison keeps the observed time limit and returns to the requested job'
   await page.locator('.drawer-actions a[href^="#/plan"]').click();
   await expect(page.locator('.plan-form input').last()).toHaveValue('26.5');
   await expect(page.locator('.plan-origin')).toContainText('1-02:30:00');
+  // A request that came from a job is one line until it is asked to change.
+  await expect(page.locator('.plan-form')).toBeHidden();
+  await page.locator('.plan-from span button').click();
   await page.locator('.plan-form input').last().fill('12');
   await page.reload();
   await ready(page);
@@ -60,6 +63,9 @@ test('a health check opened from a focused job search returns to the pill', asyn
   await ready(page);
   const search = page.locator('main input[type=search], main .search input').first();
   const pill = page.locator('.health-pill');
+  // On a phone the search waits behind the filter button.
+  const filters = page.locator('.filter-toggle');
+  if (await filters.isVisible()) await filters.click();
   await search.focus();
   await expect(search).toBeFocused();
   await pill.click();

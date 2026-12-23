@@ -86,7 +86,8 @@ describe('first collection check', () => {
       SLURM,
     );
     expect(rows[0]).toMatchObject({ state: 'failed' });
-    expect(rows[0].detail).toContain('Host key verification failed.');
+    // The cause leads; what ssh said stays beside it.
+    expect(rows[0].raw).toContain('Host key verification failed.');
     expect(rows.slice(1).every((row) => row.state === 'skipped')).toBe(true);
   });
 });

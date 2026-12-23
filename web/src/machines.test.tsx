@@ -520,7 +520,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
         const command = `ssh -t 'lab-server' 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${selected}; exec "\${SHELL:-sh}" -l'`;
         expect(container.querySelector('.machine-command')!.textContent).toBe(command);
         // One action per machine: copy. The name opens the machine instead of a second button.
-        const actions = container.querySelectorAll<HTMLButtonElement>('.machine-actions button');
+        const actions = container.querySelectorAll<HTMLButtonElement>('.row-actions button');
         expect(actions).toHaveLength(1);
         const [copy] = actions;
         const open = container.querySelector<HTMLButtonElement>('.machine-options .grow > button')!;

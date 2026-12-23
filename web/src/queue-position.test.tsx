@@ -18,7 +18,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   const data = structuredClone(demo);
-  ctx = { data, groups: groupsOf(data) } as Ctx;
+  ctx = { data, groups: groupsOf(data), tools: [] as Ctx['tools'] } as Ctx;
   job = data.jobs.find((row) => row.reason === 'Priority' && row.queue != null)!;
 });
 afterEach(() => setLocale('en'));
@@ -198,7 +198,6 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
   });
   it.each([
     ['PENDING', 'Dependency'],
-    ['PENDING', 'QOSMaxGRESPerUser'],
     ['RUNNING', 'Priority'],
   ])('hides queue facts when the job is %s / %s', (state, reason) => {
     job.state = state;
@@ -206,5 +205,13 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
     const text = drawer().textContent ?? '';
     expect(text).not.toContain(t('job.queue.upTo', { partition: 'gpu', count: 0, max: 20 }));
     expect(text).not.toContain(t('job.startEstimate.inHours', { count: 3 }));
+  });
+  it('shows when a job held by a limit is expected to start, without queue facts', () => {
+    job.reason = 'QOSMaxGRESPerUser';
+    const text = drawer().textContent ?? '';
+    expect(text).not.toContain(t('job.queue.upTo', { partition: 'gpu', count: 0, max: 20 }));
+    expect(text).toContain(t('job.expectedStart') + t('job.startEstimate.inHours', { count: 3 }));
+    job.expected_start_at = new Date(Date.now() - 60_000).toISOString();
+    expect(drawer().textContent).not.toContain(t('job.expectedStart'));
   });
 });

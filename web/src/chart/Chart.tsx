@@ -6,13 +6,14 @@ import { ClockText } from '../data/ClockText';
 import { Time } from '../ui/Time';
 import type { ChartData } from './types';
 import {
+  bucketValue,
   compactRange,
   compactTime,
   intervalEnd,
+  qualifiers,
   reading,
   seriesLabel,
   seriesFormat,
-  seriesScope,
   statistics,
   summaryText,
 } from './labels';
@@ -55,6 +56,8 @@ export function Chart({
   }, [table]);
   const [tablePage, setTablePage] = useState(0);
   const [announcement, setAnnouncement] = useState('');
+  // A narrow plot is a phone's: it is drawn lower, at one size to one pixel either way.
+  const height = width < 500 ? 140 : H;
   const buckets = data.series[0]?.buckets ?? [];
   const selectedIndex = buckets.findIndex((bucket) => bucket.start === selected);
   const index = selectedIndex < 0 ? Math.max(0, buckets.length - 1) : selectedIndex;
@@ -166,17 +169,6 @@ export function Chart({
       <p id={`${id}-summary`} className="sr-only">
         {summary}
       </p>
-      <div className="chart-tools">
-        {controls}
-        <button
-          className="button"
-          type="button"
-          aria-pressed={table}
-          onClick={() => setTable(!table)}
-        >
-          {t('chart.table')}
-        </button>
-      </div>
       {!data.series.some((series) => series.buckets.some((bucket) => bucket.value !== null)) && (
         <p className="chart-empty">
           {data.last_sample
@@ -185,36 +177,57 @@ export function Chart({
         </p>
       )}
       <div className="chart-readout" data-pinned={isPinned}>
-        {active && (
-          <>
-            <strong>{t(isPinned ? 'chart.pinned' : 'chart.reading')}</strong>{' '}
-            <ClockText>
-              {() => (
-                <span>
-                  <Time value={active.start} /> – {intervalEnd(active.start, active.end)} ·{' '}
-                  {relativeTime(active.start)}
-                </span>
+        <div className="chart-when">
+          {active && (
+            <>
+              {isPinned && <strong>{t('chart.pinned')}</strong>}
+              <ClockText>
+                {() => (
+                  <span>
+                    <Time value={active.start} /> – {intervalEnd(active.start, active.end)} ·{' '}
+                    {relativeTime(active.start)}
+                  </span>
+                )}
+              </ClockText>
+              {isPinned && (
+                <a
+                  className="link"
+                  href={`#/activity?from=${encodeURIComponent(active.start)}&to=${encodeURIComponent(active.end)}`}
+                >
+                  {t('chart.activity')}
+                </a>
               )}
-            </ClockText>
-            {data.series.map((series, i) => (
-              <div key={series.id} data-active={i === activeSeries}>
-                {seriesLabel(series)} · {seriesScope(series)} ·{' '}
-                {reading(series.buckets[index], series)}
-                {series.buckets[index].value !== null &&
-                  (data.bucket_seconds > 300 || series.buckets[index].samples > 1) && (
-                    <span> · {statistics(series.buckets[index], series)}</span>
+            </>
+          )}
+          <div className="chart-tools">
+            {controls}
+            <button
+              className="button"
+              type="button"
+              aria-pressed={table}
+              onClick={() => setTable(!table)}
+            >
+              {t('chart.table')}
+            </button>
+          </div>
+        </div>
+        {active && (
+          <div className="chart-values">
+            {data.series.map((series, i) => {
+              const bucket = series.buckets[index];
+              return (
+                <div key={series.id} data-active={i === activeSeries}>
+                  {seriesLabel(series)}
+                  {series.scope && ` · ${series.scope}`}
+                  <strong>{bucketValue(bucket, series)}</strong>
+                  <small>{qualifiers(bucket)}</small>
+                  {bucket.value !== null && (data.bucket_seconds > 300 || bucket.samples > 1) && (
+                    <small>{statistics(bucket, series)}</small>
                   )}
-              </div>
-            ))}
-            {isPinned && (
-              <a
-                className="link"
-                href={`#/activity?from=${encodeURIComponent(active.start)}&to=${encodeURIComponent(active.end)}`}
-              >
-                {t('chart.activity')}
-              </a>
-            )}
-          </>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -318,7 +331,7 @@ export function Chart({
                       ? t('chart.percentLabel', { label: seriesLabel(series) })
                       : seriesLabel(series)}
                   </div>
-                  <svg viewBox={`0 0 ${width} ${H}`} aria-hidden="true">
+                  <svg viewBox={`0 0 ${width} ${height}`} height={height} aria-hidden="true">
                     {n === 0 && (
                       <defs>
                         <pattern
@@ -338,13 +351,13 @@ export function Chart({
                           className="bucket-grid"
                           x1={LEFT}
                           x2={width - 8}
-                          y1={y(tick * max, max)}
-                          y2={y(tick * max, max)}
+                          y1={y(tick * max, max, height)}
+                          y2={y(tick * max, max, height)}
                         />
                         <text
                           className="bucket-axis"
                           x={LEFT - 6}
-                          y={y(tick * max, max) + 4}
+                          y={y(tick * max, max, height) + 4}
                           textAnchor="end"
                         >
                           {number(tick * max, { maximumFractionDigits: 1 })}
@@ -361,14 +374,14 @@ export function Chart({
                             x={left}
                             width={span}
                             y="4"
-                            height={H - 8}
+                            height={height - 8}
                             fill={`url(#${hatch})`}
                           />
                           {span >= 48 && (
                             <text
                               className="bucket-gap-label"
                               x={left + span / 2}
-                              y={H / 2}
+                              y={height / 2}
                               textAnchor="middle"
                             >
                               {t('chart.noData')}
@@ -381,14 +394,15 @@ export function Chart({
                       const first = series.buckets[indices[0]];
                       const path = indices
                         .map(
-                          (i, j) => `${j ? 'L' : 'M'}${x(i)} ${y(series.buckets[i].value!, max)}`,
+                          (i, j) =>
+                            `${j ? 'L' : 'M'}${x(i)} ${y(series.buckets[i].value!, max, height)}`,
                         )
                         .join(' ');
                       const band = [
-                        ...indices.map((i) => `${x(i)},${y(series.buckets[i].max!, max)}`),
+                        ...indices.map((i) => `${x(i)},${y(series.buckets[i].max!, max, height)}`),
                         ...[...indices]
                           .reverse()
-                          .map((i) => `${x(i)},${y(series.buckets[i].min!, max)}`),
+                          .map((i) => `${x(i)},${y(series.buckets[i].min!, max, height)}`),
                       ].join(' ');
                       return (
                         <g key={segment}>
@@ -407,7 +421,7 @@ export function Chart({
                               <rect
                                 className="bucket-dot"
                                 x={x(indices[0]) - 2.5}
-                                y={y(first.value!, max) - 2.5}
+                                y={y(first.value!, max, height) - 2.5}
                                 width="5"
                                 height="5"
                               />
@@ -415,7 +429,7 @@ export function Chart({
                               <circle
                                 className="bucket-dot"
                                 cx={x(indices[0])}
-                                cy={y(first.value!, max)}
+                                cy={y(first.value!, max, height)}
                                 r="2.5"
                               />
                             ))}
@@ -438,19 +452,19 @@ export function Chart({
                           <circle
                             className="bucket-bound"
                             cx={x(i)}
-                            cy={y(bucket.value, max)}
+                            cy={y(bucket.value, max, height)}
                             r="4"
                           />
                           <circle
                             className="bucket-bound-hole"
                             cx={x(i)}
-                            cy={y(bucket.value, max)}
+                            cy={y(bucket.value, max, height)}
                             r="2.5"
                           />
                           <text
                             className="bucket-bound-label"
                             x={x(i)}
-                            y={Math.max(12, y(bucket.value, max) - 8)}
+                            y={Math.max(12, y(bucket.value, max, height) - 8)}
                             textAnchor="middle"
                           >
                             ≥
@@ -459,10 +473,22 @@ export function Chart({
                       );
                     })}
                     {data.end === data.as_of && (
-                      <line className="bucket-now" x1={width - 8} x2={width - 8} y1="0" y2={H} />
+                      <line
+                        className="bucket-now"
+                        x1={width - 8}
+                        x2={width - 8}
+                        y1="0"
+                        y2={height}
+                      />
                     )}
                     {active && (
-                      <line className="bucket-cursor" x1={x(index)} x2={x(index)} y1="0" y2={H} />
+                      <line
+                        className="bucket-cursor"
+                        x1={x(index)}
+                        x2={x(index)}
+                        y1="0"
+                        y2={height}
+                      />
                     )}
                     {active &&
                       series.buckets[index].value !== null &&
@@ -474,7 +500,7 @@ export function Chart({
                               : 'bucket-dot'
                           }
                           x={x(index) - 3}
-                          y={y(series.buckets[index].value!, max) - 3}
+                          y={y(series.buckets[index].value!, max, height) - 3}
                           width="6"
                           height="6"
                         />
@@ -486,7 +512,7 @@ export function Chart({
                               : 'bucket-dot'
                           }
                           cx={x(index)}
-                          cy={y(series.buckets[index].value!, max)}
+                          cy={y(series.buckets[index].value!, max, height)}
                           r="3"
                         />
                       ))}
@@ -497,7 +523,7 @@ export function Chart({
                         <rect
                           className="bucket-bound-hole"
                           x={x(index) - 1.5}
-                          y={y(series.buckets[index].value!, max) - 1.5}
+                          y={y(series.buckets[index].value!, max, height) - 1.5}
                           width="3"
                           height="3"
                         />
@@ -505,7 +531,7 @@ export function Chart({
                         <circle
                           className="bucket-bound-hole"
                           cx={x(index)}
-                          cy={y(series.buckets[index].value!, max)}
+                          cy={y(series.buckets[index].value!, max, height)}
                           r="1.5"
                         />
                       ))}

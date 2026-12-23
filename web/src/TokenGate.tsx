@@ -44,12 +44,11 @@ export function TokenGate({
           placeholder={t('token.label')}
           value={value}
           onChange={(event) => setValue(event.target.value)}
+          required
           autoComplete="off"
           spellCheck={false}
         />
-        <button className="button primary" disabled={!value.trim()}>
-          {t('token.save')}
-        </button>
+        <button className="button primary">{t('token.save')}</button>
       </form>
       {error && (
         <p className="form-error" role="alert">

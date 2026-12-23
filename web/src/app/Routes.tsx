@@ -5,7 +5,6 @@ import type { Ctx } from '../pages/shared';
 import type { CorePage, Page } from '../routes';
 import { Loading } from './LoadState';
 import { OverviewPage } from '../pages/Overview';
-import { ActivityPage } from '../pages/Activity';
 
 const SourcesPage = lazyView(async () => ({
   default: (await import('../pages/Sources')).SourcesPage,
@@ -13,6 +12,9 @@ const SourcesPage = lazyView(async () => ({
 const CloudPage = lazyView(async () => ({ default: (await import('../pages/Cloud')).CloudPage }));
 const ClustersPage = lazyView(async () => ({
   default: (await import('../pages/Clusters')).ClustersPage,
+}));
+const ActivityPage = lazyView(async () => ({
+  default: (await import('../pages/Activity')).ActivityPage,
 }));
 const JobsPage = lazyView(async () => ({ default: (await import('../pages/Jobs')).JobsPage }));
 const PlanPage = lazyView(async () => ({ default: (await import('../pages/Plan')).PlanPage }));

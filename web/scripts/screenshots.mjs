@@ -84,6 +84,9 @@ const browser = await chromium
 for (const shot of review ? all : readme) {
   const context = await browser.newContext({
     viewport: shot.viewport,
+    // A phone is held: touch brings its larger text and controls.
+    hasTouch: shot.viewport === phone,
+    isMobile: shot.viewport === phone,
     deviceScaleFactor: shot.scale ?? 2,
     colorScheme: shot.dark ? 'dark' : 'light',
     locale: 'en-US',

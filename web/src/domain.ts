@@ -177,6 +177,8 @@ export type JobArray = {
   other: number;
   heldGpus: number | string;
   unknownGpus: number;
+  /** What the queued elements ask for; a lower bound when some do not say. */
+  requestedGpus: number | string;
   qos: string | null;
   qosMixed: boolean;
   partition: string | null;
@@ -230,6 +232,8 @@ export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
     const pending = elements.filter((item) => PENDING_STATES.includes(item.state.toUpperCase()));
     const known = held.reduce((sum, item) => sum + (item.gpu_count ?? 0), 0);
     const unknown = held.filter((item) => item.gpu_count == null).length;
+    const asked = pending.reduce((sum, item) => sum + (item.gpu_count ?? 0), 0);
+    const unasked = pending.some((item) => item.gpu_count == null);
     const reasons = new Map<string, Job[]>();
     for (const item of pending) {
       if (item.reason == null) continue;
@@ -250,6 +254,7 @@ export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
       other: elements.length - held.length - pending.length,
       heldGpus: partialCount(unknown ? null : known, known),
       unknownGpus: unknown,
+      requestedGpus: partialCount(unasked ? null : asked, asked),
       qos: qos.value,
       qosMixed: qos.mixed,
       partition: partition.value,

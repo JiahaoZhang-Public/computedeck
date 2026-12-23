@@ -20,13 +20,16 @@ test('cluster capacity and personal GPU counts align even when a reading is miss
   const down = page.getByRole('region', { name: 'Cluster D' });
   await expect(missing.locator('.cluster-hero')).toHaveText('—');
   await expect(missing.locator('.capacity-bar')).toHaveCount(0);
-  await expect(down.locator('.cluster-hero')).toHaveText('0');
+  // A cluster with no usable GPU says why instead of showing none free.
+  await expect(down.locator('.cluster-hero.reason')).toBeVisible();
+  await expect(down.locator('.capacity-bar')).toHaveCount(0);
   const rows = await cards.evaluateAll((items) =>
     items.map((item) => {
       const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
       return {
         top: item.getBoundingClientRect().top,
-        free: box('.cluster-hero').top,
+        // The figure or the reason: compare their cells, whose text sizes differ.
+        free: box('dd').top,
         usage: box('footer').top,
         overflow: item.scrollWidth - item.clientWidth,
       };

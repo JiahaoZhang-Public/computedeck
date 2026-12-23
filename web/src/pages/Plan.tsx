@@ -1,22 +1,32 @@
 import { useClock } from '../ui/clock';
 import { ClockText } from '../data/ClockText';
 import { Fragment, useEffect, useId, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { setRouteParams, useRouteParam } from '../useRouteParam';
 import { jobPlanRequest, jobWaitsHere, originalJobLink, planPresets, submitFlags } from '../submit';
 import type { SubmitFormat } from '../submit';
 import { ChevronDown, Clock3, Copy, X } from 'lucide-react';
 import { locale, t } from '../i18n';
 import type { MessageKey } from '../i18n';
-import { dateTime, money, relativeTime, sourceHasData, uniqueNodes } from '../domain';
-import { jobReason } from '../jobFacts';
+import {
+  dateTime,
+  money,
+  PENDING_STATES,
+  relativeTime,
+  sourceHasData,
+  uniqueNodes,
+} from '../domain';
+import { jobReason, waitsOnItself } from '../jobFacts';
+import { groupLabel } from '../groups';
 import {
   duration,
   optionIdentity,
   optionName,
   planComparison,
   planFactors,
+  queueAnswer,
   RULES,
+  UNFIT,
   type PlanFactor,
 } from '../planExplanation';
 import {
@@ -138,6 +148,8 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const [from] = useRouteParam('from');
   const [filters] = useRouteParam('filters');
   const [record] = useRouteParam('record');
+  // The form of a request that came from a job opens on demand, and stays open for that job.
+  const [editing, setEditing] = useState('');
   const clearFrom = () => setRouteParams({ from: null, record: null, filters: null });
   // A requeued job can have the same scheduler ID as a recent failure.
   const live = record === 'failure' ? undefined : data.jobs.find((job) => job.id === from);
@@ -147,9 +159,10 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   const [requestedGpus] = useRouteParam('gpus');
   const [format, setFormat] = useState<SubmitFormat>(() => {
     try {
-      return localStorage.getItem('computedeck.submitFormat') === 'header' ? 'header' : 'line';
+      const stored = localStorage.getItem('computedeck.submitFormat');
+      return stored === 'header' || stored === 'line' ? stored : 'command';
     } catch {
-      return 'line';
+      return 'command';
     }
   });
   const presets = planPresets(data);
@@ -225,12 +238,18 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
     .sort((a, b) => verdictRank(shownVerdict(a)) - verdictRank(shownVerdict(b)));
   const denied = options.filter((option) => option.access === 'not_associated');
   // Options that cannot run as asked stay listed, with reasons, behind one disclosure.
-  const unfitVerdicts: Verdict[] = ['none', 'unavailable', 'wall', 'limit'];
-  const fitting = visible.filter((option) => !unfitVerdicts.includes(option.verdict));
-  const unfit = visible.filter((option) => unfitVerdicts.includes(option.verdict));
-  const first = visible[0];
+  const fitting = visible.filter((option) => !UNFIT.includes(option.verdict));
+  const unfit = visible.filter((option) => UNFIT.includes(option.verdict));
+  // A job still queued is compared with the other places, not offered its own queue again.
+  const waiting = live && PENDING_STATES.includes(live.state.toUpperCase()) ? live : undefined;
+  const others = visible.filter((option) => !waiting || !jobWaitsHere(waiting, option));
+  const waitingDriver = data.sources.find((source) => source.id === waiting?.source_id)?.driver;
+  const first = others[0];
   const best =
-    !ctx.disconnected && first && ['likely', 'possible'].includes(shownVerdict(first))
+    !ctx.disconnected &&
+    !(waiting && waitsOnItself(waiting, waitingDriver ?? '')) &&
+    first &&
+    ['likely', 'possible'].includes(shownVerdict(first))
       ? first
       : null;
   // Your own finished jobs on that login and QoS, when there are enough of them to say.
@@ -248,104 +267,105 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
   );
   const hasMachines = data.sources.some((source) => source.driver === 'ssh');
   const lowUse = lowUseInstances(data.instances);
+  const machine = visibleMachines.find((option) => option.free >= request.gpus);
+  const answer =
+    waiting &&
+    queueAnswer({
+      job: waiting,
+      cluster: groupLabel(ctx.groups, waiting.cluster_id),
+      driver: waitingDriver ?? '',
+      current: !ctx.disconnected && currentSources.has(waiting.source_id),
+      offline: !!ctx.disconnected,
+      best,
+      others,
+      machine: machine && {
+        name: machine.instance.name,
+        free: machine.free,
+        unknown: machine.unknown,
+      },
+    });
+  const known = !!fromJob?.gpu_count && fromJob.gpu_count > 0;
+  const collapsed = known && editing !== from;
+  const summary = [
+    gpuType
+      ? t('plan.request', { count: request.gpus, model: gpuType })
+      : t('plan.request.noModel', { count: request.gpus }),
+    request.hours == null ? '' : duration(request.hours),
+  ]
+    .filter(Boolean)
+    .join(t('plan.request.separator'));
+  const observed = best?.nodesObservedAt && (
+    <span title={dateTime(best.nodesObservedAt)}>
+      {t('plan.sampleTime', { time: relativeTime(best.nodesObservedAt) })}
+    </span>
+  );
+  const figures = best && (
+    <dl className="figures">
+      <div>
+        <dt>{t('plan.tile.free')}</dt>
+        <dd>{freeGpuCount(best, request.gpus)}</dd>
+      </div>
+      <div>
+        <dt>{t('plan.tile.room')}</dt>
+        <dd>
+          {best.headroomAfterQueue == null
+            ? '—'
+            : best.headroomAfterQueue === Infinity
+              ? t('plan.noLimit')
+              : Math.max(0, best.headroomAfterQueue)}
+        </dd>
+      </div>
+      <div>
+        <dt>{t('plan.tile.node')}</dt>
+        <dd>{best.largestNodeFree ?? '—'}</dd>
+      </div>
+      {bestWait && (
+        <div>
+          <dt>{t('wait.label')}</dt>
+          <dd>{bestWait}</dd>
+        </div>
+      )}
+    </dl>
+  );
   const hasClusters = data.sources.some((source) => source.kind === 'cluster');
   return (
     <>
       {ctx.disconnected && <p className="callout amber">{t('plan.offline')}</p>}
       <Panel>
-        <form className="plan-form" onSubmit={(event) => event.preventDefault()}>
-          <label>
-            {t('plan.gpus')}
-            <input
-              type="number"
-              min="1"
-              max="1024"
-              value={gpus}
-              onChange={(event) => changeRequest({ gpus: event.target.value })}
-            />
-          </label>
-          <label>
-            {t('plan.model')}
-            <select
-              value={gpuType}
-              onChange={(event) => changeRequest({ model: event.target.value })}
-            >
-              <option value="">{t('plan.anyModel')}</option>
-              {(gpuType && !models.includes(gpuType) ? [gpuType, ...models] : models).map(
-                (model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ),
-              )}
-            </select>
-          </label>
-          <label>
-            {t('plan.runtime')}
-            <input
-              type="number"
-              min="0"
-              step="any"
-              value={hours}
-              placeholder={t('plan.anyRuntime')}
-              onChange={(event) => changeRequest({ hours: event.target.value })}
-            />
-          </label>
-        </form>
-        {presets.length > 0 && (
-          <div className="plan-presets" role="group" aria-label={t('plan.presets')}>
-            {presets.map((job) => {
-              const next = jobPlanRequest(job, data.nodes);
-              const kind = data.recent_failures?.some((failure) => failure === job)
-                ? 'failure'
-                : 'job';
-              return (
-                <button
-                  key={`${kind}:${job.source_id}:${job.id}`}
-                  className="button small"
-                  aria-pressed={fromJob === job}
-                  title={
-                    next.hours == null
-                      ? undefined
-                      : t('plan.walltimeFrom', { limit: job.time_limit })
-                  }
-                  onClick={() => {
-                    // Only a custom duration carries over to another job.
-                    const custom = request.hours !== preset?.hours ? hours : '';
-                    if (fromJob === job) clearFrom();
-                    else
-                      changeRequest({
-                        gpus: String(next.gpus),
-                        model: next.gpuType,
-                        hours: custom || (next.hours == null ? null : String(next.hours)),
-                        from: job.id,
-                        record: kind,
-                        filters: null,
-                      });
-                  }}
-                >
-                  {t(next.gpuType ? 'plan.preset' : 'plan.preset.noModel', {
-                    count: next.gpus,
-                    model: next.gpuType,
-                    name: job.name,
-                  })}
-                </button>
-              );
-            })}
-          </div>
-        )}
         {from && (
           <div className="plan-from">
             <span>
               {fromJob
-                ? fromJob.gpu_count != null && fromJob.gpu_count > 0
-                  ? t('plan.forJob', { name: fromJob.name, count: fromJob.gpu_count })
-                  : t('plan.forJob.nameOnly', { name: fromJob.name })
+                ? t('plan.forJob', { name: fromJob.name })
                 : t('plan.fromMissing', { id: from })}
-              {fromJob && (fromJob.gpu_count == null || fromJob.gpu_count < 1) && (
-                <span className="sub">{t('plan.fromUnknown')}</span>
+              {fromJob && !known && <span className="sub">{t('plan.fromUnknown')}</span>}
+              {known && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className="link"
+                    aria-expanded={!collapsed}
+                    aria-controls="plan-request"
+                    onClick={() => setEditing(collapsed ? from : '')}
+                  >
+                    {summary} · {t('plan.change')}
+                  </button>
+                </>
               )}
             </span>
+            {fromJob && (
+              <a
+                className="link"
+                href={originalJobLink(
+                  fromJob,
+                  !!data.recent_failures?.some((failure) => failure === fromJob),
+                  filters,
+                )}
+              >
+                {t('plan.viewJob')}
+              </a>
+            )}
             <button
               className="icon-button"
               aria-label={t('plan.clearFrom')}
@@ -355,105 +375,169 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
             </button>
           </div>
         )}
+        <div id="plan-request" hidden={collapsed}>
+          <form className="plan-form" onSubmit={(event) => event.preventDefault()}>
+            <label>
+              {t('plan.gpus')}
+              <input
+                type="number"
+                min="1"
+                max="1024"
+                value={gpus}
+                onChange={(event) => changeRequest({ gpus: event.target.value })}
+              />
+            </label>
+            <label>
+              {t('plan.model')}
+              <select
+                value={gpuType}
+                onChange={(event) => changeRequest({ model: event.target.value })}
+              >
+                <option value="">{t('plan.anyModel')}</option>
+                {(gpuType && !models.includes(gpuType) ? [gpuType, ...models] : models).map(
+                  (model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label>
+              {t('plan.runtime')}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={hours}
+                placeholder={t('plan.anyRuntime')}
+                onChange={(event) => changeRequest({ hours: event.target.value })}
+              />
+            </label>
+          </form>
+          {presets.length > 0 && (
+            <div className="plan-presets" role="group" aria-label={t('plan.presets')}>
+              {presets.map((job) => {
+                const next = jobPlanRequest(job, data.nodes);
+                const kind = data.recent_failures?.some((failure) => failure === job)
+                  ? 'failure'
+                  : 'job';
+                return (
+                  <button
+                    key={`${kind}:${job.source_id}:${job.id}`}
+                    className="button small"
+                    aria-pressed={fromJob === job}
+                    title={
+                      next.hours == null
+                        ? undefined
+                        : t('plan.walltimeFrom', { limit: job.time_limit })
+                    }
+                    onClick={() => {
+                      setEditing(job.id);
+                      // Only a custom duration carries over to another job.
+                      const custom = request.hours !== preset?.hours ? hours : '';
+                      if (fromJob === job) clearFrom();
+                      else
+                        changeRequest({
+                          gpus: String(next.gpus),
+                          model: next.gpuType,
+                          hours: custom || (next.hours == null ? null : String(next.hours)),
+                          from: job.id,
+                          record: kind,
+                          filters: null,
+                        });
+                    }}
+                  >
+                    {t(next.gpuType ? 'plan.preset' : 'plan.preset.noModel', {
+                      count: next.gpus,
+                      model: next.gpuType,
+                      name: job.name,
+                    })}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         {fromJob && (
-          <div className="plan-origin toolbar bare">
-            <span className="muted grow">
-              {data.summary.jobs.missing_source_ids.includes(fromJob.source_id) && !fromJob.end && (
-                <span className="sub">{t('plan.snapshotFrom')}</span>
-              )}
-              {!gpuType && !preset?.gpuType && <span className="sub">{t('plan.modelNone')}</span>}
-              {preset?.hours != null && request.hours === preset.hours && (
-                <span className="sub">{t('plan.walltimeFrom', { limit: fromJob.time_limit })}</span>
-              )}
-              {preset?.hours == null && request.hours == null && (
-                <span className="sub">{t('plan.walltimeNone')}</span>
-              )}
-            </span>
-            <a
-              className="link"
-              href={originalJobLink(
-                fromJob,
-                !!data.recent_failures?.some((failure) => failure === fromJob),
-                filters,
-              )}
-            >
-              {t('plan.viewJob')}
-            </a>
+          <div className="plan-origin muted">
+            {data.summary.jobs.missing_source_ids.includes(fromJob.source_id) && !fromJob.end && (
+              <span className="sub">{t('plan.snapshotFrom')}</span>
+            )}
+            {!gpuType && !preset?.gpuType && <span className="sub">{t('plan.modelNone')}</span>}
+            {preset?.hours != null && request.hours === preset.hours && (
+              <span className="sub">{t('plan.walltimeFrom', { limit: fromJob.time_limit })}</span>
+            )}
+            {preset?.hours == null && request.hours == null && (
+              <span className="sub">{t('plan.walltimeNone')}</span>
+            )}
           </div>
         )}
       </Panel>
-      {best && (
-        <Panel title={t('plan.best')}>
+      {(answer || best) && (
+        <Panel title={answer ? undefined : t('plan.best')}>
           <div className="plan-best hero">
-            {/* The cluster and its verdict are the answer; the login and QoS to use follow, quiet. */}
-            <strong>{best.source.name}</strong>
-            <span className={`status ${TONES[best.verdict]}`}>
-              <i />
-              {verdictLabel(best, request)}
-            </span>
-            {optionIdentity(best) && <span className="muted">{optionIdentity(best)}</span>}
-            <dl className="figures">
-              <div>
-                <dt>{t('plan.tile.free')}</dt>
-                <dd>{freeGpuCount(best, request.gpus)}</dd>
-              </div>
-              <div>
-                <dt>{t('plan.tile.room')}</dt>
-                <dd>
-                  {best.headroomAfterQueue == null
-                    ? '—'
-                    : best.headroomAfterQueue === Infinity
-                      ? t('plan.noLimit')
-                      : Math.max(0, best.headroomAfterQueue)}
-                </dd>
-              </div>
-              <div>
-                <dt>{t('plan.tile.node')}</dt>
-                <dd>{best.largestNodeFree ?? '—'}</dd>
-              </div>
-              {bestWait && (
-                <div>
-                  <dt>{t('wait.label')}</dt>
-                  <dd>{bestWait}</dd>
-                </div>
-              )}
-            </dl>
-            {best.nodesObservedAt && (
-              <p className="muted" title={dateTime(best.nodesObservedAt)}>
-                {t('plan.sampleTime', { time: relativeTime(best.nodesObservedAt) })}
-              </p>
+            {answer ? (
+              <>
+                {answer.lead && <strong>{answer.lead}</strong>}
+                <p className="muted">{answer.now}</p>
+              </>
+            ) : (
+              best && (
+                <>
+                  {/* The cluster and its verdict are the answer; the login and QoS follow, quiet. */}
+                  <strong>{best.source.name}</strong>
+                  <span className={`status ${TONES[best.verdict]}`}>
+                    <i />
+                    {verdictLabel(best, request)}
+                  </span>
+                  <span className="muted">
+                    {optionIdentity(best)}
+                    {optionIdentity(best) && observed && ' · '}
+                    {observed}
+                  </span>
+                  {figures}
+                </>
+              )
             )}
-            <SubmitCopy
-              result={submissions.get(best.key)!}
-              ctx={ctx}
-              option={best}
-              format={copyFormat}
-            />
-            {/* Schedulers without copyable flags show the estimate alone. */}
-            {submissions.get(best.key) && (
-              <pre
-                className="plan-flags"
-                tabIndex={0}
-                aria-label={t('plan.submit.flagsFor', { name: optionName(best) })}
-              >
-                {submissions.get(best.key)!.text}
-              </pre>
+            {best && (
+              <>
+                {/* Schedulers without copyable flags show the estimate alone. */}
+                {submissions.get(best.key) && (
+                  <pre
+                    className="plan-flags"
+                    tabIndex={0}
+                    aria-label={t('plan.submit.flagsFor', { name: optionName(best) })}
+                  >
+                    {submissions.get(best.key)!.text}
+                  </pre>
+                )}
+                <SubmitCopy
+                  result={submissions.get(best.key)!}
+                  ctx={ctx}
+                  option={best}
+                  format={copyFormat}
+                />
+                {/* Read before pasting: never behind a disclosure. */}
+                <SubmitNotes result={submissions.get(best.key)} option={best} ctx={ctx} />
+                <details className="plan-details">
+                  <summary>{t('plan.details')}</summary>
+                  {answer && figures}
+                  {answer && observed && <p className="muted">{observed}</p>}
+                  {others[1] && (
+                    <p className="plan-comparison">{planComparison(best, others[1], request)}</p>
+                  )}
+                  <QueuedMore option={best} />
+                  <WaitHistory
+                    compact
+                    history={data.wait_history?.[best.source.id]}
+                    qos={best.qos}
+                    gpus={request.gpus}
+                  />
+                  <WaitHistoryNote histories={[data.wait_history?.[best.source.id]]} relative />
+                </details>
+              </>
             )}
-            {/* Read before pasting: never behind a disclosure. */}
-            <SubmitNotes result={submissions.get(best.key)} />
-            <details className="plan-details">
-              <summary>{t('plan.details')}</summary>
-              {visible[1] && (
-                <p className="plan-comparison">{planComparison(best, visible[1], request)}</p>
-              )}
-              <WaitHistory
-                compact
-                history={data.wait_history?.[best.source.id]}
-                qos={best.qos}
-                gpus={request.gpus}
-              />
-              <WaitHistoryNote histories={[data.wait_history?.[best.source.id]]} relative />
-            </details>
           </div>
         </Panel>
       )}
@@ -576,7 +660,7 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
                       </pre>
                     )}
                   </div>
-                  <div className="machine-actions">
+                  <div className="row-actions">
                     {command && (
                       <button
                         className="button small"
@@ -752,7 +836,11 @@ function OptionsTable({
                               {submissions.get(option.key)!.text}
                             </pre>
                           )}
-                          <SubmitNotes result={submissions.get(option.key)} />
+                          <SubmitNotes
+                            result={submissions.get(option.key)}
+                            option={option}
+                            ctx={ctx}
+                          />
                           {why && <p>{why}</p>}
                         </>
                       }
@@ -772,7 +860,10 @@ function OptionsTable({
                         </p>
                       )}
                       {option.queuedForRoom != null ? (
-                        <p>{t('plan.queuedGpus', { count: option.queuedForRoom })}</p>
+                        <>
+                          <p>{t('plan.queuedGpus', { count: option.queuedForRoom })}</p>
+                          <QueuedMore option={option} />
+                        </>
                       ) : (
                         <p>{t('plan.queueRoomUnknown')}</p>
                       )}
@@ -883,6 +974,14 @@ function FactorSources({ factor }: { factor: PlanFactor }) {
   );
 }
 
+/** The login a command has to run as, where several are connected: the command cannot say it. */
+function runAs({ source }: PlanOption, { sources }: Ctx['data']) {
+  const logins = sources
+    .filter((item) => item.enabled && item.cluster_id === source.cluster_id)
+    .map((item) => item.username);
+  return new Set(logins).size > 1 ? source.username : '';
+}
+
 type CopyFormat = { value: SubmitFormat; change: (value: SubmitFormat) => void };
 
 /**
@@ -903,6 +1002,15 @@ function SubmitCopy({
   compact?: boolean;
 }) {
   if (!result) return null;
+  const name = runAs(option, ctx.data);
+  const copy = (event: MouseEvent) => {
+    // A copy inside an option row must not also toggle the row's explanation.
+    event.stopPropagation();
+    void ctx.copy(result.text, {
+      kind: 'command',
+      message: t(name ? 'plan.submit.copiedAs' : 'plan.submit.copied', { name }),
+    });
+  };
   if (compact)
     return (
       <span className="plan-submit">
@@ -910,10 +1018,7 @@ function SubmitCopy({
           className="icon-button"
           aria-label={t('plan.submit.copyFor', { name: optionName(option) })}
           title={t('plan.submit.copy')}
-          onClick={(event) => {
-            event.stopPropagation();
-            void ctx.copy(result.text, { kind: 'command', message: t('plan.submit.copied') });
-          }}
+          onClick={copy}
         >
           <Copy size={15} />
         </button>
@@ -922,21 +1027,17 @@ function SubmitCopy({
   return (
     <div className="plan-submit split-button">
       <button
-        className="button small"
+        className="button primary"
         aria-label={t('plan.submit.copyFor', { name: optionName(option) })}
-        onClick={(event) => {
-          // A copy inside an option row must not also toggle the row's explanation.
-          event.stopPropagation();
-          void ctx.copy(result.text, { kind: 'command', message: t('plan.submit.copied') });
-        }}
+        onClick={copy}
       >
         {t('plan.submit.copy')}
       </button>
       <span onClick={(event) => event.stopPropagation()}>
         <LazyMenuButton
-          className="button small"
+          className="button primary"
           aria-label={t('plan.submit.formatFor', { name: optionName(option) })}
-          items={(['line', 'header'] as const).map((value) => ({
+          items={(['command', 'line', 'header'] as const).map((value) => ({
             id: value,
             label: t(`plan.submit.${value}`),
             role: 'menuitemradio' as const,
@@ -951,7 +1052,36 @@ function SubmitCopy({
   );
 }
 
-/** Flags the copied command could not confirm; read before pasting, so kept with the details. */
-function SubmitNotes({ result }: { result: ReturnType<typeof submitFlags> | undefined }) {
-  return result?.notes.map((note) => <p key={note}>{note}</p>);
+/** Whose shell the command belongs in, then the flags it could not confirm. */
+function SubmitNotes({
+  result,
+  option,
+  ctx,
+}: {
+  result: ReturnType<typeof submitFlags> | undefined;
+  option: PlanOption;
+  ctx: Ctx;
+}) {
+  if (!result) return null;
+  const name = runAs(option, ctx.data);
+  return (
+    <>
+      {name && (
+        <p>
+          <strong>{t('plan.submit.runAs', { name, cluster: option.source.name })}</strong>
+        </p>
+      )}
+      {result.notes.map((note) => (
+        <p key={note}>{note}</p>
+      ))}
+    </>
+  );
+}
+
+/** Queued GPUs the room does not count, so that it can be compared with the queue elsewhere. */
+function QueuedMore({ option }: { option: PlanOption }) {
+  const more = (option.queuedGpus ?? 0) - (option.queuedForRoom ?? 0);
+  return option.queuedForRoom != null && more > 0 ? (
+    <p>{t('plan.queuedMore', { count: more })}</p>
+  ) : null;
 }

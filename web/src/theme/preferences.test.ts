@@ -16,7 +16,9 @@ import {
 const bootstrap = () => new Function(html.match(/<script>([\s\S]*?)<\/script>/)![1])();
 
 beforeEach(() => {
-  document.head.innerHTML = html.match(/<meta\s+name="theme-color"[^>]+>/g)!.join('');
+  document.head.innerHTML = html
+    .match(/<meta\s+name="(theme-color|color-scheme)"[^>]+>/g)!
+    .join('');
 });
 
 afterEach(() => {
@@ -34,6 +36,7 @@ it.each(['light', 'dark'] as const)('bootstraps %s and compact before the bundle
   expect(document.documentElement.dataset.density).toBe('compact');
   for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'))
     expect(meta.media).toBe(meta.dataset.theme === theme ? 'all' : 'not all');
+  expect(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')!.content).toBe(theme);
   const before = document.documentElement.outerHTML;
   initializeAppearance();
   expect(document.documentElement.outerHTML).toBe(before);

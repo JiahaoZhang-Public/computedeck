@@ -1,7 +1,7 @@
 import { ClockText } from '../data/ClockText';
-import { share } from '../data/store';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVisibleInterval } from '../useVisibleInterval';
+import { SlidersHorizontal } from 'lucide-react';
 import type { DeckEvent, Source, Tool } from '../types';
 import { api } from '../api';
 import { formatMessage, localized, t } from '../i18n';
@@ -19,124 +19,13 @@ import {
 import { Chips, Panel } from '../ui';
 import { routeHash } from '../routes';
 import { setRouteParams, useRouteParam } from '../useRouteParam';
+import { useRefresh } from '../refresh';
+import { usePlace } from '../focusPlace';
 import type { Ctx } from './shared';
 import { SearchBox } from './shared';
-import { statusLabel } from '../labels';
-import { exitCode } from '../failures';
-import { jobElapsed, jobTime } from '../jobFacts';
 import type { MessageKey } from '../i18n';
 
 /** What changed between collections: jobs that started, ended or failed, sources that broke. */
-export function ActivityPanel({
-  demo,
-  limit = 12,
-  token,
-  onOpen,
-  sources = [],
-  tools = [],
-  category,
-  cluster = 'all',
-  query = '',
-}: {
-  sources?: Source[];
-  tools?: Tool[];
-  demo: boolean;
-  limit?: number;
-  token?: string;
-  onOpen?: (event: DeckEvent) => void;
-  /** Limits the list, and the link to the full one, to one kind of event. */
-  category?: 'jobs';
-  /** The page's own cluster filter and search: the list follows the table above it. */
-  cluster?: string;
-  query?: string;
-}) {
-  const [search, setSearch] = useState(query);
-  useEffect(() => {
-    // Nothing to follow until the search changes: an idle page schedules no update.
-    if (query === search) return;
-    const timer = window.setTimeout(() => setSearch(query), 250);
-    return () => window.clearTimeout(timer);
-  }, [query, search]);
-  const filters = [
-    category && `&category=${category}`,
-    cluster !== 'all' && `&cluster_id=${encodeURIComponent(cluster)}`,
-    search && `&q=${encodeURIComponent(search.slice(0, 64))}`,
-  ]
-    .filter(Boolean)
-    .join('');
-  const [events, setEvents] = useState<DeckEvent[] | null>(null);
-  const currentEvents = useRef<DeckEvent[] | null>(null);
-  const [error, setError] = useState(false);
-  const hadError = useRef(false);
-  const loadId = useRef(0);
-  const load = useCallback(async () => {
-    const id = ++loadId.current;
-    try {
-      const rows = await api<DeckEvent[]>(
-        `/events?limit=${limit}&demo=${demo}&group=1&include=changes&delivery=true${filters}`,
-      );
-      if (id === loadId.current) {
-        const next = share(currentEvents.current, activityEvents(rows));
-        if (next !== currentEvents.current) {
-          currentEvents.current = next;
-          setEvents(next);
-        }
-        if (hadError.current) {
-          hadError.current = false;
-          setError(false);
-        }
-      }
-    } catch {
-      if (id === loadId.current && !hadError.current) {
-        hadError.current = true;
-        setError(true);
-      }
-    }
-  }, [demo, limit, filters]);
-  useEffect(
-    () => () => {
-      loadId.current += 1;
-    },
-    [load],
-  );
-  useVisibleInterval(load, 15000, token);
-  return (
-    <Panel
-      title={t('activity.title')}
-      actions={
-        <a className="link" href={`${routeHash('activity')}${category ? `?type=${category}` : ''}`}>
-          {t('activity.all')}
-        </a>
-      }
-    >
-      {error && <ActivityError retry={load} />}
-      {events?.length ? (
-        <ul className="activity">
-          {category === 'jobs' && (
-            <li className="event-row event-head" aria-hidden="true">
-              <span>{t('jobs.col.job')}</span>
-              <span>{t('activity.location')}</span>
-              <span>{t('jobs.col.state')}</span>
-              <span>{t('jobs.col.timing')}</span>
-            </li>
-          )}
-          {events.map((event) => (
-            <ActivityRow
-              key={event.id}
-              event={event}
-              onOpen={onOpen}
-              sources={sources}
-              tools={tools}
-            />
-          ))}
-        </ul>
-      ) : events || !error ? (
-        <p className="panel-note">{events ? t('activity.empty') : t('chart.loading')}</p>
-      ) : null}
-    </Panel>
-  );
-}
-
 function ActivityRow({
   event,
   onOpen,
@@ -165,6 +54,8 @@ function ActivityRow({
   let text: string;
   let location: string | undefined;
   let state: string;
+  // A change or a gap is a kind of entry, not a state: it is shown quietly.
+  let kind = false;
   if (job) {
     text = job.name;
     location = [origin, job.node].filter(Boolean).join(' · ');
@@ -183,6 +74,7 @@ function ActivityRow({
       tool ? { ...event, data: { ...event.data, name: localized(tool.name) } } : event,
     );
     location = event.data.username;
+    kind = tone !== 'red';
     state = t(
       event.type.startsWith('change.')
         ? 'activity.filter.changes'
@@ -197,8 +89,8 @@ function ActivityRow({
     <>
       <span className="event-name">{text}</span>
       <span className="event-location">{location}</span>
-      <span className={`event-state ${tone}`}>
-        <span className={`dot ${tone}`} />
+      <span className={`event-state ${kind ? 'kind' : tone}`}>
+        {!kind && <span className={`dot ${tone}`} />}
         {state}
       </span>
       <ClockText>
@@ -210,11 +102,15 @@ function ActivityRow({
       </ClockText>
     </>
   );
-  if (!event.group && ctx)
+  const open = ctx?.openEvent ?? onOpen;
+  const opensJob = !!open && !!eventJob(event);
+  if (!event.group && ctx && !opensJob)
     return (
       <li className="activity-group">
         <details>
-          <summary className="event-row">{content}</summary>
+          <summary className="event-row" data-place={event.id}>
+            {content}
+          </summary>
           <EventDetails event={event} ctx={ctx} />
         </details>
       </li>
@@ -222,12 +118,22 @@ function ActivityRow({
   if (!event.group)
     return (
       <li>
-        {onOpen && eventJob(event) ? (
-          <button className="activity-job event-row" onClick={() => onOpen(event)}>
+        {opensJob ? (
+          <button
+            className="activity-job event-row"
+            data-place={event.id}
+            data-detail-key="event"
+            data-detail-id={event.id}
+            onClick={() => open(event)}
+          >
             {content}
           </button>
         ) : source ? (
-          <a className="activity-job event-row" href={routeHash('sources', source.cluster_id)}>
+          <a
+            className="activity-job event-row"
+            data-place={event.id}
+            href={routeHash('sources', source.cluster_id)}
+          >
             {content}
           </a>
         ) : (
@@ -238,7 +144,9 @@ function ActivityRow({
   return (
     <li className="activity-group">
       <details>
-        <summary className="event-row">{content}</summary>
+        <summary className="event-row" data-place={event.id}>
+          {content}
+        </summary>
         <ul className="activity">
           {event.group.events.map((child) => (
             <ActivityRow
@@ -283,24 +191,16 @@ function changedFields(event: DeckEvent) {
     : [];
 }
 
+/** What a row that is not about one job opens in place. */
 function EventDetails({ event, ctx }: { event: DeckEvent; ctx: Ctx }) {
   const data = event.data;
-  const job = eventJob(event);
-  const live =
-    job && ctx.data.jobs.find((item) => item.id === job.id && item.source_id === event.source_id);
   const source = ctx.data.sources.find((item) => item.id === event.source_id);
   const machine =
     event.type === 'change.instance' &&
     ctx.data.instances.find((item) => item.id === data.subject_id);
-  const ended = data.ended_at ?? data.job?.end;
   const facts: [MessageKey, string | number | null | undefined][] = [
     ['event.source', data.source_name],
     ['sources.col.login', data.username],
-    ['jobs.col.state', job?.state ? statusLabel(job.state) : null],
-    ['jobs.col.exitCode', job && exitCode(job).text],
-    ['job.node', job?.node],
-    ['jobs.col.elapsed', job?.elapsed ? jobElapsed(job.elapsed) : null],
-    ['jobs.col.ended', ended ? jobTime(ended) : null],
     ['event.observedAt', dateTime(data.observed_at ?? event.at)],
     ['activity.errorDetail', data.error ? formatMessage(data.error) : null],
     [
@@ -314,7 +214,7 @@ function EventDetails({ event, ctx }: { event: DeckEvent; ctx: Ctx }) {
         .join(t('common.listSeparator')) || null,
     ],
   ];
-  // The row says what happened; the full sentence (period, error, exit code) is here.
+  // The row says what happened; the full sentence (period, error) is here.
   const full = eventText(event, true);
   return (
     <div className="activity-details">
@@ -330,22 +230,6 @@ function EventDetails({ event, ctx }: { event: DeckEvent; ctx: Ctx }) {
           ))}
       </dl>
       <div className="activity-actions">
-        {job && (
-          <>
-            <button
-              className="link"
-              onClick={() => (live ? ctx.openJob(live) : ctx.openEvent(event))}
-            >
-              {t(live ? 'activity.openJob' : 'activity.openSnapshot')}
-            </button>
-            <a
-              className="link"
-              href={`${routeHash('activity')}?job_filter=${encodeURIComponent(job.id)}&range=30d`}
-            >
-              {t('activity.jobHistory')}
-            </a>
-          </>
-        )}
         {source && (
           <button className="link" onClick={() => ctx.diagnose(source)}>
             {t('activity.openSource')}
@@ -367,16 +251,27 @@ function EventDetails({ event, ctx }: { event: DeckEvent; ctx: Ctx }) {
 }
 
 const categories = ['failed', 'jobs', 'sources', 'gaps', 'changes', 'plugins'] as const;
+const outcomes = {
+  failed: 'event.outcome.failed',
+  completed: 'event.outcome.completed',
+  started: 'activity.started',
+} as const;
 const pageSize = 30;
 
 export function ActivityPage({ ctx }: { ctx: Ctx }) {
-  const [requestedCategory, setCategory] = useRouteParam('type');
+  const [requestedCategory] = useRouteParam('type');
   const category = categories.includes(requestedCategory as (typeof categories)[number])
     ? requestedCategory
     : '';
   const [requestedRange] = useRouteParam('range', '24h');
   const range = ['24h', '7d', '30d'].includes(requestedRange) ? requestedRange : '24h';
   const { query } = ctx;
+  const [requestedOutcome] = useRouteParam('outcome');
+  // How jobs went, from the Overview's "since your last visit" links.
+  const outcome =
+    category === 'jobs' && requestedOutcome in outcomes
+      ? (requestedOutcome as keyof typeof outcomes)
+      : null;
   const [job] = useRouteParam('job_filter');
   const [from] = useRouteParam('from');
   const [to] = useRouteParam('to');
@@ -386,6 +281,7 @@ export function ActivityPage({ ctx }: { ctx: Ctx }) {
     Number.isFinite(Date.parse(from)) &&
     Number.isFinite(Date.parse(to)) &&
     Date.parse(from) < Date.parse(to);
+  const [filtering, setFiltering] = useState(false);
   const [search, setSearch] = useState(query);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query), 250);
@@ -404,12 +300,16 @@ export function ActivityPage({ ctx }: { ctx: Ctx }) {
     params.set('until', to);
   }
   if (category) params.set('category', category);
+  if (outcome) params.set('outcome', outcome);
   if (ctx.group !== 'all') params.set('cluster_id', ctx.group);
   if (search) params.set('q', search.slice(0, 64));
   if (job) params.set('job', job);
+  // What the phone's Filters button holds; the range stays in view.
+  const filters = (query ? 1 : 0) + (ctx.group !== 'all' ? 1 : 0);
   const clear = () =>
     setRouteParams({
       type: null,
+      outcome: null,
       range: null,
       group: null,
       q: null,
@@ -424,32 +324,43 @@ export function ActivityPage({ ctx }: { ctx: Ctx }) {
         <Chips
           label={t('activity.eventType')}
           value={category}
-          onChange={setCategory}
+          onChange={(type) => setRouteParams({ type: type || null, outcome: null })}
           options={[
             { value: '', label: t('filter.all') },
             ...categories.map((value) => ({ value, label: t(`activity.filter.${value}`) })),
           ]}
         />
       </div>
-      <Panel>
+      <Panel className="activity-page">
         <div className="toolbar activity-filters">
-          <SearchBox ctx={ctx} placeholder={t('activity.search')} maxLength={64} />
-          <select
-            className="chip"
-            aria-label={t('filter.byGroup')}
-            value={ctx.group}
-            onChange={(event) => ctx.setGroup(event.target.value)}
+          <button
+            type="button"
+            className="button filter-toggle"
+            aria-expanded={filtering}
+            onClick={() => setFiltering(!filtering)}
           >
-            <option value="all">{t('activity.allGroups')}</option>
-            {ctx.groups.map((group) => (
-              <option key={group.key} value={group.key}>
-                {group.label}
-              </option>
-            ))}
-            {ctx.group !== 'all' && !ctx.groups.some((group) => group.key === ctx.group) && (
-              <option value={ctx.group}>{ctx.group}</option>
-            )}
-          </select>
+            <SlidersHorizontal size={14} />
+            {filters ? t('jobs.filtersOn', { count: filters }) : t('jobs.filters')}
+          </button>
+          <div className={filtering ? 'job-filters open' : 'job-filters'}>
+            <SearchBox ctx={ctx} placeholder={t('activity.search')} maxLength={64} />
+            <select
+              className="chip"
+              aria-label={t('filter.byGroup')}
+              value={ctx.group}
+              onChange={(event) => ctx.setGroup(event.target.value)}
+            >
+              <option value="all">{t('activity.allGroups')}</option>
+              {ctx.groups.map((group) => (
+                <option key={group.key} value={group.key}>
+                  {group.label}
+                </option>
+              ))}
+              {ctx.group !== 'all' && !ctx.groups.some((group) => group.key === ctx.group) && (
+                <option value={ctx.group}>{ctx.group}</option>
+              )}
+            </select>
+          </div>
           <div className="segmented">
             <Chips
               label={t('activity.range')}
@@ -463,9 +374,11 @@ export function ActivityPage({ ctx }: { ctx: Ctx }) {
               }))}
             />
           </div>
-          {windowed && (
+          {(outcome || windowed) && (
             <p>
-              {dateTime(from)} – {dateTime(to)}
+              {outcome && t(outcomes[outcome])}
+              {outcome && windowed && ' · '}
+              {windowed && `${dateTime(from)} – ${dateTime(to)}`}
             </p>
           )}
           {job && <p>{t('activity.forJob', { job: job.split(':').at(-1) })}</p>}
@@ -550,6 +463,7 @@ function ActivityFeed({
         setError(false);
       } catch {
         if (active.current && id === loadId.current) setError(true);
+        return false;
       } finally {
         if (id === loadId.current) {
           inFlight.current = null;
@@ -559,7 +473,9 @@ function ActivityFeed({
     },
     [query],
   );
+  usePlace(rows !== null);
   useVisibleInterval(load, 15000, ctx.data.token);
+  useRefresh(useCallback(() => load('reload'), [load]));
   const days = new Map<string, DeckEvent[]>();
   for (const event of activityEvents(rows ?? [])) {
     const day = formatDate(new Date(event.at), {
@@ -575,7 +491,7 @@ function ActivityFeed({
     0,
   );
   return (
-    <Panel>
+    <Panel className="activity-page">
       {error && <ActivityError retry={() => void load(retry.current)} />}
       {rows === null && !error && (
         <p className="panel-note" role="status">
@@ -621,12 +537,12 @@ function ActivityFeed({
           )}
         </p>
       )}
-      <div ref={feedRef} tabIndex={-1} aria-label={t('activity.title')}>
+      <div ref={feedRef} tabIndex={-1} aria-label={t('activity.title')} data-detail-list>
         {[...days]
           .sort(([, a], [, b]) => Date.parse(b[0].at) - Date.parse(a[0].at))
           .map(([day, events]) => (
             <section key={day}>
-              <h3 className="activity-day">{day}</h3>
+              <h2 className="activity-day">{day}</h2>
               <ul className="activity">
                 {events.map((event) => (
                   <ActivityRow
@@ -686,9 +602,11 @@ export function ActivityTeaser({ ctx }: { ctx: Ctx }) {
           setRows(result);
           setError(false);
         }
+        return true;
       },
       () => {
         if (generation.current === id) setError(true);
+        return false;
       },
     );
   }, [ctx.demo, seen]);
@@ -701,6 +619,7 @@ export function ActivityTeaser({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     void load();
   }, [load, ctx.data.token]);
+  useRefresh(load);
   const mark = () => {
     if (ctx.demo || seen === null || !rows?.length) return;
     const newest = Math.max(...rows.map((event) => event.id));
@@ -742,7 +661,7 @@ export function ActivityTeaser({ ctx }: { ctx: Ctx }) {
     >
       {error && <ActivityError retry={load} />}
       {shown.length ? (
-        <ul className="activity">
+        <ul className="activity" data-detail-list>
           {shown.map((event) => (
             <ActivityRow
               key={event.id}

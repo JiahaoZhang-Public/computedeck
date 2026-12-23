@@ -152,7 +152,7 @@ dialog.shortcuts {
   color: var(--fg-subtle);
   font: var(--type-caption);
 }
-@media (max-width: 599px) {
+@media not all and (min-width: 37.5em) {
   dialog.palette {
     inset: 0 0 auto;
     width: 100vw;

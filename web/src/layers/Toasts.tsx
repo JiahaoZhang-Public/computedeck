@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { t } from '../i18n';
 import { StatusShape } from '../ui/Status';
-import { handleToastKeys, listenForLayers, useModalHost } from './stack';
+import { handleToastKeys, hasLayer, listenForLayers, useModalHost } from './stack';
 
 export type ToastAction = { label: string; run: () => void; undo?: boolean };
 export type Toast = { id: number; text: string; tone: 'ok' | 'error'; action?: ToastAction };
@@ -89,7 +89,8 @@ export function Toasts({
   useEffect(() => {
     const unlisten = listenForLayers();
     handleToastKeys((event) => {
-      if (event.key === 'Escape' && items.length) {
+      // With a pane, dialog or menu open, Escape is its own; a notification has its button.
+      if (event.key === 'Escape' && items.length && !hasLayer()) {
         remove();
         return true;
       }

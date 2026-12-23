@@ -246,3 +246,18 @@ describe.each(['en', 'zh-CN'] as const)('sustained low use in %s', (language) =>
     expect(ctx.notify).not.toHaveBeenCalled();
   });
 });
+
+it('keeps the low-use and SSH warnings on the card a phone shows', async () => {
+  ctx.data.instances.find((i) => i.name === 'sd-inference')!.ssh_status = 'error';
+  await act(async () => root.render(<CloudPage ctx={ctx} />));
+  const marks = (name: string) =>
+    [...host.querySelectorAll('tbody tr')]
+      .find((row) => row.querySelector('strong')!.textContent === name)!
+      .querySelector('td .card-marks')?.textContent;
+  const low = workstation().low_use!;
+  expect(marks('dev-box')).toBe(
+    `${t('lowUse.short', { duration: lowUseDuration(low.covered_minutes) })} · 4%`,
+  );
+  expect(marks('sd-inference')).toBe(t('cloud.sshFailed'));
+  expect(marks('lab-server')).toBeUndefined();
+});

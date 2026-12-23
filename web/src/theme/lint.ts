@@ -59,7 +59,6 @@ export function checkFallback(css: string) {
     for (const [selector, theme] of [
       [':root', 'light'],
       [':root:not([data-theme="light"])', 'dark'],
-      [':root[data-theme="light"]', 'light'],
       [':root[data-theme="dark"]', 'dark'],
     ] as const) {
       const candidates = selector.includes(':not(')
@@ -71,8 +70,9 @@ export function checkFallback(css: string) {
       const values = declarations(
         candidates.find((item) => item.selector === selector)?.body ?? '',
       );
-      for (const name of Object.keys(tokens)) {
-        const source = more ? (contrastMore[name] ?? name) : name;
+      // Increased contrast declares only what it changes.
+      for (const name of Object.keys(more ? contrastMore : tokens)) {
+        const source = more ? contrastMore[name] : name;
         const expected = cssColor(tokens[source][theme]);
         if (
           values[`--${name}`] !== `var(--p-${source}-${theme})` ||

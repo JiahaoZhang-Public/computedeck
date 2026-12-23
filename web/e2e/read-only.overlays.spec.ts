@@ -26,10 +26,11 @@ test('read-only viewer reloads observations and saves views without writes', asy
   await page.goto(viewer + 'overview');
   await ready(page);
   await expect(page.locator('.example-mode:visible')).toHaveText(zh ? '只读' : 'Read-only');
-  await expect(page.locator('.demo-toggle, .attention-dismiss')).toHaveCount(0);
-  const sidebar = page.locator('.sidebar');
+  await expect(page.locator('.attention-dismiss')).toHaveCount(0);
+  // A phone has the same links in a sheet from the bottom.
   const drawer = await page.locator('.tabbar button').isVisible();
   if (drawer) await page.locator('.tabbar button').click();
+  const sidebar = page.locator(drawer ? 'dialog.more-sheet' : '.sidebar');
   const host = sidebar.getByText('Example server', { exact: true });
   await expect(host).toBeVisible();
   expect(await host.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

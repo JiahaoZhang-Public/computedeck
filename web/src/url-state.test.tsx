@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { besideMedia } from './breakpoints';
 import App from './App';
 import { Puzzle } from 'lucide-react';
 import { registerWebPlugin } from './plugins';
@@ -163,9 +164,10 @@ it('links to a failed attempt separately from the current job list', async () =>
   expect(dialog.textContent).not.toContain('What happened');
   expect(dialog.textContent).not.toContain('Next step');
   // The exit as the list shows it: in words, or the scheduler's own code for a job it ended.
-  expect(dialog.querySelector('.figures')!.textContent).toContain(exitCode(failed).text);
-  // A scheduler code, when reported, sits beside the state in the header, not in the body.
-  expect(dialog.querySelector('.drawer-code')?.textContent ?? null).toBe(failed.reason || null);
+  expect(dialog.querySelector('.drawer-panel .kv')!.textContent).toContain(exitCode(failed).text);
+  // The header is the name and its state; the id is in Details.
+  expect(dialog.querySelector('.drawer-header code')).toBeNull();
+  expect(dialog.querySelector('.drawer-panel .kv')!.textContent).toContain(failed.id);
 });
 
 it('folds the example sweep into one failed row and opens it for a linked element', async () => {
@@ -190,8 +192,9 @@ it('folds the example sweep into one failed row and opens it for a linked elemen
     `train-sweep${t('jobs.failures.times', { count: same.length })}`,
   );
   // The tab still counts jobs, not rows.
+  // Two logins provide no failure records, so 62 is what is known.
   expect(container.querySelector('.result-count')?.textContent).toBe(
-    t('jobs.resultCount', { count: 62 }),
+    t('jobs.resultCount', { count: '≥ 62' }),
   );
   // A link to an element inside the folded group opens the pane and shows the element's row.
   const linked = same[30];
@@ -206,7 +209,7 @@ it('folds the example sweep into one failed row and opens it for a linked elemen
   expect(row.dataset.detailId).toBe(linked.id);
 });
 
-it('shows a queued job reason as lead text with its code in the header', async () => {
+it('shows a queued job reason as lead text with its code in Details', async () => {
   const job = data.jobs.find((item) => item.state === 'PENDING' && item.reason)!;
   await render(`/?demo=true#/jobs?job=${encodeURIComponent(job.id)}`);
   const dialog = container.querySelector('[role="dialog"]')!;
@@ -214,10 +217,12 @@ it('shows a queued job reason as lead text with its code in the header', async (
   expect(dialog.querySelector('.callout p.lead')?.textContent).toBe(
     jobReason(job, driver)!.summary,
   );
-  expect(dialog.querySelector('.drawer-header .drawer-chips code.drawer-code')?.textContent).toBe(
-    job.reason,
-  );
-  expect(dialog.querySelector('.drawer-body code')?.textContent).not.toBe(job.reason);
+  expect(dialog.querySelector('.drawer-header code')).toBeNull();
+  const facts = [...dialog.querySelectorAll('.drawer-panel .kv > div')];
+  const reason = facts.find(
+    (fact) => fact.querySelector('dt')?.textContent === t('job.reasonCode'),
+  )!;
+  expect(reason.querySelector('dd')!.textContent).toContain(job.reason);
   expect(dialog.textContent).not.toContain('Pending reason');
 });
 
@@ -256,7 +261,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
     expect(routeParams().get('job')).toBeNull();
     expect(push).toHaveBeenCalledTimes(1);
-    // The id chip names an array; the breadcrumb always leads back to Jobs.
+    // The id chip names an array.
     expect(container.querySelector('.drawer-id')?.textContent).toContain(t('drawer.array'));
     expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(50);
     const table = container.querySelector<HTMLTableElement>('.drawer .array-elements-table')!;
@@ -298,14 +303,14 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => container.querySelector<HTMLElement>('.drawer .clickable')!.click());
     expect(routeParams().get('job')).toBe(data.jobs[0].id);
     expect(routeParams().get('array')).toBeNull();
-    expect(container.querySelector('.drawer-kind')?.textContent).toBe(`${t('nav.jobs')} ›`);
-    expect(container.querySelector('.drawer-id')?.textContent).not.toContain(t('drawer.array'));
+    expect(container.querySelector('.drawer-kind')?.textContent).toBe(t('nav.jobs'));
+    expect(container.querySelector('.drawer-id')).toBeNull();
     await act(async () => {
       window.history.back();
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
-    // The id chip names an array; the breadcrumb always leads back to Jobs.
+    // The id chip names an array.
     expect(container.querySelector('.drawer-id')?.textContent).toContain(t('drawer.array'));
     await act(async () =>
       container
@@ -396,10 +401,10 @@ it('keeps tab and navigation counts in elements when the Jobs table groups array
   expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
     `${t('status.PENDING')}1`,
   );
-  // The navigation carries no job count; the result count names the current view's elements.
-  expect(container.querySelector('a[href="#/jobs"] .badge')).toBeNull();
+  // The navigation carries no job count; the result count names the current view's elements,
+  // and for queued jobs the GPUs they ask for.
   expect(container.querySelector('.result-count')?.textContent).toBe(
-    t('jobs.resultCount.one', { count: 1 }),
+    `${t('jobs.resultCount.one', { count: 1 })} · ${t('plan.request.noModel', { count: 1 })}`,
   );
   await act(async () => setRouteParams({ state: 'running' }));
   expect(container.querySelectorAll('.jobs-table .array-row')).toHaveLength(1);
@@ -450,7 +455,9 @@ it('keeps compact element resources, waiting reasons and stale tags', async () =
   const stale = t('cloud.staleSince', { time: relativeTime(example.observed_at) });
   expect(rows[0].cells[4].textContent).toBe(jobElapsed(example.elapsed));
   // A queued element's request is muted, without a "requests" word; unknown stays a dash.
-  expect(rows[1].cells[1].querySelector('.requested')?.textContent).toBe('—');
+  expect(rows[1].cells[1].querySelector('.requested')?.textContent).toBe(
+    `— ${t('jobs.gpu.requested')}`,
+  );
   expect(rows[1].cells[1].textContent).not.toContain('requests');
   // A queued element shows the short reason label only: no raw code, no sentence, no tooltip.
   const reason = jobReason(pending, 'slurm')!;
@@ -493,7 +500,7 @@ it.each(['job.failed', 'job.started', 'job.finished', 'job.ended'])(
     vi.mocked(api).mockImplementation(async (path, ...args) =>
       path.startsWith('/events') ? [event] : original(path, ...args),
     );
-    await render('/?demo=true#/jobs');
+    await render('/?demo=true#/overview');
     const row = container.querySelector<HTMLButtonElement>('.activity-job')!;
     expect(row).not.toBeNull();
     await act(async () => row.click());
@@ -512,9 +519,9 @@ it.each(['job.failed', 'job.started', 'job.finished', 'job.ended'])(
     root = createRoot(container);
     await render('/?demo=true#/jobs?event=77');
     expect(container.querySelector('#detail-title')?.textContent).toBe(failed.name);
-    expect(vi.mocked(api).mock.calls.some(([path]) => path === '/events?id=77&demo=true')).toBe(
-      true,
-    );
+    expect(
+      vi.mocked(api).mock.calls.some(([path]) => path === '/events?id=77&demo=true&delivery=true'),
+    ).toBe(true);
     expect(vi.mocked(api).mock.calls.every(([, body]) => body === undefined)).toBe(true);
   },
 );
@@ -616,7 +623,7 @@ it('announces that copying submit flags submitted nothing', async () => {
   await render('/#/plan');
   await act(async () => container.querySelector<HTMLButtonElement>('.plan-submit button')!.click());
   expect(writeText).toHaveBeenCalledOnce();
-  expect(container.textContent).toContain(t('plan.submit.copied'));
+  expect(container.textContent).toContain(t('plan.submit.copiedAs', { name: 'bob' }));
   expect(vi.mocked(api).mock.calls.every(([, body]) => body === undefined)).toBe(true);
 });
 
@@ -924,7 +931,7 @@ it.each(['jobs?state=pending', 'cloud?q=box'])(
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
       ...media,
       media: query,
-      matches: query.includes('1200'),
+      matches: query === besideMedia,
     }));
     vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([
       {},

@@ -5,11 +5,14 @@ import { FocusView } from './Surface';
 export function ConfirmDialog({
   title,
   outcome,
+  keep,
   close,
   confirm,
 }: {
   title: string;
   outcome: string;
+  /** The way out, when "Keep" does not describe it. */
+  keep?: string;
   close: () => void;
   confirm: () => void;
 }) {
@@ -27,7 +30,7 @@ export function ConfirmDialog({
       <h2 id={id}>{title}</h2>
       <footer className="modal-footer">
         <button type="button" className="button" data-safe onClick={close}>
-          {t('layer.keep')}
+          {keep ?? t('layer.keep')}
         </button>
         <button type="button" className="button" onClick={confirm}>
           {outcome}

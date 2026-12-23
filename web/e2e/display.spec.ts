@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { wcagTags, test, expect, ready, demoNow } from './fixtures';
+import { wcagTags, test, expect, ready, textSize, demoNow } from './fixtures';
 import { withScreenshotViewport } from './screenshots';
 import { checkLayout } from './checks';
 
@@ -15,7 +15,7 @@ for (const forcedColors of ['none', 'active'] as const) {
     await expect(samples.locator('svg')).toHaveCount(48);
     const caption = samples.locator('h3.gallery-caption');
     await expect(caption).toBeVisible();
-    await expect(caption).toHaveCSS('font-size', '12px');
+    await expect(caption).toHaveCSS('font-size', await textSize(page, 12));
     const captionStart = await caption.evaluate(
       (node) =>
         node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).paddingInlineStart),

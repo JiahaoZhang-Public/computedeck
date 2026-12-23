@@ -72,7 +72,7 @@ beforeEach(() => {
         values: {},
         secrets: [],
       }));
-    else if (path === '/api/plugins/notify')
+    else if (path.startsWith('/api/plugins/notify?'))
       result = {
         channels: [channel],
         rules: [{ ...EMPTY_RULE, id: 'rule-1', name: 'Failures', channels: [channel.id] }],
@@ -170,24 +170,18 @@ it.each(['en', 'zh-CN'] as const)(
   async (locale) => {
     await open('notify', locale);
     expect(container.querySelector('.demo-banner')?.textContent).toContain(t('banner.demo'));
-    await click(button(t('notify.test')));
-    expect(container.textContent).toContain(t('toast.demoReadOnly'));
-    for (const remove of container.querySelectorAll(`button[aria-label="${t('common.remove')}"]`)) {
-      await click(remove);
-      await click(container.querySelector('.confirm-dialog .modal-footer button:last-child'));
-      expect(container.textContent).toContain(t('toast.demoReadOnly'));
+    // Example channels and rules only show what the page holds: every change is off.
+    const changes = [t('notify.test'), t('common.remove'), t('common.configure')].flatMap((name) =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].filter(
+        (item) => item.textContent === name || item.getAttribute('aria-label') === name,
+      ),
+    );
+    expect(changes.length).toBeGreaterThan(2);
+    for (const change of changes) {
+      expect(change.disabled).toBe(true);
+      await click(change);
     }
-    // Both rule and channel edits use the same real request function as the host.
-    const edits = [...container.querySelectorAll(`button[aria-label="${t('common.configure')}"]`)];
-    for (const edit of edits) {
-      await click(edit);
-      const form = container.querySelector('form.inline-editor')!;
-      await act(async () => {
-        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-      });
-      expect(form.textContent).toContain(t('toast.demoReadOnly'));
-      await click(button(t('common.cancel')));
-    }
+    expect(container.querySelector('form.inline-editor, .confirm-dialog')).toBeNull();
     expectOnlyReads();
   },
 );
@@ -230,9 +224,13 @@ it('preserves other query parameters and the route when toggling and reloading',
   expect(window.location.search).toBe('?remote=1');
   expect(window.location.hash).toBe('#/jobs');
   expect(container.querySelector('.demo-banner')).toBeNull();
-  await click(container.querySelector('input[role=switch]'));
+  await act(async () => {
+    window.location.hash = '#/settings';
+    await vi.dynamicImportSettled();
+  });
+  await click(container.querySelector('#settings-demo')!);
   expect(window.location.search).toBe('?remote=1&demo=true');
-  expect(window.location.hash).toBe('#/jobs');
+  expect(window.location.hash).toBe('#/settings');
   await act(async () => root.unmount());
   root = createRoot(container);
   await act(async () => root.render(<App />));

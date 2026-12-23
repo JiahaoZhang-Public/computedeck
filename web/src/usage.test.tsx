@@ -104,9 +104,13 @@ function breakdowns(account: Record<string, Partial<Sample>> = {}): UsageBreakdo
     account: split(account),
   };
 }
+/** A heading may go on with the period it covers. */
+const titled = (html: Element, heading: string) =>
+  [...html.querySelectorAll('h3')].find((h3) => h3.textContent?.split(' · ')[0] === heading);
+
 /** The ranked rows under the by-login or by-account heading: name, value, hatching, note. */
 function bars(html: Element, heading: string) {
-  const title = [...html.querySelectorAll('h3')].find((h3) => h3.textContent === heading);
+  const title = titled(html, heading);
   expect(title).toBeTruthy();
   return [...title!.parentElement!.nextElementSibling!.querySelectorAll('li')].map((row) => ({
     name: row.querySelector('.with-mark > span:last-child')!.textContent,
@@ -132,7 +136,7 @@ function dom(html: string) {
 }
 /** The day table under its `h3` heading ("GPU-hours" or "Estimated spend"). */
 function dayTable(html: Element, heading: string) {
-  const title = [...html.querySelectorAll('h3')].find((h3) => h3.textContent === heading);
+  const title = titled(html, heading);
   return title?.nextElementSibling?.querySelector('table') ?? null;
 }
 /** The cell of `row` under the column headed `header`: one value per cell. */
@@ -156,6 +160,25 @@ function tile(html: Element, label: string) {
   return [...html.querySelectorAll('.stat')]
     .find((stat) => stat.querySelector('.stat-label')?.textContent === label)
     ?.querySelector('.stat-value');
+}
+/** The quiet line of a currency's spend card that gives its last seven days. */
+function weekLine(html: Element, currency: string) {
+  const card = [...html.querySelectorAll('.stat')].find(
+    (stat) =>
+      stat.querySelector('.stat-label')?.textContent === `${t('usage.today')} · ${currency}`,
+  );
+  return card?.querySelector('.stat-hint .usage-line:last-child');
+}
+const inWeek = (amount: string) => t('usage.inSevenDays', { amount });
+/** A current figure in the compact row, by its label. */
+function figure(html: Element, label: string) {
+  return [...html.querySelectorAll('.figures > div')]
+    .find((item) => item.querySelector('dt')?.textContent === label)
+    ?.querySelector('dd');
+}
+/** The "now" table section under its `h3` heading. */
+function section(html: Element, title: string) {
+  return titled(html, title)?.parentElement;
 }
 function panel(html: Element, title: string) {
   return [...html.querySelectorAll('.panel')].find(
@@ -250,11 +273,12 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
   it('prints currency once, translates hourly bars, hides unrelated currencies and omits missing run information', () => {
     setLocale(locale);
     const ctx = context();
-    const html = dom(renderToStaticMarkup(<UsagePage ctx={ctx} />));
-    const spend = panel(html, t('usage.spendNow'))!;
-    // One bar list per currency, in the order of the current rates.
-    const currencies = Object.keys(ctx.data.summary.spend!.rates);
-    expect([...currencies].sort()).toEqual(['EUR', 'USD']);
+    // With the history unavailable the order is settled: nothing more is coming.
+    const html = dom(renderToStaticMarkup(<UsageHistory hours={24} ctx={ctx} notice={<p>x</p>} />));
+    const spend = section(html, t('usage.spendNow'))!;
+    // One bar list per currency; with no history yet the order is alphabetical.
+    const currencies = Object.keys(ctx.data.summary.spend!.rates).sort();
+    expect(currencies).toEqual(['EUR', 'USD']);
     const lists = [...spend.querySelectorAll('.ranked-bars')];
     expect(lists).toHaveLength(currencies.length);
     const bars = (currency: string) => lists[currencies.indexOf(currency)];
@@ -262,11 +286,9 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
       [...bars(currency).querySelectorAll('.ranked-value')].map((row) => row.textContent);
     for (const currency of ['USD', 'EUR']) {
       // The currency is printed once, in the tile label; values carry only the symbol.
-      for (const label of [t('cost.now'), t('usage.perDay')]) {
-        const value = tile(html, `${label} · ${currency}`);
-        expect(value).toBeTruthy();
-        expect(value!.textContent).not.toContain(currency);
-      }
+      const rate = figure(html, `${t('usage.spendNow')} · ${currency}`);
+      expect(rate).toBeTruthy();
+      expect(rate!.textContent).not.toContain(currency);
       expect(values(currency)).toContain(
         `${currency === 'USD' ? '≥ ' : ''}${t('usage.hourlyRate', { price: money(currency === 'USD' ? 1.04 : 0.4, currency) })}`,
       );
@@ -289,8 +311,10 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     const daily = dom(
       renderToStaticMarkup(<UsageHistory rollups={rollups()} hours={24} ctx={ctx} />),
     );
-    const labels = [...daily.querySelectorAll('.stat-label')];
-    expect(labels.length).toBeGreaterThan(0);
+    const labels = [...daily.querySelectorAll('.stat-label')].filter((label) =>
+      label.textContent!.startsWith(t('usage.today')),
+    );
+    expect(labels).toHaveLength(2);
     for (const label of labels) expect(label.textContent?.match(/USD|EUR/g)).toHaveLength(1);
     // Daily spend keeps one column per currency; the cells hold only the amount.
     const table = dayTable(daily, t('usage.estimatedSpend'))!;
@@ -427,11 +451,11 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
         renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={context()} />),
       );
       const expected = `≥ ${money(value, 'USD')}`;
-      // The USD column total and its day cell keep exact cents; so does the seven-day tile.
+      // The USD column total and its day cell keep exact cents; so does the seven-day line.
       const usd = column(dayTable(html, t('usage.estimatedSpend')), 'USD');
       expect(usd.total.textContent).toBe(expected);
       expect(usd.cells.some((cell) => cell.textContent === expected)).toBe(true);
-      expect(tile(html, t('usage.sevenDays'))?.textContent).toBe(expected);
+      expect(weekLine(html, 'USD')?.textContent).toBe(inWeek(expected));
       expect(money(value, 'USD', true)).toBe(money(value, 'USD'));
       expect(money(value, 'invalid', true)).toBe(`invalid ${value.toFixed(2)}`);
       expect(money(1.239, 'invalid', true)).toBe('invalid 1.23');
@@ -522,25 +546,29 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
         <UsageHistory rollups={selected} week={week} hours={24} ctx={context()} />,
       ),
     );
-    // One seven-day tile per currency; the partial figure itself opens its coverage gap.
+    // One seven-day line per currency; the partial line itself opens its coverage gap.
     const coverage = t('usage.coverage', { percent: 0 });
     for (const [currency, amount] of [
       ['USD', 1],
       ['EUR', 3],
     ] as const) {
-      const value = tile(html, `${t('usage.sevenDays')} · ${currency}`)!;
-      expect(value.textContent).toBe(`≥ ${money(amount, currency)}`);
+      const value = weekLine(html, currency)!;
+      const text = inWeek(`≥ ${money(amount, currency)}`);
+      expect(value.textContent).toBe(text);
       const trigger = value.querySelector('button.partial')!;
       expect(trigger.getAttribute('title')).toBe(coverage);
-      expect(trigger.getAttribute('aria-label')).toBe(`≥ ${money(amount, currency)}, ${coverage}`);
+      expect(trigger.getAttribute('aria-label')).toBe(`${text}, ${coverage}`);
       expect(value.querySelector('[role="img"]')).toBeNull();
     }
   });
 
   it('shows a quiet dash for a period without a figure and says why beneath it', () => {
     setLocale(locale);
+    // Nothing is running at a price: only the history can name a currency.
+    const ctx = context();
+    ctx.data.summary.spend = { applies: true, rates: {}, priced: 0, unpriced: [] };
     const history = (data: UsageRollups) =>
-      dom(renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={context()} />));
+      dom(renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={ctx} />));
     const stat = (html: Element, label: string) =>
       [...html.querySelectorAll('.stat')].find(
         (item) => item.querySelector('.stat-label')?.textContent === label,
@@ -552,22 +580,149 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     ];
     // First run: nothing recorded yet. The largest type must not announce that.
     let html = history({ ...rollups(), buckets: [] });
-    for (const label of [t('usage.today'), t('usage.sevenDays')])
-      expect(parts(stat(html, label))).toEqual(['—', '—', t('usage.notRecorded')]);
-    expect(html.querySelector('.stat button')).toBeNull();
+    expect(parts(stat(html, t('usage.today')))).toEqual(['—', '—', t('usage.notRecorded')]);
+    expect(parts(stat(html, t('usage.gpuHoursWeek')))).toEqual(['—', '—', t('usage.notRecorded')]);
+    expect(html.querySelector('.usage-lead button')).toBeNull();
     // Observed, with nothing priced: still no figure, and the words stay small.
     const unpriced = rollups();
     unpriced.buckets[1].groups['example:cluster-a'].spend = {};
     html = history(unpriced);
-    const week = stat(html, t('usage.sevenDays'));
-    expect(parts(week)).toEqual(['—', '—', t('usage.noSpend')]);
+    const card = stat(html, t('usage.today'));
+    expect(parts(card)).toEqual(['—', '—', t('usage.noSpend')]);
     // How much of the period was observed opens from the reason, never from the dash.
-    expect(week.querySelector('.stat-hint button.partial')!.getAttribute('title')).toBe(
+    expect(card.querySelector('.stat-hint button.partial')!.getAttribute('title')).toBe(
       t('usage.coverage', { percent: 0 }),
     );
-    // A figure needs no line beneath it.
+    // A figure has only its seven days beneath it.
     html = history(rollups());
-    expect(stat(html, `${t('usage.sevenDays')} · USD`).querySelector('.stat-hint')).toBeNull();
+    expect(stat(html, `${t('usage.today')} · USD`).querySelectorAll('.usage-line')).toHaveLength(1);
+    // Nothing today, something earlier in the week: today says why, the week keeps its figure.
+    const later = rollups();
+    later.end = new Date(end + 24 * hour).toISOString();
+    html = history(later);
+    const quiet = stat(html, `${t('usage.today')} · USD`);
+    expect(quiet.querySelector('.stat-value')!.textContent).toBe('—');
+    expect([...quiet.querySelectorAll('.usage-line')].map((line) => line.textContent)).toEqual([
+      t('usage.notRecorded'),
+      inWeek(`≥ ${money(1, 'USD')}`),
+    ]);
+  });
+
+  it('adds up every login for the week, and keeps what was not measured unknown', () => {
+    setLocale(locale);
+    const data = rollups();
+    const group = data.buckets[1].groups['example:cluster-a'];
+    data.buckets[1].groups['other'] = { ...group, gpu_hours: 5 };
+    const card = () =>
+      tile(
+        dom(renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={context()} />)),
+        t('usage.gpuHoursWeek'),
+      )!.textContent;
+    expect(card()).toBe('≥ 7');
+    group.gpu_hours = data.buckets[1].groups['other'].gpu_hours = null;
+    expect(card()).toBe('—');
+  });
+
+  it('keeps the CPU and memory averages with the tables, unknown as unknown', () => {
+    setLocale(locale);
+    const ctx = context();
+    ctx.data.summary.cpu_utilization = 44.4;
+    ctx.data.summary.memory_utilization = null;
+    const html = dom(renderToStaticMarkup(<UsageHistory hours={24} ctx={ctx} />));
+    const inTables = (label: string) =>
+      [...html.querySelectorAll('.usage-history .figures > div')]
+        .find((item) => item.querySelector('dt')?.textContent === label)
+        ?.querySelector('dd')?.textContent;
+    expect(inTables(t('usage.cpu'))).toBe('44%');
+    expect(inTables(t('usage.memory'))).toBe('—');
+  });
+
+  it('shows no figure whose order is unknown while the history loads', () => {
+    setLocale(locale);
+    const html = dom(renderToStaticMarkup(<UsageHistory hours={24} ctx={context()} />));
+    expect(html.querySelector('.usage-lead')!.getAttribute('aria-busy')).toBe('true');
+    // One placeholder per card, named without a currency: two currencies and GPU-hours.
+    expect(
+      [...html.querySelectorAll('.usage-lead .stat-label')].map((label) => label.textContent),
+    ).toEqual([t('usage.today'), t('usage.today'), t('usage.gpuHoursWeek')]);
+    for (const value of html.querySelectorAll('.usage-lead .stat-value')) {
+      expect(value.textContent).toBe('');
+      expect(value.querySelector('.data-skeleton')).not.toBeNull();
+    }
+    expect(html.querySelector('.usage-now')!.textContent).not.toMatch(/USD|EUR|\$|€/);
+    expect(figure(html, t('usage.nowGpus'))!.textContent).not.toBe('');
+    // A failed history settles it: dashes, and nothing left waiting.
+    const failed = dom(
+      renderToStaticMarkup(<UsageHistory hours={24} ctx={context()} notice={<p>x</p>} />),
+    );
+    expect(failed.querySelector('.usage-wait')).toBeNull();
+    expect(tile(failed, t('usage.gpuHoursWeek'))!.textContent).toBe('—');
+  });
+
+  it('orders every currency list the same way: most spent in seven days first', () => {
+    setLocale(locale);
+    // USD was spent less than EUR in this history, so EUR leads despite the alphabet or rates.
+    const html = dom(
+      renderToStaticMarkup(<UsageHistory rollups={rollups()} hours={24} ctx={context()} />),
+    );
+    const flipped = rollups();
+    flipped.buckets[1].groups['example:cluster-a'].spend = { USD: 3, EUR: 1 };
+    const other = dom(
+      renderToStaticMarkup(<UsageHistory rollups={flipped} hours={24} ctx={context()} />),
+    );
+    for (const [page, order] of [
+      [html, ['EUR', 'USD']],
+      [other, ['USD', 'EUR']],
+    ] as const) {
+      const last = (nodes: Iterable<Element>) =>
+        [...nodes].map((node) => node.textContent!.split(' · ').at(-1));
+      expect(last(page.querySelectorAll('.usage-lead .stat-label')).slice(0, 2)).toEqual(order);
+      expect(
+        last(
+          [...page.querySelectorAll('.usage-now dt')].filter((dt) =>
+            dt.textContent!.startsWith(t('usage.spendNow')),
+          ),
+        ),
+      ).toEqual(order);
+      const heads = dayTable(page, t('usage.estimatedSpend'))!.querySelectorAll('thead th');
+      expect(last(heads).slice(1)).toEqual(order);
+    }
+  });
+
+  it('leads with GPU use, without money, when nothing has a price', () => {
+    setLocale(locale);
+    const ctx = context();
+    ctx.data.summary.spend = { applies: false, rates: {}, priced: 0, unpriced: [] };
+    const data = rollups();
+    data.buckets[1].groups['example:cluster-a'].spend = {};
+    const html = dom(renderToStaticMarkup(<UsageHistory rollups={data} hours={24} ctx={ctx} />));
+    expect(
+      [...html.querySelectorAll('.usage-lead .stat-label')].map((label) => label.textContent),
+    ).toEqual([t('usage.gpuHoursWeek'), t('usage.nowGpus'), t('chart.utilization')]);
+    expect(html.querySelector('.usage-now')).toBeNull();
+    expect(html.textContent).not.toContain(t('usage.spendNow'));
+    expect(html.textContent).not.toContain(t('usage.estimatedSpend'));
+  });
+
+  it('says what will appear and offers to add a source when nothing is connected', async () => {
+    setLocale(locale);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const ctx = context();
+    ctx.data.sources = [];
+    ctx.data.instances = [];
+    ctx.configure = vi.fn();
+    const host = document.createElement('div'),
+      root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePage ctx={ctx} />));
+      expect(host.textContent).toContain(t('usage.empty'));
+      expect(host.querySelector('.stat')).toBeNull();
+      expect(api).not.toHaveBeenCalled();
+      await act(async () => host.querySelector('button')!.click());
+      expect(ctx.configure).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it('ranks GPU-hours by login for the range, with spend where a price was observed', () => {
@@ -602,7 +757,9 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     const plain = dom(
       renderToStaticMarkup(<UsageHistory rollups={rollups()} hours={1} ctx={ctx} />),
     );
-    expect(plain.textContent).not.toContain(t('usage.byLogin'));
+    expect([...plain.querySelectorAll('h3')].map((h3) => h3.textContent)).not.toContain(
+      t('usage.byLogin'),
+    );
   });
 
   it('reads a range recorded before logins were as not recorded, and a partly recorded one as a lower bound', () => {
@@ -614,9 +771,7 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
         <UsageHistory rollups={rollups()} breakdowns={empty} hours={1} ctx={ctx} />,
       ),
     );
-    const title = [...html.querySelectorAll('h3')].find(
-      (h3) => h3.textContent === t('usage.byLogin'),
-    )!;
+    const title = titled(html, t('usage.byLogin'))!;
     expect(title.parentElement!.nextElementSibling!.textContent).toBe(t('usage.notRecorded'));
     // The same hour inside a two-hour range: the first hour has no login samples.
     const data = breakdowns();
@@ -694,7 +849,8 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     try {
       await act(async () => root.render(<UsagePage ctx={context()} />));
       const section = panel(host, t('usage.overRange'))!;
-      // The switch is in the heading of the panel whose tables, bars and chart follow it.
+      const tables = host.querySelector('details')!;
+      // The switch is in the heading of the chart's panel; the daily tables follow it, closed.
       expect(
         [...section.querySelectorAll('.panel-header [role="tab"]')].map((tab) => tab.textContent),
       ).toEqual([t('chart.range.day'), t('chart.range.week'), t('usage.month')]);
@@ -702,11 +858,12 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
         t('chart.range.week'),
       );
       for (const heading of [t('usage.gpuHours'), t('usage.byLogin'), t('usage.estimatedSpend')])
-        expect([...section.querySelectorAll('h3')].map((h3) => h3.textContent)).toContain(heading);
+        expect(titled(tables, heading)?.textContent).toBe(`${heading} · ${t('chart.range.week')}`);
+      expect(tables.open).toBe(false);
       expect(section.querySelector('.usage-trend')).not.toBeNull();
       // Today and the last seven days name their own periods and sit before that panel.
-      for (const label of [t('usage.today'), t('usage.sevenDays')]) {
-        const value = tile(host, `${label} · USD`)!;
+      for (const label of [`${t('usage.today')} · USD`, t('usage.gpuHoursWeek')]) {
+        const value = tile(host, label)!;
         expect(section.contains(value)).toBe(false);
         expect(
           value.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -775,11 +932,13 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     ctx.data.summary.groups['example:cluster-a'].allocated = 123;
     const pod = ctx.data.instances.find((item) => item.name === 'sd-inference')!;
     const source = ctx.data.sources.find((item) => item.id === pod.source_id)!;
-    let html = dom(renderToStaticMarkup(<UsagePage ctx={ctx} />));
+    const render = () =>
+      dom(renderToStaticMarkup(<UsageHistory hours={24} ctx={ctx} notice={<p>x</p>} />));
+    let html = render();
     expect(html.textContent).toContain('123');
     expect(html.textContent).toContain(t('usage.spendNow'));
     // Unpriced instances keep every current rate a lower bound, currency by currency.
-    expect(tile(html, `${t('cost.now')} · EUR`)?.textContent).toBe(
+    expect(figure(html, `${t('usage.spendNow')} · EUR`)?.textContent).toBe(
       `≥ ${t('usage.hourlyRate', { price: money(0.4, 'EUR', true) })}`,
     );
     expect(Object.keys(ctx.data.summary.groups).sort()).toEqual(
@@ -796,8 +955,6 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
     expect(html.textContent).not.toContain(locale === 'en' ? 'Instance prices' : '实例单价');
     const costRow = () => html.querySelector(`tbody tr[data-detail-id="${pod.id}"]`);
     expect(costRow()?.querySelector('strong')?.textContent).toBe(pod.name);
-    // The projection is labelled by its tile, and stays a lower bound.
-    expect(tile(html, `${t('usage.perDay')} · USD`)?.textContent).toBe(`≥ ${money(24.96, 'USD')}`);
     source.enabled = false;
     html = dom(renderToStaticMarkup(<UsagePage ctx={ctx} />));
     expect(html.querySelectorAll('table tbody tr').length).toBeGreaterThan(0);
@@ -869,14 +1026,14 @@ describe.each(['en', 'zh-CN'] as const)('usage and cost in %s', (locale) => {
       expect(window.location.hash).toContain('range=30d');
       await act(async () => resolveOld({ points: [], rollups: rollups() }));
       expect(host.textContent).toContain(t('chart.failed'));
-      expect(host.querySelector('.usage-history')).toBeNull();
+      expect(host.querySelector('.usage-trend')).toBeNull();
       vi.mocked(api).mockResolvedValue({ points: [], rollups: rollups() });
       await act(async () =>
         [...host.querySelectorAll('button')]
           .find((button) => button.textContent === t('usage.retry'))!
           .click(),
       );
-      expect(host.querySelector('.usage-history')).not.toBeNull();
+      expect(host.querySelector('.usage-trend')).not.toBeNull();
       await act(async () => setRouteParams({ range: '24h' }));
       expect(host.querySelector('[aria-selected="true"]')?.textContent).toBe(t('chart.range.day'));
       expect(vi.mocked(api).mock.calls.some(([path]) => path.includes('hours=24&rollup=1'))).toBe(

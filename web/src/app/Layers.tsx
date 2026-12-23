@@ -14,7 +14,9 @@ import { ArrayDetail, InstanceDetail, JobDetail, SSHConfigView } from '../pages/
 import { Status } from '../ui';
 import { ContextPanel, FocusView } from '../layers/Surface';
 import { routeParams } from '../useRouteParam';
-import { replaceLayer, detailValues, stepVisibleDetail } from '../layers/routes';
+import { replaceLayer, detailValues } from '../layers/routes';
+import { Stepper } from '../layers/Stepper';
+import { findSteps } from '../layers/step';
 import { where } from '../pages/util';
 import { errorText, t } from '../i18n';
 import { api } from '../api';
@@ -93,10 +95,35 @@ export function Layers({
     navigate,
   } = ctx;
   const params = routeParams();
-  const returnToRow = () =>
-    [...document.querySelectorAll<HTMLElement>('main [data-detail-key]')].find(
-      (row) => params.get(row.dataset.detailKey!) === row.dataset.detailId,
-    ) ?? null;
+  const key = ['job', 'failure', 'instance', 'array', 'event'].find((key) => params.get(key));
+  const at = key ? { key, id: params.get(key)! } : null;
+  const element = detail?.kind === 'job' && detail.item.array_id ? detail.item : null;
+  // An array's elements, for stepping where no list on the page shows them.
+  const siblings =
+    element && data
+      ? listedJobs(data)
+          .jobs.filter(
+            (job) => job.cluster_id === element.cluster_id && job.array_id === element.array_id,
+          )
+          .map((job) => ({ key: 'job', id: job.id }))
+      : undefined;
+  const returnToRow = () => {
+    if (!at) return null;
+    const { steps, index } = findSteps(at, siblings);
+    return steps[index]?.row ?? null;
+  };
+  // J and K: along a list inside the pane while the focus is in it, else along the page's list.
+  const onStep = (direction: number, from: Element) => {
+    const list = from.closest('.drawer [data-detail-list]');
+    if (!list) {
+      document.querySelector<HTMLElement>(`.drawer [data-step="${direction}"]`)?.click();
+      return;
+    }
+    const rows = [...list.querySelectorAll<HTMLElement>('[data-detail-key][tabindex]')];
+    const next = rows[rows.indexOf(from as HTMLElement) + direction];
+    next?.focus();
+    next?.scrollIntoView?.({ block: 'nearest' });
+  };
   const detailCtx = data ? { ...ctx, data } : null;
   const offline =
     ctx.disconnected && data ? (
@@ -125,6 +152,7 @@ export function Layers({
           close={() => setHealthOpen(false)}
           nodes={nodes}
           server={remote ? serverName : undefined}
+          tools={ctx.tools}
           configure={(source) => {
             // Example data answers with why nothing opens; the panel stays for that.
             if (!demo) setHealthOpen(false);
@@ -157,18 +185,27 @@ export function Layers({
         <ContextPanel
           labelledBy="detail-title"
           close={closeDetail}
-          onStep={stepVisibleDetail}
+          onStep={onStep}
           returnFocus={returnToRow}
         >
           <header className="drawer-header">
-            <div>
-              {/* Breadcrumb: where the item lives; then the name with its state; then its ids. */}
-              <span className="drawer-kind">
-                {detail.kind === 'instance' ? t('nav.cloud') : t('nav.jobs')}
-                <span aria-hidden="true"> ›</span>
-              </span>
-              <div className="drawer-title">
-                <h2 id="detail-title">{detail.item.name}</h2>
+            {/* One column no wider than the header leaves it: the kind gives way first. */}
+            <div style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+              {/* What it is; then the name with its state; then its ids. */}
+              <div className="drawer-title" style={{ alignItems: 'center' }}>
+                <span className="drawer-kind truncate" style={{ minWidth: 0 }}>
+                  {detail.kind === 'instance' ? t('nav.cloud') : t('nav.jobs')}
+                </span>
+                {at && <Stepper at={at} siblings={siblings} />}
+              </div>
+              {/* A long state goes under the name rather than widening the header. */}
+              <div className="drawer-title" style={{ flexWrap: 'wrap' }}>
+                <h2 id="detail-title">
+                  {detail.item.name}
+                  {'array_index' in detail.item && detail.item.array_index && (
+                    <span className="muted"> [{detail.item.array_index}]</span>
+                  )}
+                </h2>
                 {detail.kind !== 'array' &&
                   (ctx.disconnected ||
                   (detail.kind === 'job' &&
@@ -182,28 +219,23 @@ export function Layers({
                     <Status state={detail.item.state} />
                   ))}
               </div>
-              <div className="drawer-chips">
-                {(() => {
-                  const id =
-                    detail.kind === 'array'
-                      ? `${t('drawer.array')} · ${detail.item.id}`
-                      : detail.item.id;
-                  // Each chip stays on one line; the full value is its tooltip and in Details.
-                  return (
-                    <code className="drawer-id" title={id}>
-                      {id}
-                    </code>
-                  );
-                })()}
-                {/* The scheduler's own code, beside the id it belongs to. */}
-                {detail.kind === 'job' &&
-                  detail.item.reason &&
-                  !/^none$/i.test(detail.item.reason) && (
-                    <code className="drawer-code" title={detail.item.reason}>
-                      {detail.item.reason}
-                    </code>
-                  )}
-              </div>
+              {/* A job's ids are in its Details tab; the others have no tabs for theirs. */}
+              {detail.kind !== 'job' && (
+                <div className="drawer-chips">
+                  {(() => {
+                    const id =
+                      detail.kind === 'array'
+                        ? `${t('drawer.array')} · ${detail.item.id}`
+                        : detail.item.id;
+                    // The chip stays on one line; its tooltip has the full value.
+                    return (
+                      <code className="drawer-id" title={id}>
+                        {id}
+                      </code>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
             <button className="icon-button" aria-label={t('common.close')} onClick={closeDetail}>
               <X size={16} />

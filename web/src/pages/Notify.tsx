@@ -2,7 +2,7 @@ import { ClockText } from '../data/ClockText';
 import { useConfirm } from '../layers/useConfirm';
 import { useCallback, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Pencil, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import { useVisibleInterval } from '../useVisibleInterval';
 import { errorText, formatMessage, localized, t } from '../i18n';
@@ -16,6 +16,8 @@ import { SettingInput } from '../SettingInput';
 import { routeHash } from '../routes';
 import { Empty, Panel, Status } from '../ui';
 import type { Ctx } from './shared';
+import { ToolsPending } from './ToolsPending';
+import { useRefresh } from '../refresh';
 
 const BASE = '/plugins/notify';
 const EVENT_LABELS: Record<string, MessageKey> = {
@@ -391,6 +393,7 @@ function RuleEditor({
 export function NotifyPage({ ctx }: { ctx: Ctx }) {
   const [confirm, confirmation] = useConfirm();
   const [state, setState] = useState<NotifyState | null>(null);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<
     { kind: 'channel'; item?: Channel } | { kind: 'rule'; item?: Rule } | null
@@ -399,19 +402,25 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
 
   const load = useCallback(
     () =>
-      api<NotifyState>(BASE)
+      api<NotifyState>(`${BASE}?demo=${ctx.demo}`)
         .then((next) => {
           setState(next);
           setError(null);
+          return true;
         })
-        .catch((reason) => setError(errorText(reason, 'error.service'))),
-    [],
+        .catch((reason) => {
+          setError(errorText(reason, 'error.service'));
+          return false;
+        }),
+    [ctx.demo],
   );
   const poll = useCallback(() => {
     if (tool?.enabled) return load();
   }, [tool?.enabled, load]);
   useVisibleInterval(poll, 30000);
+  useRefresh(poll);
 
+  if (ctx.toolsPending) return <ToolsPending ctx={ctx} />;
   if (!tool?.enabled)
     return (
       <Panel>
@@ -442,6 +451,14 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
       ctx.notify(errorText(reason, 'error.save'), 'error');
     }
   }
+  async function stop(id: string) {
+    try {
+      await api(`${BASE}/watches/${encodeURIComponent(id)}`, {}, 'DELETE');
+      await load();
+    } catch (reason) {
+      ctx.notify(errorText(reason, 'error.save'), 'error');
+    }
+  }
   async function test(channel: Channel) {
     try {
       await api(`${BASE}/channels/${encodeURIComponent(channel.id)}/test`, {});
@@ -451,6 +468,26 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
     }
     await load();
   }
+  /** The rule most people want: one message for each of their jobs that fails. */
+  async function tellFailures(channels: string[]) {
+    setAdding(true);
+    try {
+      await api(`${BASE}/rules`, { ...EMPTY_RULE, name: t('notify.failedJobs'), channels });
+      // A channel added here comes with a test, which the system may have hidden.
+      ctx.notify(t(state!.channels.length ? 'notify.failuresOn' : 'watch.tested'));
+    } catch (reason) {
+      ctx.notify(errorText(reason, 'error.save'), 'error');
+    }
+    await load();
+    setAdding(false);
+  }
+  const fixed = ctx.demo || ctx.readOnly;
+  // Without a channel yet, messages can still show on the computer the service runs on.
+  const ready = state.channels.length
+    ? state.channels.map((channel) => channel.id)
+    : !ctx.remote && state.kinds.some((item) => item.kind === 'desktop')
+      ? ['desktop']
+      : null;
   const kindLabel = (kind: string) =>
     localized(state.kinds.find((item) => item.kind === kind)?.label) || kind;
   const channelName = (id: string) => state.channels.find((item) => item.id === id)?.name ?? id;
@@ -458,12 +495,39 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {confirmation}
+      {!!state.watches?.length && (
+        <Panel title={t('watch.title')}>
+          <ul className="rows">
+            {state.watches.map((watch) => (
+              <li key={watch.id}>
+                <div className="grow">
+                  <strong>{watch.name}</strong>
+                  <span className="sub">
+                    <span className="mono">{watch.job}</span>
+                    {' → '}
+                    {watch.channels.map(channelName).join(t('common.listSeparator'))}
+                  </span>
+                </div>
+                <button
+                  className="icon-button"
+                  disabled={fixed}
+                  aria-label={t('watch.stopNamed', { name: watch.name })}
+                  title={t('watch.stop')}
+                  onClick={() => void stop(watch.id)}
+                >
+                  <X size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
       <Panel
         title={t('notify.rules')}
         actions={
           <button
             className="button small"
-            disabled={!state.channels.length || ctx.demo || ctx.readOnly}
+            disabled={!state.channels.length || fixed}
             onClick={() => setEditing({ kind: 'rule' })}
           >
             {t('notify.addRule')}
@@ -503,32 +567,43 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                     {rule.channels.map(channelName).join(', ')}
                   </span>
                 </div>
-                <button
-                  className="icon-button"
-                  disabled={ctx.readOnly}
-                  aria-label={t('common.configure')}
-                  onClick={() => setEditing({ kind: 'rule', item: rule })}
-                >
-                  <Pencil size={13} />
-                </button>
-                <button
-                  className="icon-button"
-                  disabled={ctx.readOnly}
-                  aria-label={t('common.remove')}
-                  onClick={() =>
-                    void remove(`${BASE}/rules/${encodeURIComponent(rule.id)}`, rule.name)
-                  }
-                >
-                  <Trash2 size={13} />
-                </button>
+                <div className="row-actions">
+                  <button
+                    className="icon-button"
+                    disabled={fixed}
+                    aria-label={t('common.configure')}
+                    onClick={() => setEditing({ kind: 'rule', item: rule })}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    className="icon-button"
+                    disabled={fixed}
+                    aria-label={t('common.remove')}
+                    onClick={() =>
+                      void remove(`${BASE}/rules/${encodeURIComponent(rule.id)}`, rule.name)
+                    }
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
         ) : (
           editing?.kind !== 'rule' && (
-            <p className="panel-note">
-              {state.channels.length ? t('notify.noRules') : t('notify.channelFirst')}
-            </p>
+            <div className="panel-note notify-start">
+              <p>{t(ready ? 'notify.noRules' : 'notify.channelFirst')}</p>
+              {ready && !fixed && (
+                <button
+                  className="button primary"
+                  disabled={adding}
+                  onClick={() => void tellFailures(ready)}
+                >
+                  {t('notify.tellFailures')}
+                </button>
+              )}
+            </div>
           )
         )}
       </Panel>
@@ -537,7 +612,7 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
         actions={
           <button
             className="button small"
-            disabled={ctx.demo || ctx.readOnly}
+            disabled={fixed}
             onClick={() => setEditing({ kind: 'channel' })}
           >
             {t('notify.addChannel')}
@@ -554,31 +629,45 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                 <div className="grow">
                   <strong>{channel.name}</strong>
                   <span className="sub">
-                    {kindLabel(channel.kind)} ·{' '}
-                    <span className="mono">{channelSummary(channel)}</span>
+                    {kindLabel(channel.kind)}
+                    {channelSummary(channel) && (
+                      <>
+                        {' · '}
+                        <span className="mono">{channelSummary(channel)}</span>
+                      </>
+                    )}
                   </span>
                 </div>
-                <button className="button small" onClick={() => void test(channel)}>
-                  {t('notify.test')}
-                </button>
-                <button
-                  className="icon-button"
-                  disabled={ctx.readOnly}
-                  aria-label={t('common.configure')}
-                  onClick={() => setEditing({ kind: 'channel', item: channel })}
-                >
-                  <Pencil size={13} />
-                </button>
-                <button
-                  className="icon-button"
-                  disabled={ctx.readOnly}
-                  aria-label={t('common.remove')}
-                  onClick={() =>
-                    void remove(`${BASE}/channels/${encodeURIComponent(channel.id)}`, channel.name)
-                  }
-                >
-                  <Trash2 size={13} />
-                </button>
+                <div className="row-actions">
+                  <button
+                    className="button small"
+                    disabled={fixed}
+                    onClick={() => void test(channel)}
+                  >
+                    {t('notify.test')}
+                  </button>
+                  <button
+                    className="icon-button"
+                    disabled={fixed}
+                    aria-label={t('common.configure')}
+                    onClick={() => setEditing({ kind: 'channel', item: channel })}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    className="icon-button"
+                    disabled={fixed}
+                    aria-label={t('common.remove')}
+                    onClick={() =>
+                      void remove(
+                        `${BASE}/channels/${encodeURIComponent(channel.id)}`,
+                        channel.name,
+                      )
+                    }
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -589,11 +678,11 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
       <Panel title={t('notify.log')}>
         {state.log.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-on-phone meta-on-phone">
               <thead>
                 <tr>
-                  <th>{t('notify.col.when')}</th>
                   <th>{t('notify.col.message')}</th>
+                  <th>{t('notify.col.when')}</th>
                   <th>{t('notify.col.where')}</th>
                   <th>{t('clusters.col.state')}</th>
                 </tr>
@@ -601,11 +690,8 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
               <tbody>
                 {state.log.map((row) => (
                   <tr key={row.id}>
-                    <td className="nowrap">
-                      <ClockText>{() => relativeTime(row.at)}</ClockText>
-                    </td>
                     <td className="wrap">
-                      {row.subject ?? '—'}
+                      <strong>{row.subject ?? '—'}</strong>
                       {row.count &&
                       row.channel &&
                       row.status !== 'grouped' &&
@@ -617,8 +703,13 @@ export function NotifyPage({ ctx }: { ctx: Ctx }) {
                         {row.notes?.length ? ` · ${row.notes.join(', ')}` : ''}
                       </span>
                     </td>
-                    <td>{row.channel_name ?? row.channel ?? '—'}</td>
-                    <td className="wrap">
+                    <td className="nowrap" data-label={t('notify.col.when')}>
+                      <ClockText>{() => relativeTime(row.at)}</ClockText>
+                    </td>
+                    <td data-label={t('notify.col.where')}>
+                      {row.channel_name ?? row.channel ?? '—'}
+                    </td>
+                    <td className="wrap" data-label={t('clusters.col.state')}>
                       <Status
                         state={STATUS[row.status] ?? 'unknown'}
                         label={

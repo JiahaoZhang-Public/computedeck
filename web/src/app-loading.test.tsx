@@ -172,6 +172,17 @@ it('does not let a late server preference replace a device selection', async () 
   expect(window.localStorage.getItem('computedeck.locale')).toBe('zh-CN');
 });
 
+it('keeps the language of the browser while nobody chose one for the server', async () => {
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
+  // Left by an earlier version, which took the server's default for a choice.
+  window.localStorage.setItem('computedeck.serverLocale', 'en');
+  mockDashboard(Promise.resolve({ language: 'en', language_set: false }));
+  await render(<App />);
+  expect(document.documentElement.lang).toBe('zh-CN');
+  expect(window.localStorage.getItem('computedeck.serverLocale')).toBe('zh-CN');
+  expect(window.localStorage.getItem('computedeck.locale')).toBeNull();
+});
+
 it('remembers the server language for startup, then follows a changed server default', async () => {
   mockDashboard(Promise.resolve({ language: 'zh-CN' }));
   await render(<App />);
@@ -221,7 +232,6 @@ it('loads a read-only snapshot on an inactive desktop and refreshes without coll
   mockDashboard();
   await render(<App />);
   expect(container.querySelector('main')?.getAttribute('aria-busy')).toBe('false');
-  expect(container.querySelector('.demo-toggle')).toBeNull();
   expect(container.querySelector('.topbar .example-mode')?.textContent).toBe(
     i18n.t('viewer.label'),
   );

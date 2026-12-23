@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { goKeys } from './app/nav';
-import { stepVisibleDetail } from './layers/routes';
+import { showRow } from './focusPlace';
 import { fieldKey, hasLayer, hasModalLayer } from './layers/stack';
 import type { CorePage } from './routes';
 import { readKeyShortcuts, SHORTCUTS_EVENT } from './theme/preferences';
@@ -28,8 +28,6 @@ export function useKeyShortcuts() {
 }
 
 export interface ShortcutActions {
-  /** The palette is opening: keys typed now are meant for its field, not for the page. */
-  suspended?: boolean;
   /** Cmd/Ctrl+K: open the palette, or close it when it is open. */
   togglePalette: () => void;
   /** "/": the page's own search field, when it has one. */
@@ -44,12 +42,16 @@ export interface ShortcutActions {
 const SEQUENCE_MS = 1500;
 
 /** Rows a list opens with Enter, in reading order, leaving out the open pane's own lists. */
-function listRows() {
+export function listRows() {
   return [
     ...document.querySelectorAll<HTMLElement>(
-      'main :is([data-detail-key], tr.clickable)[tabindex]',
+      'main :is(:is([data-detail-key], tr.clickable)[tabindex], .event-row:is(button, a, summary), .attention-open)',
     ),
-  ].filter((row) => !row.closest('.drawer') && row.getClientRects().length > 0);
+  ].filter(
+    (row) =>
+      !row.closest('.drawer, details:not([open]) > :not(summary)') &&
+      row.getClientRects().length > 0,
+  );
 }
 function stepRow(direction: number) {
   const rows = listRows();
@@ -58,7 +60,7 @@ function stepRow(direction: number) {
   const next = rows[at < 0 ? (direction > 0 ? 0 : rows.length - 1) : at + direction];
   if (next) {
     next.focus();
-    next.scrollIntoView?.({ block: 'nearest' });
+    showRow(next);
   }
   return true;
 }
@@ -82,7 +84,7 @@ export function useShortcuts(actions: ShortcutActions) {
         act.togglePalette();
         return;
       }
-      if (act.suspended || fieldKey(event) || hasModalLayer() || !readKeyShortcuts()) return;
+      if (fieldKey(event) || hasModalLayer() || !readKeyShortcuts()) return;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       // Shift with a letter is another key; "?" itself needs Shift on most keyboards.
       if (event.shiftKey && /^[a-z]$/.test(key)) return;
@@ -99,8 +101,9 @@ export function useShortcuts(actions: ShortcutActions) {
       else if (key === '[') act.toggleSidebar();
       else if (key === 'j' || key === 'k') {
         const direction = key === 'j' ? 1 : -1;
-        // With a pane open the keys step what it shows, as they do inside the pane.
-        if (document.querySelector('.context-panel')) stepVisibleDetail(direction);
+        // With a pane open the keys step what it shows: the same as its own two buttons.
+        if (document.querySelector('.context-panel'))
+          document.querySelector<HTMLElement>(`.context-panel [data-step="${direction}"]`)?.click();
         else if (hasLayer() || !stepRow(direction)) return;
       } else return;
       event.preventDefault();

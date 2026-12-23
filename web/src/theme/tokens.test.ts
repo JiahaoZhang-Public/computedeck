@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import map from './compat-map.json';
-import { tokens } from './tokens';
+import { contrastMore, tokens } from './tokens';
 import {
   blocks,
   checkFallback,
@@ -14,10 +14,10 @@ const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 it('checks all fallback contexts, including explicit themes and contrast-more', () => {
   expect(() => checkFallback(css)).not.toThrow();
   const start = css.indexOf('@supports not');
-  // Every declaration in all eight fallback contexts must be present and correct.
+  // Every declaration in all six fallback contexts must be present and correct.
   const end = css.indexOf('@media (forced-colors:', start);
   const matches = [...css.slice(start, end).matchAll(/--[\w-]+: var\(--p-[^;]+;/g)];
-  expect(matches).toHaveLength(Object.keys(tokens).length * 8);
+  expect(matches).toHaveLength((Object.keys(tokens).length + Object.keys(contrastMore).length) * 3);
   for (const match of matches) {
     const index = start + match.index;
     const prefix = css.slice(0, index);

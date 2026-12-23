@@ -4,13 +4,29 @@ import { X } from 'lucide-react';
 import { dateTime, relativeTime } from './domain';
 import { t } from './i18n';
 import { groupsOf, sourceLabel } from './groups';
-import { collectionOverdue, computeHealth, nextAttemptText } from './health';
+import {
+  attentionCause,
+  attentionText,
+  collectionOverdue,
+  computeHealth,
+  nextAttemptText,
+} from './health';
+import { routeHash } from './routes';
 import { Status } from './ui';
 import { NextStepLine } from './ui/NextStepLine';
 import { sourceFailure } from './sourceHelp';
 import { Popover } from './layers/Popover';
 import { captureOpener } from './layers/stack';
-import type { CollectionNode, Dashboard, Source } from './types';
+import type { Attention, CollectionNode, Dashboard, Source } from './types';
+
+/** Where an item that no source row stands for is looked into. */
+function attentionLink({ action, subject }: Attention) {
+  if (action === 'diagnose')
+    return `${routeHash('sources')}?source=${encodeURIComponent(subject.id)}`;
+  if (action === 'instance')
+    return `${routeHash('cloud')}?instance=${encodeURIComponent(subject.id)}`;
+  return routeHash(action === 'health' ? 'overview' : action);
+}
 
 /** What failed, then what to do; the remote's own words stay one click away. */
 function Failure({
@@ -49,6 +65,7 @@ export function HealthPanel({
   addSource,
   nodes,
   server,
+  tools = [],
   configure,
 }: {
   state: ReturnType<typeof computeHealth>;
@@ -61,6 +78,8 @@ export function HealthPanel({
   nodes?: CollectionNode[];
   /** The service's machine, when this page is open on another one. */
   server?: string;
+  /** The tools' names, for an item about one of them. */
+  tools?: Parameters<typeof attentionText>[1];
   configure?: (source: Source) => void;
 }) {
   const [anchor] = useState(() => captureOpener() ?? document.body);
@@ -74,6 +93,16 @@ export function HealthPanel({
     .filter((row) => !calm(row.state))
     .sort((a, b) => rank(a.state) - rank(b.state));
   const fine = state.rows.filter((row) => calm(row.state));
+  // Everything counted is listed: a troubled source by its own row, the rest here.
+  const others = state.count
+    ? (data?.attention ?? []).filter(
+        (item) =>
+          !item.muted &&
+          !(
+            item.subject.kind === 'source' && troubled.some((r) => r.source.id === item.subject.id)
+          ),
+      )
+    : [];
   const sourceRow = ({ source, state: sourceStatus, collecting }: (typeof state.rows)[number]) => (
     <div className="health-row" key={source.id}>
       <div className="health-row-heading">
@@ -157,25 +186,27 @@ export function HealthPanel({
           <X size={16} />
         </button>
         <h2 id="health-title">{t('health.title')}</h2>
+        {/* The count is on the button that opened this; here are the things it counts. */}
         <p>
-          {/* The count is the Needs attention list; this panel is the sources behind it. */}
-          {state.count > 0 && !state.faults.length ? (
-            <>
-              <a className="link" href="#/overview" onClick={close}>
-                {state.label}
-              </a>
-              {' · '}
-              <ClockText>{() => (data?.as_of ? relativeTime(data.as_of) : state.age)}</ClockText>
-            </>
-          ) : (
-            <ClockText>
-              {() => {
-                const age = data?.as_of ? relativeTime(data.as_of) : state.age;
-                return state.label === age ? age : t('health.withAge', { label: state.label, age });
-              }}
-            </ClockText>
-          )}
+          <ClockText>
+            {() => {
+              if (!data?.as_of) return state.age;
+              const age = relativeTime(data.as_of);
+              const oldest = t('health.oldest', { time: age });
+              return state.count > 0 || state.label === age
+                ? oldest
+                : t('health.withAge', { label: state.label, age: oldest });
+            }}
+          </ClockText>
         </p>
+        {others.map((item) => (
+          <div className="health-row counted" key={item.key}>
+            <a href={attentionLink(item)} onClick={close}>
+              {attentionText(item, tools)}
+            </a>
+            <p>{data && attentionCause(item, data)}</p>
+          </div>
+        ))}
         {state.faults.map((fault) => (
           <div className="health-row" key={fault.id}>
             <strong>{fault.title}</strong>

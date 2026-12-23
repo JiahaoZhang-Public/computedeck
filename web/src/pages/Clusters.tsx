@@ -74,7 +74,18 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="cluster-cards">
         {visible.map((item) => {
-          const { nodes, state, scoped: mine } = groupSummary(data, item);
+          const { nodes, state, stateLabel, scoped: mine } = groupSummary(data, item);
+          // No usable GPU is not "0 free": say what holds them back.
+          const unusable = nodes.nodes > 0 && nodes.usable === 0 && !nodes.on_demand;
+          const why = unusable
+            ? [
+                ...new Set(
+                  uniqueNodes(data.nodes.filter((node) => node.cluster_id === item.key))
+                    .filter((node) => node.gpu_count !== 0 && nodeTone(node) !== 'green')
+                    .map(nodeStateText),
+                ),
+              ].join(' · ')
+            : '';
           const tone =
             state === 'unavailable' ? 'red-text' : state === 'degraded' ? 'amber-text' : '';
           const usage = [
@@ -93,31 +104,41 @@ export function ClustersPage({ ctx }: { ctx: Ctx }) {
             <section className="panel cluster-card" aria-label={item.label} key={item.key}>
               <header>
                 <strong>{item.label}</strong>
-                <Status
-                  state={state}
-                  label={state === 'ready' ? t('clusters.current') : undefined}
-                />
+                <Status state={state} label={stateLabel} />
               </header>
-              <dl>
-                <dt>{t('clusters.freeUnit', { count: nodes.unallocated ?? 0 })}</dt>
-                <dd>
-                  <strong className={`cluster-hero ${tone}`}>
-                    {nodes.nodes ? (nodes.unallocated ?? '—') : '—'}
-                  </strong>
-                </dd>
-                {nodes.nodes > 0 && (
-                  <>
-                    <dt>{t('overview.col.capacity')}</dt>
+              {unusable ? (
+                <dl>
+                  <dt>{t('clusters.noUsable')}</dt>
+                  <dd>
+                    <strong className={`cluster-hero reason ${tone}`}>
+                      {why || t('clusters.noGpus')}
+                    </strong>
+                  </dd>
+                </dl>
+              ) : (
+                <>
+                  <dl>
+                    <dt>{t('clusters.freeUnit', { count: nodes.unallocated ?? 0 })}</dt>
                     <dd>
-                      {nodes.allocated ?? '—'}{' '}
-                      <span className="muted">
-                        / {partialCount(nodes.usable, nodes.known_usable)}
-                      </span>
+                      <strong className={`cluster-hero ${tone}`}>
+                        {nodes.nodes ? (nodes.unallocated ?? '—') : '—'}
+                      </strong>
                     </dd>
-                  </>
-                )}
-              </dl>
-              <CapacityBar nodes={nodes} />
+                    {nodes.nodes > 0 && (
+                      <>
+                        <dt>{t('overview.col.capacity')}</dt>
+                        <dd>
+                          {nodes.allocated ?? '—'}{' '}
+                          <span className="muted">
+                            / {partialCount(nodes.usable, nodes.known_usable)}
+                          </span>
+                        </dd>
+                      </>
+                    )}
+                  </dl>
+                  <CapacityBar nodes={nodes} />
+                </>
+              )}
               <footer>
                 <span className="muted">{t('clusters.mine')}</span>
                 {usage.map(({ label, value, items }) => (
@@ -383,34 +404,7 @@ function AccountRow({ source, ctx }: { source: Source; ctx: Ctx }) {
           />
         </td>
         <td data-label={t('clusters.col.qos')}>
-          {source.qos.length ? (
-            <details className="account-qos" onClick={(event) => event.stopPropagation()}>
-              <summary>{t('clusters.qosEntries', { count: source.qos.length })}</summary>
-              <span className="tags">
-                {source.qos.map((qos) => {
-                  const limit = qosGpuLimit(qos);
-                  return (
-                    <span
-                      key={qos.name}
-                      className="tag"
-                      title={`${JSON.stringify(qos.limits)} · ${qos.origin}`}
-                    >
-                      {qos.name}
-                      {limit != null && (
-                        <span className="tag-detail">
-                          {limit === Infinity
-                            ? t('clusters.qosNoLimit')
-                            : t('clusters.qosLimit', { count: limit })}
-                        </span>
-                      )}
-                    </span>
-                  );
-                })}
-              </span>
-            </details>
-          ) : (
-            <span className="muted">—</span>
-          )}
+          <AccountLimits entries={source.qos} />
         </td>
         <td className="num col-low" data-label={t('clusters.col.lastSuccess')}>
           <ClockText>{() => relativeTime(source.last_success)}</ClockText>
@@ -420,5 +414,50 @@ function AccountRow({ source, ctx }: { source: Source; ctx: Ctx }) {
         </td>
       </tr>
     </>
+  );
+}
+
+const SHOWN_LIMITS = 3;
+
+/** What the login may use: each QoS or queue with its GPU limit; a long list folds. */
+function AccountLimits({ entries }: { entries: Source['qos'] }) {
+  if (!entries.length) return <span className="muted">—</span>;
+  const tags = (
+    <span className="tags">
+      {entries.map((qos) => {
+        const limit = qosGpuLimit(qos);
+        return (
+          <span
+            key={qos.name}
+            className="tag"
+            title={`${JSON.stringify(qos.limits)} · ${qos.origin}`}
+          >
+            {qos.name}
+            {limit != null && (
+              <span className="tag-detail">
+                {limit === Infinity
+                  ? t('clusters.qosNoLimit')
+                  : t('clusters.qosLimit', { count: limit })}
+              </span>
+            )}
+          </span>
+        );
+      })}
+    </span>
+  );
+  if (entries.length <= SHOWN_LIMITS) return tags;
+  return (
+    <details className="account-qos" onClick={(event) => event.stopPropagation()}>
+      <summary>
+        {t('clusters.qosMore', {
+          names: entries
+            .slice(0, SHOWN_LIMITS - 1)
+            .map((qos) => qos.name)
+            .join(t('common.listSeparator')),
+          count: entries.length - SHOWN_LIMITS + 1,
+        })}
+      </summary>
+      {tags}
+    </details>
   );
 }

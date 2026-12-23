@@ -144,6 +144,14 @@ export interface FailedJob extends Job {
   end: string | null;
   exit_code: string | null;
 }
+/** What a Slurm job left behind, read on request. Each missing part has a reason code. */
+export interface JobEvidence {
+  log: { text: string; path: string; truncated: boolean } | null;
+  log_reason: string | null;
+  memory: { requested_mb: number | null; peak_mb: number | null; basis: 'job' | 'task' } | null;
+  memory_reason: string | null;
+  observed_at: string;
+}
 export interface GpuRow {
   index: number | null;
   name: string | null;
@@ -397,6 +405,8 @@ export interface Settings {
   low_use_threshold: number;
   low_use_window_minutes: number;
   language: string;
+  /** False while nobody chose it; absent on older services. */
+  language_set?: boolean;
   server_name: string | null;
 }
 /** A setting a plugin declares; the Toolbox renders it without plugin web code. */
@@ -456,6 +466,8 @@ export interface DeckEvent {
     last_at: string;
     names: { name: string; count: number }[];
     outcomes?: Record<string, number>;
+    /** Failures among them that an earlier `job.failed` had already reported. */
+    announced?: number;
     observed_time?: boolean;
     since?: string | null;
     events: DeckEvent[];

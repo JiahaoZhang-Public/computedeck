@@ -28,7 +28,7 @@ import { routeParams } from './useRouteParam';
 import { HistoryPanel } from './pages/HistoryPanel';
 import { UsagePage } from './pages/Usage';
 import { NotifyPage } from './pages/Notify';
-import { ActivityPage, ActivityPanel } from './pages/Activity';
+import { ActivityPage, ActivityTeaser } from './pages/Activity';
 import { SourcesPage } from './pages/Sources';
 import { EMPTY_RULE } from './notify';
 import { changeFieldLabel, OUTCOME_LABELS } from './events';
@@ -106,14 +106,14 @@ function activeRowTitle(item: NonNullable<Dashboard['attention']>[number]) {
   return attentionText(item, []);
 }
 
-const activeRows = () => [...container.querySelectorAll('#attention > ul > li')];
+/** The listed faults; failed jobs head the same list but are not counted items. */
+const activeRows = () => [
+  ...container.querySelectorAll('#attention > ul > li:not(.failed-jobs, .attention-all)'),
+];
 const mutedSummary = () => container.querySelector('.attention-muted > summary')?.textContent;
 
-/** One active count everywhere: nav badge, top-bar pill and the list itself. */
+/** One active count: the top-bar pill says it, the list itself holds that many. */
 function assertCounts(count: number) {
-  expect(container.querySelector('a[href="#/overview"] .badge')?.textContent).toBe(
-    count ? String(count) : undefined,
-  );
   expect(attentionCount()).toBe(String(count));
   // No tile repeats the list that sits directly under the totals.
   expect(
@@ -128,8 +128,10 @@ function assertCounts(count: number) {
 
 /** Dismiss the first active row; focus moves to the next row, or the section once none is left. */
 async function dismissFirst() {
-  const next = activeRows()[1]?.querySelector('.attention-open');
-  await click('#attention > ul > li:first-child .attention-dismiss');
+  const next = activeRows()[1]?.querySelector(
+    'li:not(.failed-jobs, .attention-all) > .attention-open',
+  );
+  await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
   if (next) expect(document.activeElement).toBe(next);
   else expect(document.activeElement).toBe(container.querySelector('#attention'));
   expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
@@ -139,7 +141,11 @@ async function dismissFirst() {
 
 /** Open an attention row's detail (diagnosis, drawer or page) by its title. */
 async function openAttentionRow(title: string) {
-  const rows = [...container.querySelectorAll<HTMLButtonElement>('#attention .attention-open')];
+  const rows = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      '#attention li:not(.failed-jobs, .attention-all) .attention-open',
+    ),
+  ];
   const row = rows.find((button) => button.querySelector('strong')?.textContent === title);
   expect(row).toBeDefined();
   await act(async () => row!.click());
@@ -187,6 +193,23 @@ async function click(selector: string) {
   await act(async () => {
     await vi.dynamicImportSettled();
   });
+}
+
+/** Between live and example data without leaving the page: the chip leaves, search enters. */
+async function switchMode() {
+  if (container.querySelector('.topbar .example-mode button'))
+    return click('.topbar .example-mode button');
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  });
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) =>
+    item.textContent?.includes(t('setup.demo')),
+  );
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
 }
 
 function sample(hoursAgo: number): HistoryPoint {
@@ -307,17 +330,17 @@ describe('dashboard lifecycle', () => {
     });
     await render(<App />);
     // The navigation carries no job count; the Current jobs heading has the server's.
-    expect(container.querySelector('a[href="#/jobs"] .badge')).toBeNull();
+    expect(container.querySelector('a[href="#/jobs"]')!.textContent).toBe(t('nav.jobs'));
     expect(container.querySelector('.panel-header h2 .count')?.textContent).toBe('≥ 2');
     // The partial number is the trigger; what it does not count is its name and tooltip.
-    const marker = container.querySelector<HTMLButtonElement>('.stat-value button.partial')!;
+    // The first figure is the free GPUs of the clusters; the next is what is in use.
+    const marker = container.querySelectorAll<HTMLButtonElement>('.stat-value button.partial')[1];
     const what = t('unmeasured.count', {
       count: data.summary.unmeasured.length + data.summary.unmonitored,
     });
     expect(marker.textContent).toMatch(/^≥ \d+$/);
     expect(marker.getAttribute('aria-label')).toBe(`${marker.textContent}, ${what}`);
     expect(marker.getAttribute('title')).toBe(what);
-    expect(container.textContent).not.toContain(what);
     const listed = await openMarker(marker);
     expect(listed).toHaveLength(data.summary.unmeasured.length);
     const missing = listed.find((button) => button.textContent?.includes('build-box'));
@@ -355,10 +378,12 @@ describe('dashboard lifecycle', () => {
       });
       await render(<App />);
       const what = t('unmeasured.count', { count: 4 });
-      const values = [...container.querySelectorAll<HTMLElement>('.stat-value')].slice(0, 3);
+      const values = [...container.querySelectorAll<HTMLElement>('.stat-value')].slice(1, 4);
       expect(values).toHaveLength(3);
-      expect(container.querySelector('.stat-hint')).toBeNull();
-      expect(container.textContent).not.toContain(what);
+      // Each tile says once, beneath its figure, how many are left out; the names wait.
+      expect([...container.querySelectorAll('.stat-hint')].map((hint) => hint.textContent)).toEqual(
+        expect.arrayContaining([what]),
+      );
       for (const value of values) {
         // The number itself is the one trigger, with no caption or list of lines under it.
         expect(value.querySelectorAll('button')).toHaveLength(1);
@@ -453,7 +478,7 @@ describe('dashboard lifecycle', () => {
       return [];
     });
     await render(<App />);
-    await click('[role="switch"]');
+    await switchMode();
     await act(async () => demo.resolve(dashboard('Example cluster')));
     expect(container.textContent).toContain('Example cluster');
     await act(async () => live.resolve(dashboard('Live cluster')));
@@ -524,7 +549,7 @@ describe('dashboard lifecycle', () => {
       unmounted.mockClear();
       renderPlugin.mockClear();
 
-      await click('[role="switch"]');
+      await switchMode();
       expect(request).toHaveBeenCalledWith(`/dashboard?demo=${!initialDemo}`);
       const expectPreserved = () => {
         expect(container.querySelector('[data-plugin-counter]')).toBe(counter);
@@ -711,7 +736,7 @@ describe('history lifecycle', () => {
       const previous = container.querySelector<HTMLButtonElement>('.chart-tools button')!;
       const label = action === 'latest' ? t('chart.latest') : t('chart.nextHours', { count: 24 });
       const control = [...container.querySelectorAll('button')].find(
-        (b) => b.textContent === label,
+        (b) => (b.getAttribute('aria-label') ?? b.textContent) === label,
       )!;
       control.focus();
       request.mockResolvedValue(historyResult([sample(2)]));
@@ -930,7 +955,7 @@ describe('tool lifecycle', () => {
     await render(<NotifyPage ctx={context('notify', false)} />);
     expect(request).not.toHaveBeenCalled();
     await render(<NotifyPage ctx={context('notify')} />);
-    expect(request).toHaveBeenCalledWith('/plugins/notify');
+    expect(request).toHaveBeenCalledWith('/plugins/notify?demo=false');
     expect(container.textContent).toContain('Add channel');
   });
 });
@@ -1002,11 +1027,13 @@ it.each(['en', 'zh-CN'] as const)(
     )!;
     await act(async () => retry.click());
     expect(request).toHaveBeenCalledWith('/refresh', { source_id: data.sources[0].id });
-    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
-    expect(container.querySelector('.toasts')?.textContent).toBe('');
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    // Escape closes the panel; the notification goes by Escape once nothing else is open.
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('.toasts')?.textContent).not.toBe('');
+    expect(document.activeElement).toBe(pill);
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(container.querySelector('.toasts')?.textContent).toBe('');
     expect(document.activeElement).toBe(pill);
     for (const page of ['settings', 'toolbox', 'notify', 'chat']) {
       await act(async () => {
@@ -1199,23 +1226,29 @@ it.each(['en', 'zh-CN'] as const)(
       return [];
     });
     await render(<App />);
-    expect(container.querySelector('a[href="#/overview"] .badge')?.textContent).toBe('1');
     expect(attentionCount()).toBe('1');
-    expect(container.querySelectorAll('#attention li')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
+    ).toHaveLength(1);
     // One line: what, then a relative age; the cause and times are in the detail it opens.
-    const row = container.querySelector('#attention li .attention-open')!;
+    const row = container.querySelector(
+      '#attention li:not(.failed-jobs, .attention-all) .attention-open',
+    )!;
     expect(row.querySelector('strong')?.textContent).toBe(attentionText(data.attention![0], []));
     expect(row.querySelector('.attention-age')?.textContent).toBe(
       relativeTime(source.last_success ?? source.last_attempt),
     );
-    expect(container.querySelector('#attention li small')).toBeNull();
+    expect(
+      container.querySelector('#attention li:not(.failed-jobs, .attention-all) small'),
+    ).toBeNull();
     // What and when only: the cause is not in the row at all, not even as a tooltip or
     // screen-reader text; it is one click away in the diagnosis.
-    const item = container.querySelector('#attention li')!;
+    const item = container.querySelector('#attention li:not(.failed-jobs, .attention-all)')!;
     const line = item.textContent;
     expect(line).not.toContain(t('summary.more', { count: 1 }));
     expect(line).not.toContain('second detail');
-    expect(line).not.toContain(formatMessage(source.error));
+    // The row says why in one line; the remote's own words stay in the diagnosis.
+    expect(line).toContain(formatMessage(source.error));
     expect(line).not.toContain(dateTime(source.next_due_at));
     expect(row.hasAttribute('title')).toBe(false);
     expect(item.querySelector('.sr-only')).toBeNull();
@@ -1227,7 +1260,7 @@ it.each(['en', 'zh-CN'] as const)(
       t('attention.dismiss', { title: attentionText(data.attention![0], []) }),
     );
     expect(item.querySelectorAll('button')).toHaveLength(2);
-    await click('#attention button');
+    await click('#attention li:not(.failed-jobs, .attention-all) button');
     // The row opens the source's reading pane, named after the source.
     expect(routeParams().get('source')).toBe(source.id);
     expect(routeParams().get('repair')).toBeNull();
@@ -1285,15 +1318,23 @@ it('keeps service attention visible before any sources are connected', async () 
   });
   await render(<App />);
   // The row names the service fault in one line; its cause is in the health panel it opens.
-  expect(container.querySelectorAll('#attention li')).toHaveLength(1);
-  expect(container.querySelector('#attention .attention-open strong')?.textContent).toBe(
-    attentionText(data.attention![0], []),
-  );
+  expect(
+    container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
+  ).toHaveLength(1);
+  expect(
+    container.querySelector(
+      '#attention li:not(.failed-jobs, .attention-all) .attention-open strong',
+    )?.textContent,
+  ).toBe(attentionText(data.attention![0], []));
   // A service fault cannot be dismissed: the row's only button opens it.
   expect(container.querySelector('#attention .attention-dismiss')).toBeNull();
-  expect(container.querySelectorAll('#attention li button')).toHaveLength(1);
-  expect(container.querySelector('#attention li button')?.className).toBe('attention-open');
-  await click('#attention button');
+  expect(
+    container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all) button'),
+  ).toHaveLength(1);
+  expect(
+    container.querySelector('#attention li:not(.failed-jobs, .attention-all) button')?.className,
+  ).toBe('attention-open');
+  await click('#attention li:not(.failed-jobs, .attention-all) button');
   expect(container.querySelector('.health-panel')).not.toBeNull();
 });
 
@@ -1302,8 +1343,13 @@ it.each(['en', 'zh-CN'] as const)('keeps example diagnosis read-only in %s', asy
   const source = serverDemo().sources[0];
   source.error = { code: 'ssh_timeout' };
   await render(<SourceDiagnosis source={source} demo drivers={[]} />);
-  const button = container.querySelector('button')!;
+  const button = container.querySelector<HTMLButtonElement>('.drawer-actions button')!;
   expect(button.textContent).toBe(t('sources.testConnection'));
+  // What is wrong comes before what to press.
+  expect(
+    container.querySelector('.callout')!.compareDocumentPosition(button) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   // No dead control: the button answers with why nothing runs, and nothing is sent.
   expect(button.disabled).toBe(false);
   expect(container.textContent).not.toContain(t('toast.demoReadOnly'));
@@ -1327,9 +1373,9 @@ it.each(['en', 'zh-CN'] as const)('labels failed SSH checks as Checked in %s', a
   });
   await render(<App />);
   const params = { age: relativeTime(item.observed_at) };
-  const row = [...container.querySelectorAll('#attention li')].find((li) =>
-    li.querySelector('strong')?.textContent?.startsWith(item.subject.name),
-  );
+  const row = [
+    ...container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
+  ].find((li) => li.querySelector('strong')?.textContent?.startsWith(item.subject.name));
   expect(row).toBeDefined();
   // One line: the age of the failed check, without a "Checked"/"Last seen" caption.
   expect(row!.querySelector('small')).toBeNull();
@@ -1391,7 +1437,7 @@ it.each(['instance', 'toolbox'] as const)('opens the %s attention target', async
     return [];
   });
   await render(<App />);
-  await click('#attention button');
+  await click('#attention li:not(.failed-jobs, .attention-all) button');
   if (action === 'instance') {
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain(instance.name);
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain(instance.host);
@@ -1510,7 +1556,7 @@ describe('visible dashboard polling', () => {
   it('retains an unchanged dashboard and polls auxiliary state, but sends nothing while hidden', async () => {
     const data = { ...dashboard('Cluster A'), token: 'live-token' };
     mockDashboard(data);
-    window.history.replaceState(null, '', '/#/jobs');
+    window.history.replaceState(null, '', '/#/activity?type=jobs');
     await render(<App />);
     request.mockClear();
     await act(async () => vi.advanceTimersByTimeAsync(10000));
@@ -1529,9 +1575,7 @@ describe('visible dashboard polling', () => {
     hidden.mockReturnValue(false);
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     expect(request).toHaveBeenCalledWith('/dashboard?demo=false&since=live-token');
-    expect(request).toHaveBeenCalledWith(
-      '/events?limit=12&demo=false&group=1&include=changes&delivery=true&category=jobs',
-    );
+    expect(request.mock.calls.some(([path]) => /^\/events\?.*category=jobs/.test(path))).toBe(true);
     request.mockClear();
     await act(async () => window.dispatchEvent(new Event('focus')));
     expect(request).not.toHaveBeenCalled();
@@ -1685,16 +1729,14 @@ describe('visible dashboard polling', () => {
       if (path === '/health') return null;
       return [];
     });
-    window.history.replaceState(null, '', '/#/jobs');
+    window.history.replaceState(null, '', '/#/activity?type=jobs');
     await render(<App />);
     request.mockClear();
     data = { ...data, token: 'next-token' };
     await act(async () => vi.advanceTimersByTimeAsync(10000));
-    expect(request).toHaveBeenCalledWith(
-      '/events?limit=12&demo=false&group=1&include=changes&delivery=true&category=jobs',
-    );
+    expect(request.mock.calls.some(([path]) => /^\/events\?.*category=jobs/.test(path))).toBe(true);
     request.mockClear();
-    await click('[role="switch"]');
+    await switchMode();
     expect(request).toHaveBeenCalledWith('/dashboard?demo=true');
     expect(request.mock.calls.some(([path]) => path.includes('demo=true&since='))).toBe(false);
   });
@@ -1793,7 +1835,7 @@ it.each(['queued', 'syncing'])(
     expect(container.querySelector('#attention')?.textContent).not.toContain(
       t('health.overdue', { time: dateTime(source.next_due_at) }),
     );
-    await click('#attention button');
+    await click('#attention li:not(.failed-jobs, .attention-all) button');
     const dialog = container.querySelector('.source-diagnosis')!;
     // The pane gives the next try as a figure, and no overdue reason while it is collecting.
     const nextTry = [...dialog.querySelectorAll('dl.figures > div')].find(
@@ -1919,9 +1961,9 @@ it.each([
       },
     },
   ]);
-  await render(<ActivityPanel demo={false} />);
+  await render(<ActivityPage ctx={activityContext()} />);
   expect(request).toHaveBeenCalledWith(
-    '/events?limit=12&demo=false&group=1&include=changes&delivery=true',
+    '/events?demo=false&group=1&include=changes&delivery=true&range=24h&limit=30',
   );
   const summary = container.querySelector('summary')!;
   expect(summary.textContent).toContain(`sweep ×${count}`);
@@ -2020,7 +2062,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(container.textContent).not.toContain(t('notify.groupCount', { count: 3 }));
     expect(container.textContent).toContain(t('notify.groupCount', { count: 4 }));
     expect(container.textContent).toContain(t('notify.groupCount', { count: 5 }));
-    const zeroMessage = container.querySelectorAll('tbody tr')[1].querySelectorAll('td')[1];
+    const zeroMessage = container.querySelectorAll('tbody tr')[1].querySelectorAll('td')[0];
     expect(zeroMessage.textContent).toBe('—');
   },
 );
@@ -2051,9 +2093,10 @@ it.each(['en', 'zh-CN'] as const)(
       },
     ];
     request.mockResolvedValue(rows);
-    await render(<ActivityPanel demo={false} onOpen={vi.fn()} />);
+    await render(<ActivityTeaser ctx={activityContext()} />);
     expect(container.querySelectorAll('.activity > li')).toHaveLength(2);
-    expect(container.querySelectorAll('.activity .dot.gray')).toHaveLength(2);
+    expect(container.querySelectorAll('.activity .event-state.kind')).toHaveLength(2);
+    expect(container.querySelector('.activity .dot')).toBeNull();
     expect(container.querySelector('.activity button')).toBeNull();
     // Rows say what happened in a few words; the period is in the row's details.
     expect(container.textContent).toContain(language === 'en' ? 'not observed' : '未被观测');
@@ -2107,22 +2150,28 @@ it.each(['en', 'zh-CN'] as const)(
       },
     ];
     request.mockResolvedValue(rows);
-    await render(<ActivityPanel demo={false} sources={[source]} onOpen={vi.fn()} />);
+    const ctx = activityContext();
+    const withSources = (sources: typeof ctx.data.sources) => ({
+      ...ctx,
+      data: { ...ctx.data, sources },
+    });
+    await render(<ActivityTeaser ctx={withSources([source])} />);
     expect(request).toHaveBeenCalledWith(
-      '/events?limit=12&demo=false&group=1&include=changes&delivery=true',
+      '/events?demo=false&include=changes&group=1&delivery=true&limit=50&after_id=0',
     );
     expect(container.querySelectorAll('.activity a')).toHaveLength(1);
     expect(container.querySelector('.activity a')?.getAttribute('href')).toBe(
       '#/sources?group=cluster-a',
     );
-    expect(container.querySelectorAll('.activity .dot.gray')).toHaveLength(3);
+    expect(container.querySelectorAll('.activity .event-state.kind')).toHaveLength(3);
+    expect(container.querySelector('.activity .dot')).toBeNull();
     expect(container.querySelector('.activity button')).toBeNull();
     expect(container.querySelector('.activity small')).toBeNull();
     expect(container.textContent).toContain(
       language === 'en' ? 'You paused Cluster A' : '你暂停了 Cluster A 的采集',
     );
     // A dashboard poll removes the link even if the Activity rows did not change.
-    await render(<ActivityPanel demo={false} sources={[]} onOpen={vi.fn()} />);
+    await render(<ActivityTeaser ctx={withSources([])} />);
     expect(container.querySelector('.activity a')).toBeNull();
     expect(container.querySelectorAll('.activity > li')).toHaveLength(3);
   },
@@ -2146,16 +2195,7 @@ it.each(['en', 'zh-CN'] as const)(
       }),
     );
     request.mockResolvedValue(rows);
-    const data = dashboard('Cluster A');
-    const ctx = {
-      ...context('jobs'),
-      data,
-      groups: groupsOf(data),
-      group: 'all',
-      query: '',
-      tools,
-    };
-    await render(<JobsPage ctx={ctx} />);
+    await render(<ActivityPage ctx={{ ...activityContext(), tools }} />);
     for (const name of language === 'en'
       ? ['Notifications', 'Team messages', 'Old tool']
       : ['任务提醒', '团队留言', 'Old tool']) {
@@ -2164,7 +2204,7 @@ it.each(['en', 'zh-CN'] as const)(
       );
     }
     // A removed tool keeps its recorded name without needing a new Activity poll.
-    await render(<JobsPage ctx={{ ...ctx, tools: [] }} />);
+    await render(<ActivityPage ctx={{ ...activityContext(), tools: [] }} />);
     expect(container.querySelector('.activity')?.textContent).toContain(
       t('event.change.tool.on', { name: 'Notifications' }),
     );
@@ -2241,19 +2281,24 @@ it.each(['en', 'zh-CN'] as const)(
       row('change.import', 'imported', ['credential']),
       row('change.source', 'edited', []),
     ].map((event, id) => ({ ...event, id }));
-    request.mockResolvedValue(rows);
-    // Panel rows are one line: changed fields are not repeated under them.
-    await render(<ActivityPanel demo={false} />);
-    const lines = [...container.querySelectorAll('.activity > li')];
-    expect(lines).toHaveLength(rows.length);
-    for (const line of lines) {
-      expect(line.querySelector('small')).toBeNull();
-      expect(line.textContent).not.toContain(changeFieldLabel('credential'));
+    // Overview rows are one line: changed fields are not repeated under them.
+    // It shows five rows at most, so every row gets its turn in a batch of five.
+    for (let start = 0; start < rows.length; start += 5) {
+      const batch = rows.slice(start, start + 5);
+      request.mockResolvedValue(batch);
+      await render(<ActivityTeaser key={start} ctx={activityContext()} />);
+      const lines = [...container.querySelectorAll('.activity > li')];
+      expect(lines).toHaveLength(batch.length);
+      for (const line of lines) {
+        expect(line.querySelector('small')).toBeNull();
+        expect(line.textContent).not.toContain(changeFieldLabel('credential'));
+      }
+      expect(container.textContent).not.toContain('secret-value');
+      expect(container.textContent).not.toContain('private-region');
     }
-    expect(container.textContent).not.toContain('secret-value');
-    expect(container.textContent).not.toContain('private-region');
     await act(async () => root.unmount());
     root = createRoot(container);
+    request.mockResolvedValue(rows);
     // The Activity page's row details name only the fields that matter.
     await render(<ActivityPage ctx={activityContext()} />);
     const rendered = [...container.querySelectorAll('.activity > li')];
@@ -2281,6 +2326,8 @@ it.each(['en', 'zh-CN'] as const)(
   'acknowledges, snoozes and unmutes attention with shared counts in %s',
   async (locale) => {
     const data = serverDemo();
+    // Failed jobs have their own rows and are not dismissed; the quiet line needs none.
+    data.recent_failures = [];
     setLocale(locale);
     const healthBefore = computeHealth(data, null, null, false, false);
     request.mockImplementation(async (path, body, method) => {
@@ -2322,7 +2369,9 @@ it.each(['en', 'zh-CN'] as const)(
       const title = row.querySelector('.attention-open strong')!.textContent!;
       const buttons = row.querySelectorAll('button');
       expect(buttons).toHaveLength(2);
-      expect(buttons[0].matches('.attention-open')).toBe(true);
+      expect(buttons[0].matches('li:not(.failed-jobs, .attention-all) > .attention-open')).toBe(
+        true,
+      );
       expect(buttons[1].matches('.icon-button.attention-dismiss')).toBe(true);
       expect(buttons[1].getAttribute('aria-label')).toBe(t('attention.dismiss', { title }));
       expect(buttons[1].getAttribute('title')).toBe(t('attention.dismiss', { title }));
@@ -2520,8 +2569,8 @@ it.each(['en', 'zh-CN'] as const)(
     assertCounts(3);
     expect(sent()).toHaveLength(0);
     // Leaving and re-entering example mode starts over.
-    await click('[role="switch"]');
-    await click('[role="switch"]');
+    await switchMode();
+    await switchMode();
     expect(new URLSearchParams(window.location.search).get('demo')).toBe('true');
     assertCounts(5);
     expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
@@ -2547,7 +2596,7 @@ it('keeps a failed acknowledgement visible and reports the error', async () => {
   });
   await render(<App />);
   const title = activeRows()[0].querySelector('strong')!.textContent;
-  await click('#attention > ul > li:first-child .attention-dismiss');
+  await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
   expect(request.mock.calls.some(([path]) => path.startsWith('/attention/'))).toBe(true);
   expect(attentionCount()).toBe('5');
   expect(container.textContent).toContain('Save failed');
@@ -2556,7 +2605,7 @@ it('keeps a failed acknowledgement visible and reports the error', async () => {
   expect(activeRows()[0].querySelector('strong')?.textContent).toBe(title);
   expect(
     container.querySelector<HTMLButtonElement>(
-      '#attention > ul > li:first-child .attention-dismiss',
+      '#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss',
     )?.disabled,
   ).toBe(false);
 });
@@ -2591,10 +2640,10 @@ it.each(['en', 'zh-CN'] as const)(
       const before = reads;
       const current = data.attention![0].fingerprint;
       if (action === 'acknowledge') {
-        await click('#attention > ul > li:first-child .attention-dismiss');
+        await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
       } else if (action === 'snooze') {
         // Snooze is in the source pane the row opens.
-        await click('#attention > ul > li:first-child .attention-open');
+        await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-open');
         await snooze('.source-diagnosis', '1h');
         // It sends the fingerprint of the cause the page reloaded after the first conflict.
         const writes = request.mock.calls.filter(([path]) => path.startsWith('/attention/'));
@@ -2673,10 +2722,11 @@ it.each(['en', 'zh-CN'] as const)(
       { ...row, delivery: ['failed', 'sent', 'grouped', 'suppressed'] },
       { ...row, id: 2 },
     ]);
-    // Panel rows are one line: delivery outcomes are not repeated under them.
-    await render(<ActivityPanel demo={false} />);
-    for (const line of container.querySelectorAll('.activity > li'))
-      expect(line.textContent).not.toContain(t('notify.status.sent'));
+    // Overview rows are one line: delivery outcomes are not repeated under them.
+    await render(<ActivityTeaser ctx={activityContext()} />);
+    const lines = container.querySelectorAll('.activity > li');
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line.textContent).not.toContain(t('notify.status.sent'));
     await act(async () => root.unmount());
     root = createRoot(container);
     // The Activity page's row details list every linked outcome and invent none.
@@ -2706,13 +2756,15 @@ it.each(['en', 'zh-CN'] as const)(
     });
     await render(<App />);
     const title = t('msg.attention_notification_failed', { channel: 'Team alerts' });
-    const warnings = [...container.querySelectorAll<HTMLButtonElement>('.attention-open')].filter(
-      (item) => item.querySelector('strong')?.textContent === title,
-    );
+    const warnings = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'li:not(.failed-jobs, .attention-all) > .attention-open',
+      ),
+    ].filter((item) => item.querySelector('strong')?.textContent === title);
     expect(warnings).toHaveLength(1);
     const warning = warnings[0];
-    // The row names the channel; the delivery error is in the Notifications log it opens.
-    expect(warning.textContent).not.toContain(t('msg.send_timeout', { seconds: 30 }));
+    // The row names the channel and why; the full log is in the Notifications page it opens.
+    expect(warning.textContent).toContain(t('msg.send_timeout', { seconds: 30 }));
     expect(warning.textContent).not.toContain('send_timeout');
     expect(warning.textContent).not.toContain('{');
     expect(warning.querySelector('.dot.amber')).not.toBeNull();

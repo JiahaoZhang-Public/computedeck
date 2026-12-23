@@ -212,10 +212,10 @@ export const tokens: Record<string, { light: number[]; dark: number[] }> = {
     light: [0.554, 0.18, 255],
     dark: [0.754, 0.118, 249],
   },
-  // Primary buttons use ink. Blue marks links, focus and measured values.
+  // One accent for everything that acts or is chosen: the main button, links, switches, focus.
   'accent-fill': {
-    light: [0.229, 0, 0],
-    dark: [0.956, 0, 0],
+    light: [0.53, 0.17, 257],
+    dark: [0.754, 0.118, 249],
   },
   'fg-on-accent': {
     light: [1, 0, 0],

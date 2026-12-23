@@ -99,7 +99,7 @@ export function Gallery({
               </a>
               <Switch checked={enabled} label={t('gallery.switch')} onChange={setEnabled} />
             </div>
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label={t('gallery.title')}>
               <table className="table compact">
                 <thead>
                   <tr>

@@ -117,8 +117,8 @@ button.partial > span {
   border-radius: 4px;
   background: var(--identity-tint);
   color: var(--ink);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 0.75rem;
+  line-height: 1rem;
   flex: none;
 }
 .display-copy {
@@ -157,7 +157,7 @@ button.partial > span {
     min-height: 44px;
     min-width: 44px;
     padding-block: 12px;
-    line-height: 20px;
+    line-height: 1.25rem;
   }
 }
 @media (forced-colors: active) {

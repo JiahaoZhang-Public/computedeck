@@ -107,6 +107,9 @@ const nodeState = (raw: string, label: string, tone = 'gray') =>
 /** The accessible name of the first cluster card's capacity bar, which holds its breakdown. */
 const capacityBar = (html: string) =>
   html.match(/class="capacity-bar(?: unknown)?" role="img" aria-label="([^"]*)"/)?.[1] ?? '';
+/** A card without a usable GPU says why instead of counting none free. */
+const noUsable = (reason: string, tone = '') =>
+  `<dl><dt>${t('clusters.noUsable')}</dt><dd><strong class="cluster-hero reason ${tone}">${reason}</strong></dd></dl><footer>`;
 /** Markup without names and tooltips: what a sighted reader sees without hovering. */
 const visible = (html: string) => html.replace(/\s(?:aria-label|title)="[^"]*"/g, '');
 /** The Overview row's allocation meter text ("allocated / usable"). */
@@ -122,15 +125,8 @@ const result = (html: string) =>
     .exec(html)?.[1]
     .replace(/<[^>]+>/g, '');
 
-function overviewGroupsTable(html: string) {
-  const heading = `<h2>${t('overview.sources').replaceAll('&', '&amp;')}</h2>`;
-  const start = html.indexOf(heading);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const end = html.indexOf('</table>', start);
-  expect(end).toBeGreaterThan(start);
-  const table = html.slice(start, end + '</table>'.length);
-  expect(table).toContain('<tbody><tr');
-  return table;
+function overviewPlaces(html: string) {
+  return html.match(/<ul class="rows places">.*?<\/ul>/s)![0];
 }
 
 // The only cluster login is failing (SSH timeout); its last snapshot still lists 3 jobs.
@@ -359,22 +355,31 @@ describe.each(['en', 'zh-CN'] as const)('Overview order in %s', (locale) => {
     const headings = [...html.matchAll(/<h2>([^<]*)/g)].map((match) => match[1]);
     // What needs you and what runs lead; capacity sits beside them, above what already happened.
     expect(headings).toEqual(
-      [t('overview.attention'), t('overview.jobs'), t('overview.sources'), t('activity.title')].map(
-        (heading) => heading.replaceAll('&', '&amp;'),
-      ),
+      [
+        t('overview.failures'),
+        t('overview.attention'),
+        t('overview.jobs'),
+        t('overview.sources'),
+        t('activity.title'),
+      ].map((heading) => heading.replaceAll('&', '&amp;')),
     );
     expect(html).toMatch(
       /<div class="overview-grid"><div class="overview-main">.*<\/div><div class="overview-side">/s,
     );
-    expect(html.startsWith('<div class="stats">')).toBe(true);
+    // Where there is room is the first figure.
+    expect(html.startsWith('<div class="stats with-free">')).toBe(true);
+    const free = html.split('</div>')[0].replace(/<[^>]*>/g, '');
+    expect(free).toContain(t('clusters.freeUnit'));
+    expect(free).toContain('≥ 48');
+    expect(free).toContain('Cluster B 28 · Cluster A 20');
     expect(html).toMatch(/class="[^"]*\bjobs-table\b[^"]*"/);
     expect(html).toContain('id="attention"');
     expect(html.indexOf('id="attention"')).toBeLessThan(html.indexOf(`<h2>${t('overview.jobs')}`));
-    const groups = overviewGroupsTable(html);
-    expect(groups).toContain('<strong>Cluster A</strong>');
+    const groups = overviewPlaces(html);
+    expect(groups).toMatch(/<a href="#\/resources[^"]*">Cluster A<\/a>/);
     expect(html.indexOf('class="table jobs-table"')).toBeLessThan(html.indexOf(groups));
-    // Usage is one navigation item away; the page ends with its last table, not a link.
-    expect(html).not.toContain('href="#/usage"');
+    // The figure for GPUs in use leads to the same one on Usage & cost; the page ends without a link.
+    expect(html.match(/href="#\/usage"/g)).toHaveLength(1);
     expect(html).not.toContain('class="trend-chart"');
     expect(html).toContain(`href="#/jobs">${t('overview.allJobs')}`);
     if (demo) {
@@ -556,16 +561,37 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     // No page reads the outage as 0 of 560 usable GPUs.
     for (const html of [overview, clusters, plan]) expect(html).not.toContain('0 / 560');
     // All three agree: no usable GPUs, in the outage tone; 560 are unavailable.
-    const groups = overviewGroupsTable(overview);
-    expect(groups).toContain('<strong>A</strong>');
-    expect(groups).toContain(meterText('0 / 0'));
+    const groups = overviewPlaces(overview);
+    expect(groups).toContain('>A</a>');
+    expect(groups).toContain(t('clusters.noUsable'));
     expect(groups).toContain('<span class="status red">');
-    expect(clusters).toContain(hero(0, 0, 'red-text'));
-    expect(capacityBar(clusters)).toContain(t('clusters.bar.unavailable', { count: 560 }));
-    expect(capacityBar(clusters)).toContain(t('clusters.bar.free', { count: 0 }));
+    expect(clusters).toContain(noUsable(t('clusters.state.down'), 'red-text'));
+    expect(capacityBar(clusters)).toBe('');
     expect(clusters.split('</section>')[0]).not.toContain('meter-track');
     expect(plan).toContain(t('summary.capacity', { usable: 0, unavailable: 560 }));
     expect(plan).toContain(t('plan.verdict.unavailable'));
+  });
+
+  it('gives only GPU nodes as the reason that no GPU is usable', () => {
+    setLocale(locale);
+    const data = clusterData(['down'], 'unavailable');
+    data.nodes.push({ ...data.nodes[0], id: 'cpu', name: 'cpu', state: 'mixed', gpu_count: 0 });
+    const clusters = renderToStaticMarkup(<ClustersPage ctx={ctx(data)} />);
+    expect(clusters).toContain(noUsable(t('clusters.state.down'), 'red-text'));
+  });
+
+  it('leaves a cluster that is switched off out of the free GPUs', () => {
+    setLocale(locale);
+    const data = clusterData(['idle']);
+    const free = () =>
+      renderToStaticMarkup(<OverviewPage ctx={ctx(serverDashboard(data))} />)
+        .split('</div>')[0]
+        .replace(/<[^>]*>/g, '');
+    data.sources.push(source({ id: 'b-alice', cluster_id: 'b', name: 'B' }));
+    expect(free()).toContain('≥ 8');
+    data.sources[1].enabled = false;
+    expect(free()).toContain('8');
+    expect(free()).not.toContain('≥');
   });
 
   it.each(['error', 'stale'] as const)(
@@ -584,14 +610,15 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
       );
       const context = ctx(data);
       // The other login's state leads the status, but the outage still shows: no usable
-      // GPUs on the row and the card, and the card's bar names the unavailable ones.
-      const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
+      // GPUs on the row, and the card says what holds them back.
+      const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
       const card = renderToStaticMarkup(<ClustersPage ctx={context} />).split('</section>')[0];
-      expect(overview).toContain(meterText('0 / 0'));
-      expect(card).toMatch(/<strong class="cluster-hero [^"]*">0<\/strong>/);
-      expect(card).toContain(allocation(0, 0));
-      expect(capacityBar(card)).toContain(t('clusters.bar.unavailable', { count: 8 }));
+      expect(overview).toContain(t('clusters.noUsable'));
+      expect(card).toContain(t('clusters.noUsable'));
+      expect(card).toContain(t('clusters.state.down'));
       for (const html of [overview, card]) expect(html).not.toContain('0 / 8');
+      // It names the login it is about: the others were read as usual.
+      for (const html of [overview, card]) expect(html).toContain(`${t(`status.${status}`)} · bob`);
     },
   );
 
@@ -604,14 +631,14 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
       if (condition === 'stale') data.sources[0].stale = true;
       if (condition === 'unsupported') data.sources[0].capabilities = ['jobs'];
       const context = ctx(data);
-      const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
-      expect(overview).toContain('<strong>A</strong>');
+      const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
+      expect(overview).toContain('>A</a>');
       const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />).split('</section>')[0];
       expect(context.data.summary.nodes.nodes).toBe(0);
       // One dash in each place, not "— / —" and not an empty meter or bar.
-      expect(overview).toContain(
-        `<td data-label="${t('overview.col.capacity')}" class="no-value"><span class="muted">—</span></td>`,
-      );
+      // Free GPUs are not known: the row says what is in use instead, never "0 free".
+      expect(overview).toContain(`<small>${t('overview.inUse')}</small>`);
+      expect(overview).not.toContain(t('overview.free'));
       expect(clusters).toMatch(/<strong class="cluster-hero [^"]*">—<\/strong>/);
       for (const html of [overview, clusters]) {
         expect(html).not.toContain('meter-track');
@@ -623,7 +650,7 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
   it.each(['new_scheduler_state'])('keeps the usable subtotal when a node is %s', (state) => {
     setLocale(locale);
     const context = ctx(clusterData(['mixed', state], 'unknown'));
-    const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
+    const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
     const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />);
     expect(overview).toContain(meterText('— / ≥ 8'));
     expect(clusters).toContain(hero('—', '≥ 8'));
@@ -638,9 +665,10 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
     (state, states, tone, usable, allocated) => {
       setLocale(locale);
       const context = ctx(clusterData([...states], state));
-      const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
+      const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
       const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />);
       expect(overview).toContain(meterText(`${allocated} / ${usable}`));
+      expect(overview).toContain(`${usable - allocated} <small>${t('overview.free')}</small>`);
       // Drained nodes lower the usable count; the cluster keeps its own tone, never red.
       expect(overview).toContain(`<span class="status ${tone ? 'amber' : 'green'}">`);
       expect(clusters).toContain(hero(allocated, usable, tone));
@@ -654,7 +682,7 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
   it('shows allocation over usable GPUs without a zero-unavailable line for a healthy cluster', () => {
     setLocale(locale);
     const context = ctx(clusterData(['mixed', 'mixed']));
-    const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
+    const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
     const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />);
     expect(overview).toContain(meterText('4 / 16'));
     expect(clusters).toContain(hero(4, 16));
@@ -738,7 +766,7 @@ describe.each(['en', 'zh-CN'] as const)('scheduler field names in %s', (locale) 
     const context = ctx(data);
     const overview = renderToStaticMarkup(<OverviewPage ctx={context} />);
     expect(overview).toContain(locale === 'en' ? 'Clusters &amp; clouds' : '集群与云平台');
-    expect(overview).toContain(t('overview.col.source'));
+    expect(overview).toContain(`<h2>${t('overview.sources').replace('&', '&amp;')}</h2>`);
     const clusters = renderToStaticMarkup(<ClustersPage ctx={context} />);
     expect(clusters).toContain(`<th>${t('clusters.col.partition')}</th>`);
     expect(clusters).toContain(
@@ -778,26 +806,20 @@ it.each(['en', 'zh-CN'] as const)(
     const data = clusterData(['down', 'drained'], 'unavailable');
     data.nodes[1].gpu_count = null;
     const context = ctx(data);
-    const overview = overviewGroupsTable(renderToStaticMarkup(<OverviewPage ctx={context} />));
+    const overview = overviewPlaces(renderToStaticMarkup(<OverviewPage ctx={context} />));
     const card = renderToStaticMarkup(<ClustersPage ctx={context} />).split('</section>')[0];
     const plan = renderToStaticMarkup(<PlanPage ctx={context} />);
     // Where to run says the unavailable total is unknown rather than summing known nodes.
     expect(plan).toContain(t('summary.capacity', { usable: 0, unavailable: '—' }));
     // Overview and the card show no usable GPUs in the outage tone.
-    expect(overview).toContain(meterText('0 / 0'));
+    expect(overview).toContain(t('clusters.noUsable'));
     expect(overview).toContain('<span class="status red">');
-    expect(card).toContain(hero(0, 0, 'red-text'));
+    expect(card).toContain(
+      noUsable(`${t('clusters.state.down')} · ${t('clusters.state.drain')}`, 'red-text'),
+    );
     // Nowhere is the one known node's 8 GPUs passed off as the unavailable total.
     for (const html of [overview, card, plan])
       expect(html).not.toContain(t('clusters.bar.unavailable', { count: 8 }));
-    // The card's bar is hatched as unknown and says the unavailable total is not known.
-    expect(card).toContain('class="capacity-bar unknown"');
-    expect(capacityBar(card)).toContain(t('clusters.bar.unavailable', { count: '—' }));
-    const unknown = ctx(clusterData(['mixed', 'new_scheduler_state'], 'unknown'));
-    // The card's bar names the unknown node; the overview row keeps its lower bound only.
-    expect(capacityBar(renderToStaticMarkup(<ClustersPage ctx={unknown} />))).toContain(
-      t('summary.unknownNodes', { count: 1 }),
-    );
   },
 );
 
@@ -1075,7 +1097,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(html).toContain('sacct -j');
     expect(html.indexOf('sacct -j')).toBeLessThan(html.indexOf(' hidden=""'));
     // The exit reads as words; the scheduler's raw code is the tooltip.
-    expect(html).toContain(`<span title="0:9">${t('failure.signal', { signal: 9 })}</span>`);
+    expect(html).toContain(`<dd title="0:9">${t('failure.signal', { signal: 9 })}</dd>`);
     expect(html).not.toContain('>0:9<');
     expect(html).not.toContain('drawer-metrics');
     for (const key of ['job.submitted', 'job.started', 'job.waiting', 'common.sampledAt'] as const)

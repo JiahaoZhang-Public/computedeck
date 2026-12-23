@@ -47,9 +47,24 @@ export interface Delivery {
   notes?: string[];
   test?: boolean;
 }
+/** One job, or one array, that sends a message when it ends. */
+export interface Watch {
+  id: string;
+  name: string;
+  job: string;
+  channels: string[];
+}
+export interface Watches {
+  watches: Watch[];
+  channels: Pick<Channel, 'id' | 'name' | 'kind'>[];
+  /** Whether the service's computer can show notifications. */
+  desktop: boolean;
+}
 export interface NotifyState {
   channels: Channel[];
   rules: Rule[];
+  /** Absent on older services. */
+  watches?: Watch[];
   kinds: ChannelKind[];
   event_types: string[];
   placeholders: string[];

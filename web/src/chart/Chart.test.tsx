@@ -216,7 +216,7 @@ it('measures the plot in CSS pixels, keeps three y labels per plot, and disconne
     resize([{ contentRect: { width: 320 } } as ResizeObserverEntry], {} as ResizeObserver),
   );
   for (const svg of container.querySelectorAll('svg')) {
-    expect(svg.getAttribute('viewBox')).toBe('0 0 320 120');
+    expect(svg.getAttribute('viewBox')).toBe('0 0 320 140');
     expect(svg.getAttribute('preserveAspectRatio')).not.toBe('none');
     expect(svg.querySelectorAll('.bucket-axis')).toHaveLength(3);
   }

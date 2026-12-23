@@ -25,12 +25,6 @@ export function seriesFormat(series: ChartSeries | string): NonNullable<ChartSer
     ? { kind: series === 'utilization' ? ('percent' as const) : ('gpu' as const) }
     : (series.format ?? seriesFormat(series.id));
 }
-export function seriesScope(series: ChartSeries) {
-  return (
-    series.scope ??
-    t(seriesFormat(series).kind === 'percent' ? 'chart.measuredScope' : 'chart.mineScope')
-  );
-}
 function figure(value: number | null, lower: boolean, series: ChartSeries | string) {
   if (value === null) return '—';
   // Round bounds down explicitly, including on older WebKit without roundingMode.
@@ -52,11 +46,29 @@ export function statistics(bucket: Bucket, id: ChartSeries | string) {
     expected: bucket.expected_samples ?? '—',
   });
 }
+export function bucketValue(bucket: Bucket, id: ChartSeries | string) {
+  return figure(bucket.value, bucket.lower_bound, id);
+}
+/** What qualifies a bucket's figure; a complete one needs no words. */
+export function qualifiers(bucket: Bucket) {
+  return [
+    bucket.value === null ? formatMessage(bucket.gap_reason) : '',
+    bucket.known_sources === null
+      ? t('chart.coverageUnknown')
+      : bucket.known_sources < bucket.total_sources!
+        ? t('chart.sources', { known: bucket.known_sources, total: bucket.total_sources! })
+        : bucket.partial
+          ? t('chart.partialData')
+          : '',
+    bucket.so_far ? t('chart.soFar') : '',
+    bucket.held_from ? t('chart.held', { time: compactTime(bucket.held_from) }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 export function reading(bucket: Bucket, id: ChartSeries | string) {
   const value =
-    bucket.value === null
-      ? `— ${formatMessage(bucket.gap_reason)}`
-      : figure(bucket.value, bucket.lower_bound, id);
+    bucket.value === null ? `— ${formatMessage(bucket.gap_reason)}` : bucketValue(bucket, id);
   const sources =
     bucket.known_sources === null
       ? t('chart.coverageUnknown')

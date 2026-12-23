@@ -16,6 +16,7 @@ import { TIER_LABELS, TIER_TONES } from '../tiers';
 import { Chips, Empty, Panel, Switch } from '../ui';
 import { MarketplaceTab } from './Marketplace';
 import type { Ctx } from './shared';
+import { ToolsPending } from './ToolsPending';
 
 /** Settings a tool needs before it can be switched on. */
 function missing(tool: Tool) {
@@ -66,15 +67,15 @@ function ToolTile({
   onOpen: () => void;
   onToggle: (enabled: boolean) => void;
 }) {
-  const status = tool.rejected
+  // One short line at most: the tool's state when it has one; what it does is in the drawer.
+  // Its counts are this service's own, so they have no place among example data.
+  const line = tool.rejected
     ? formatMessage(tool.rejected)
     : tool.enabled
-      ? summary(tool)
+      ? !ctx.demo && summary(tool)
       : missing(tool).length
         ? t('toolbox.needsSetup')
         : '';
-  // One short line at most: the tool's state when it has one; what it does is in the drawer.
-  const line = status;
   return (
     <article className={`tool-tile ${tool.enabled ? 'on' : ''} ${tool.rejected ? 'broken' : ''}`}>
       <button
@@ -393,7 +394,11 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'installed', label: t('toolbox.installed'), count: ctx.tools.length },
+            {
+              value: 'installed',
+              label: t('toolbox.installed'),
+              count: ctx.toolsPending ? undefined : ctx.tools.length,
+            },
             { value: 'market', label: t('toolbox.market') },
           ]}
         />
@@ -424,7 +429,9 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {bar}
-      {!ctx.tools.length ? (
+      {ctx.toolsPending ? (
+        <ToolsPending ctx={ctx} />
+      ) : !ctx.tools.length ? (
         <Panel>
           <Empty title={t('toolbox.empty')} text={t('toolbox.emptyHint')} />
         </Panel>

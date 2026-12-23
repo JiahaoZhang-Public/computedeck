@@ -4,7 +4,7 @@ import { gpuModels } from './plan';
 import type { PlanOption, PlanRequest } from './plan';
 import type { ComputeNode, Dashboard, Job } from './types';
 
-export type SubmitFormat = 'line' | 'header';
+export type SubmitFormat = 'command' | 'line' | 'header';
 
 export function canCopySubmit(option: PlanOption) {
   return (
@@ -103,10 +103,14 @@ export function submitFlags(
     const mm = String(minutes % 60).padStart(2, '0');
     flags.push(`-t ${days}-${hh}:${mm}:00`);
   } else if (request.hours === 0) notes.push(t('plan.submit.zeroTime'));
-  return {
-    text: format === 'header' ? flags.map((flag) => `#SBATCH ${flag}`).join('\n') : flags.join(' '),
-    notes,
-  };
+  const line = flags.join(' ');
+  const text = {
+    // Flags after the script's name would go to the script, so the name comes last.
+    command: `sbatch ${line} your-job.sh`,
+    line,
+    header: flags.map((flag) => `#SBATCH ${flag}`).join('\n'),
+  }[format];
+  return { text, notes };
 }
 
 export function jobPlanRequest(job: Job, nodes: ComputeNode[]): PlanRequest {

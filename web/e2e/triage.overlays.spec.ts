@@ -17,7 +17,8 @@ test('partial collection: a stale login opens its diagnosis from Overview', asyn
   await page.goto('/?demo=true#/overview');
   await ready(page);
   const stale = page.locator('.attention-open').filter({ hasText: 'carol' });
-  await expect(stale).toBeInViewport();
+  // On a phone the figures and failed jobs fill the first screen; the status button counts it.
+  if (page.viewportSize()!.width >= 600) await expect(stale).toBeInViewport();
   await stale.click();
   await expect(page.locator('#modal-title')).toBeVisible();
   await expect(page).toHaveURL(/source=example%3Acluster-a-carol/);
@@ -52,7 +53,8 @@ test('crowded queue: a grouped failure leads to the scheduler record', async ({ 
   const items = page.locator('.fold-member[data-detail-key="failure"]');
   await expect(items).toHaveCount(59);
   await items.first().click();
-  await expect(page.locator('#detail-title')).toHaveText('train-sweep');
+  // The title tells the elements of an array apart.
+  await expect(page.locator('#detail-title')).toHaveText(/^train-sweep \[\d+\]$/);
   await expect(page.locator('.failure-explanation')).toBeVisible();
 });
 
@@ -62,10 +64,11 @@ test('the first issue names the last observed job and a metric opens its queue',
 }) => {
   await page.goto('/?demo=true#/overview');
   await ready(page);
-  const impact = page.locator('.attention .impact');
+  // Failed jobs come first; the stale login still names what it last saw.
+  await expect(page.locator('.failed-jobs').first()).toBeInViewport();
+  const impact = page.locator('.attention .impact').filter({ hasText: 'text-encoder' });
   await expect(impact).toContainText('text-encoder / eval');
   await expect(impact).toContainText(locale === 'zh-CN' ? '当前状态未知' : 'Current state unknown');
-  await expect(impact).toBeInViewport();
   await page.locator('.stat-link[href="#/jobs?state=pending"]').click();
   await expect(page).toHaveURL(/#\/jobs\?state=pending/);
   await expect(page.locator('[data-detail-id="example:cluster-a:48214"]')).toBeVisible();

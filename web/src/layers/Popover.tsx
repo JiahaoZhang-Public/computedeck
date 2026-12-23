@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useId } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useId } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLayer, useMedia, modalHost } from './stack';
@@ -20,6 +20,14 @@ export function Popover({
   fromEnd?: boolean;
 }) {
   const touch = useMedia('(pointer: coarse)');
+  // Back changes the page behind it, which it was opened from. The page renders again while the
+  // event is still being delivered: a listener renewed by that render would not hear it.
+  const leave = useEffectEvent(close);
+  useEffect(() => {
+    const onBack = () => leave();
+    window.addEventListener('popstate', onBack);
+    return () => window.removeEventListener('popstate', onBack);
+  }, []);
   if (touch)
     return (
       <Sheet
@@ -66,12 +74,17 @@ function Floating({
     const node = ref.current!;
     function place() {
       const rect = anchor.getBoundingClientRect();
-      const box = node.getBoundingClientRect();
-      node.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - box.width - 8))}px`;
-      const below = rect.bottom + 4;
-      const above = rect.top - box.height - 4;
-      const top = below + box.height <= innerHeight - 8 ? below : above;
-      node.style.top = `${Math.max(8, Math.min(top, innerHeight - box.height - 8))}px`;
+      const { width } = node.getBoundingClientRect();
+      node.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - width - 8))}px`;
+      // It takes the side with room and scrolls there, so that it never covers its button.
+      const height = node.scrollHeight + 2;
+      const below = innerHeight - rect.bottom - 12;
+      const above = rect.top - 12;
+      const under = height <= below || below >= above;
+      const room = Math.max(160, under ? below : above);
+      node.style.maxHeight = `${room}px`;
+      const top = under ? rect.bottom + 4 : rect.top - 4 - Math.min(height, room);
+      node.style.top = `${Math.max(8, top)}px`;
     }
     place();
     window.addEventListener('resize', place);

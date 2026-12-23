@@ -21,6 +21,17 @@ export function GroupMark({ group, label }: { group?: Group; label?: string }) {
   );
 }
 
+/** The "≥" of a lower bound as its own quiet mark, so a large figure stays the figure. */
+export function Bounded({ value }: { value: ReactNode }) {
+  if (typeof value !== 'string' || !value.startsWith('≥ ')) return value;
+  return (
+    <>
+      <span className="bound">≥ </span>
+      {value.slice(2)}
+    </>
+  );
+}
+
 export function Meter({ value, text }: { value: number | null; text?: ReactNode }) {
   const width = Math.max(0, Math.min(100, value ?? 0));
   return (
@@ -39,12 +50,15 @@ export function Stat({
   unit,
   hint,
   href,
+  alert,
 }: {
   label: string;
   href?: string;
   value: ReactNode;
   unit?: string;
   hint?: ReactNode;
+  /** The figure is a problem, so it reads in red. */
+  alert?: boolean;
 }) {
   return (
     <div className="stat">
@@ -56,7 +70,7 @@ export function Stat({
       ) : (
         <span className="stat-label">{label}</span>
       )}
-      <span className="stat-value">
+      <span className={alert ? 'stat-value red-text' : 'stat-value'}>
         {value}
         {unit && <small>{unit}</small>}
       </span>
@@ -173,6 +187,8 @@ export function Switch({
   checked,
   label,
   name,
+  id,
+  describedBy,
   disabled,
   onChange,
 }: {
@@ -181,6 +197,8 @@ export function Switch({
   label: string;
   /** What the switch turns on, for screen readers; the state is announced separately. */
   name?: string;
+  id?: string;
+  describedBy?: string;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
@@ -190,7 +208,9 @@ export function Switch({
       <input
         type="checkbox"
         role="switch"
+        id={id}
         aria-label={name}
+        aria-describedby={describedBy}
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}

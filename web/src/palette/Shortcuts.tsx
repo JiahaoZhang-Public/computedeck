@@ -56,6 +56,7 @@ export function Shortcuts({ close }: { close: () => void }) {
             <Row keys={['J']}>{t('shortcuts.next')}</Row>
             <Row keys={['K']}>{t('shortcuts.previous')}</Row>
             <Row keys={['↵']}>{t('shortcuts.open')}</Row>
+            <Row keys={[modKey(), '↵']}>{t('shortcuts.openTab', { key: modKey() })}</Row>
           </dl>
         </section>
         <section>

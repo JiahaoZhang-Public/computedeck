@@ -1,5 +1,6 @@
 import type { DriverInfo, Source } from './types';
 import { formatMessage, localized, t } from './i18n';
+import { sourceFailure } from './sourceHelp';
 
 /** Whether the first collection of a newly added source has finished. */
 export function checkFinished(source: Source) {
@@ -12,16 +13,20 @@ type CheckRow = {
   label: string;
   state: 'ok' | 'failed' | 'pending' | 'skipped' | 'missing';
   detail?: string;
+  /** What the other side said, in its own words. */
+  raw?: string;
 };
 
 export function checklist(source: Source | undefined, info: DriverInfo): CheckRow[] {
   const done = !!source && checkFinished(source);
   const failed = done && source.status === 'error';
+  const failure = failed ? sourceFailure(source) : null;
   const rows: CheckRow[] = [
     {
       label: t('source.check.connection'),
       state: !done ? 'pending' : failed ? 'failed' : 'ok',
-      detail: failed ? formatMessage(source.error) : undefined,
+      detail: failed ? failure?.line || formatMessage(source.error) : undefined,
+      raw: failure?.line ? failure.detail : undefined,
     },
   ];
   for (const check of info.checks) {
