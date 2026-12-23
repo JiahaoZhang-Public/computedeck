@@ -2,6 +2,101 @@
 
 ## Unreleased
 
+## 4.0.0rc1 (2026-12-22)
+
+This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v2.0.0) remains the stable release. The configuration format, saved data and plugin interfaces (`PLUGIN_API = 1`, `WEB_API = 1`) carry over, and the HTTP API only gains fields and routes. A plugin that declares an upper bound below 4.0, such as `requires=">=0.3,<4"`, must widen it (for example to `<5`) before it loads. The first-look and seven-day field trials that began with 3.0 are still open.
+
+### See what matters first
+
+- Open the app to how many GPUs are free and where, then to the jobs that failed in the last 24 hours, each with its cause. Jobs of one name or array share a row, which opens a job that failed that way. When some logins have no records, the count is a lower bound.
+- See each cluster and cloud as one row with its state, its load and what is free. Click anywhere on a row or figure to open it.
+- Read what changed since your last visit in one line: how many jobs failed, completed and started, each linked to exactly those jobs.
+- See what stops the first collection, instead of a row of dashes, until something has been read.
+- Read why each **Needs attention** item is there. The status panel lists everything it counts and leads with the sources that have problems, as Sources does. When one login of a cluster is out of date, its name stands beside the state.
+- Use a calmer sidebar: the daily pages first, then sources and tools, without counters. **Example data** is now a switch in Settings, in search and on the setup page.
+- Read a chart's values as figures above it, and move between periods with buttons beside the title.
+- See the limits of each cluster account in the table, the time used of a running job's limit, the GPUs a queued array asked for, and why a cluster has no usable GPUs.
+- Copy a complete `sbatch` command on Where to run with one button. The flags alone and `#SBATCH` lines are in the menu beside it. When several logins of a cluster are connected, the command says which one to run it with.
+- Read every estimate on Where to run on one scale: likely to start, might start, likely to wait behind your jobs. Queued GPUs that the estimate leaves out are counted beside it.
+- See the price of every machine without scrolling sideways in a small window: a long SSH name is shortened first.
+- On a phone, the filters of Jobs open from one button and choices scroll in one row instead of filling the screen. The figures and the command of Where to run fit one screen, and recent notifications read as cards.
+
+### Get around faster
+
+- Go through a list without closing its panel: buttons for the previous and next item show the position, such as "3 of 62". **J** and **K** do the same and also open folded groups. They now walk the lists of Overview and Activity and the elements of a job array.
+- Find a job in fewer rows. Jobs of one name are one result with their count, the elements of an array are found by ID, and a last line leads to all matches in Jobs.
+- Go from a search field to its results with the down arrow, and open the only result with Enter.
+- Keep your place: a new page starts at its heading, going back returns to where you were, a list stays where it is when its panel closes, and Escape closes the open panel before it dismisses a message.
+- Type right after **⌘K** (**Ctrl K**): the first letters are kept while search opens.
+- Use the keyboard without losing the focus when a button changes, a job in an array closes or a list ends.
+- Refresh what you are looking at: the button also reloads the open page's history and says how it went once the answer is there.
+- On a phone, open **More** from the bottom of the screen and close any panel by swiping it down. Going back no longer leaves a panel open over another page. Small buttons are easier to hit, and long names and addresses stay readable beside them.
+- Read that the list of tools could not be loaded, with a button to try again, instead of seeing tools as missing or off.
+
+### At home on every screen
+
+The layout and controls were checked against published platform guidance (Apple's Human Interface Guidelines, Material Design 3 and WCAG 2.2, as collected in [platform-design-skills](https://github.com/ehmo/platform-design-skills)).
+
+- On a tablet, every page is one press away in a narrow bar of icons with their names, in place of a menu that had to be opened first. From 1024 pixels, details open beside the list instead of over it; before, that took 1200.
+- Make text larger in the browser and everything follows: text, rows, controls and the layout itself. At twice the size, no page needs sideways scrolling on a phone 375 pixels wide.
+- On a touch screen, body text is 16 pixels, every page name in the sidebar takes a full 44-pixel press, and a phone no longer zooms in when a field is chosen. The current tab is filled as well as coloured.
+- See what can be pressed: one blue marks links, primary buttons, switches that are on and focus. A pressed button responds at once.
+- Turn **Single-key shortcuts** and **Example data** on or off with a switch in Settings.
+- Open a job, failure or machine in a new tab with **⌘** (**Ctrl**) and a click or Enter, as for a link.
+- Install ComputeDeck as an app from the browser: it gets its own icon and window, with Jobs, Where to run and Activity in the icon's menu. Where the browser allows it, the icon shows how many items need attention while the app is open. See [the installation guide](docs/install.md#use-it-as-an-app).
+- Save a view, send a team message or enter the access token with something missing, and the page points at the field, instead of greying the button out.
+- Rely on your system settings: surfaces are solid when you ask for less transparency or more contrast, and nothing sits under the notch or the home bar of a phone.
+
+### Start without a manual
+
+- Choose **Find my clusters** to see which hosts of your SSH configuration are clusters or GPU machines, name them and add them together. `computedeck setup` does the same in the terminal.
+- Read the app in Chinese at once when your browser is set to Chinese and nothing else was chosen.
+- Save a source and have it checked at once. A failed SSH connection leads with its cause and the next step.
+- Read which entry and field `computedeck import` could not accept, and what it accepts.
+
+### Find out why a job failed
+
+- Choose **Show output** on a failed Slurm job to read its last lines and compare peak memory with the request. ComputeDeck reads them from the cluster only when you ask and does not store them. The end of the output is in view first.
+- Read a job's name and state first, with its number in the array; its identifiers are under Details, with a copy button. Rows in Activity open the same panel, and an ended job shows its recorded GPUs.
+
+### Hear when a job ends
+
+- Choose **Tell me when it ends** in a job's details and get one message when it does; for an array, one message when its last element has ended, with a count by outcome. Nothing has to be set up first: the message is a desktop notification on this computer, and a test is shown at once. With email or webhook channels the button asks where to send it.
+- Use **This computer** as a channel in any notification rule. Set **Address of this page** in the Notifications settings to add a link to the job to every message.
+- Choose **Tell me when a job fails** on the Notifications page to set up the most common rule in one step. The page leads with followed jobs and rules; with example data it shows example ones and never your own.
+- Get "outcome unknown" for a followed job whose ending was not recorded, instead of no message.
+- Let the AI model finish: its reply was limited to 800 tokens, which its own thinking could use up. A refused or cut-off reply now sends the template text and says so.
+
+### Answers in the terminal
+
+- Run `computedeck status`, `jobs` and `gpus` for the same figures as the app, with the service running or stopped. `--json` serves scripts, and `--example` shows them without a source.
+- Run `computedeck wait <job>` to continue when a job or array ends. The exit status tells completed, failed, not found, unknown outcome and timed out apart; it never reports success when it cannot tell. See [the terminal guide](docs/terminal.md).
+- See the address and the data directory when `computedeck serve` is ready, and the reason in one line when it cannot start: the port is taken, the data directory is in use or cannot be written, or the database is damaged.
+- Read the known source ids when `computedeck doctor --source` is given one it does not know.
+
+### Your data is safe
+
+- Keep checked copies of the database without doing anything: one a day (the newest three) and one before each upgrade (the newest two), beside the copies you make yourself. A copy is checked before an older one is removed, so a damaged database never replaces the good copies.
+- Put a copy back with `computedeck restore`. It lists the copies, refuses a damaged or newer one, refuses while the service runs, and keeps the database it replaces.
+- Restore on a new computer, with the changes that were still in the database's log and without sending old messages again.
+- See **Needs attention** when the database is damaged or a daily copy cannot be written, and what to do when a damaged database stops the service from starting.
+- Keep history when the computer's clock is wrong. A clock far ahead no longer removes it, and an observation dated in the future is no longer shown as current.
+- Record a collection's figures and its events together or not at all, so a failed write cannot lose the end of a job.
+- Collect from other clusters while one is slow: a source that waits for its cluster no longer holds a place that others need. Collection also continues at once after the clock is set back.
+
+### Usage and cost
+
+- Lead Usage & cost with today's spend in large figures, one card per currency with its last seven days, and the GPU-hours of the week; then current use and the chart. The tables are behind one disclosure and name the period they cover. Currencies keep one order: most spent in seven days first.
+- Lead with GPU use when nothing has a price, and say what will appear when no source is connected.
+- See when the scheduler expects a queued job to start next to how long it has waited, also when a limit holds it.
+- Compare waiting with moving. **Find another place** for a queued job says in one line where to submit it instead, or that waiting looks best, and below it how long and why the job waits now. The queue it is already in is no longer offered.
+- Fold the request into one line on Where to run when it came from a job.
+
+### Faster with a long history
+
+- Load the dashboard, usage history and Activity much faster with many jobs and months of history. A slow request no longer holds up the rest of the page.
+- Search and filter a large event log without stalling the service: filtering by source, or asking for a few rows, could take minutes.
+
 ## 3.0.0rc1 (2026-12-21)
 
 This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v2.0.0) remains the stable release. Back up the data directory before upgrading. Check each plugin's package and runtime requirements for 3.0 support. The first-look and seven-day field trials are still open.
