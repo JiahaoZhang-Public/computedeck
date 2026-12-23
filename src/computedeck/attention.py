@@ -216,6 +216,16 @@ def derive(
             )
 
     for key, error in (loop_errors or {}).items():
+        if key in ("database", "backup"):
+            add(
+                "database_damaged" if key == "database" else "backup_failed",
+                {"kind": "service", "id": key, "name": "ComputeDeck"},
+                "error" if key == "database" else "warn",
+                observed_at=error.get("at"),
+                details=[error["error"]],
+                action="health",
+            )
+            continue
         name = key
         collector = key == "collector" or key.startswith("collector:")
         if key.startswith("collector:commit:"):

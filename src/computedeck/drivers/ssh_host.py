@@ -427,7 +427,7 @@ class SSHHostDriver:
         try:
             output = await ssh.run(alias, probe_command())
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         return parse_machine(output, source, alias)

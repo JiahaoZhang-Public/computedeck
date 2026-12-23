@@ -1,6 +1,7 @@
 """Observed usage integrals. Missing collection time is never filled with zero."""
 
 import math
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -132,9 +133,9 @@ def rollup_history(
             bucket = buckets[hour]
             bucket["observed_seconds"] += seconds
             for key, sample in point[by].items():
-                group = bucket["groups"].setdefault(
-                    key,
-                    {
+                group = bucket["groups"].get(key)
+                if group is None:
+                    group = bucket["groups"][key] = {
                         "gpu_hours": None,
                         "gpu_observed_seconds": 0.0,
                         "spend": {},
@@ -142,8 +143,7 @@ def rollup_history(
                         "gpu_partial": False,
                         "spend_partial": False,
                         "spend_known": False,
-                    },
-                )
+                    }
                 group["observed_seconds"] += seconds
                 allocated = sample["allocated"]
                 known = allocated if allocated is not None else sample["known_allocated"]
@@ -184,28 +184,36 @@ def account_points(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for cluster, accounts in point.get("by_account", {}).items()
         for account in accounts
     }
+    accounts_of: dict[str, list[tuple[str, str]]] = {}
+    for cluster, account in names:
+        accounts_of.setdefault(cluster, []).append((account, f"{cluster}/{account}"))
+    # Readers never change a sample, so equal ones are one object: far fewer to build.
+    shared: dict[tuple[int | None, bool, int], dict[str, Any]] = {}
     result = []
     for point in points:
         if "by_account" not in point:
             result.append({"at": point["at"]})
             continue
         samples = {}
-        for cluster, account in names:
+        for cluster, accounts in accounts_of.items():
             group = point.get("by_group", {}).get(cluster)
             if group is None or cluster not in point["by_account"]:
                 continue
-            known = (
-                None
-                if group["known_allocated"] is None
-                else point["by_account"][cluster].get(account, 0)
-            )
-            samples[f"{cluster}/{account}"] = {
-                "allocated": None if group["allocated"] is None else known,
-                "known_allocated": known,
-                "unknown_allocation_sources": group["unknown_allocation_sources"],
-                "spend": {},
-                "spend_unknown": 0,
-            }
+            held = point["by_account"][cluster]
+            complete = group["allocated"] is not None
+            unknown = group["unknown_allocation_sources"]
+            for account, key in accounts:
+                known = None if group["known_allocated"] is None else held.get(account, 0)
+                sample = shared.get((known, complete, unknown))
+                if sample is None:
+                    sample = shared[(known, complete, unknown)] = {
+                        "allocated": known if complete else None,
+                        "known_allocated": known,
+                        "unknown_allocation_sources": unknown,
+                        "spend": {},
+                        "spend_unknown": 0,
+                    }
+                samples[key] = sample
         result.append({"at": point["at"], "by_account": samples})
     return result
 
@@ -433,10 +441,14 @@ def usage_chart_series(
     currencies = sorted(
         {c for b in rollup["buckets"] for g in b["groups"].values() for c in g["spend"]}
     )
+    stamps = sorted(p["at"] for p in points if "by_group" in p)
+    counts = [
+        bisect_left(stamps, b["end"]) - bisect_left(stamps, b["at"]) for b in rollup["buckets"]
+    ]
     result = []
     for kind, key in [("gpu_hours", g) for g in groups] + [("money", c) for c in currencies]:
         buckets = []
-        for b in rollup["buckets"]:
+        for b, count in zip(rollup["buckets"], counts, strict=True):
             entries = (
                 [b["groups"][key]]
                 if kind == "gpu_hours" and key in b["groups"]
@@ -462,9 +474,7 @@ def usage_chart_series(
                     "value": value,
                     "min": value,
                     "max": value,
-                    "samples": sum(
-                        b["at"] <= p["at"] < b["end"] and "by_group" in p for p in points
-                    ),
+                    "samples": count,
                     "held_from": None,
                     "expected_samples": None,
                     "known_sources": None,

@@ -434,9 +434,9 @@ async def test_job_logs_of_a_routed_source_are_read_through_the_jump_host(
 
     async def run(alias: str, command: str) -> str:
         routed.append(ssh.route_options())
-        return "   StdOut=/home/alice/logs/eval.out" if command.startswith("scontrol") else "done\n"
+        return "   StdOut=/home/alice/logs/eval.out" if "scontrol" in command else "done\n"
 
-    monkeypatch.setattr(notify.ssh, "run", run)
+    monkeypatch.setattr(ssh, "run", run)
     event = {"source_id": source["id"], "data": {"job": {"id": "cluster-b:41"}}}
     assert await notify.job_log(store, event) == "done\n"
     assert [proxy(tuple(route)) for route in routed] == [HOP, HOP]

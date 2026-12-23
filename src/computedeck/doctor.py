@@ -10,7 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from . import auth, credentials, drivers, nodes, plugins, routes
+from . import auth, credentials, drivers, nodes, paths, plugins, routes
 from .drivers import ssh
 from .errors import SourceError
 from .ssh_config import validate_alias, validate_username
@@ -62,6 +62,40 @@ async def ssh_config(alias: str, options: list[str]) -> dict[str, str]:
     if process.returncode:
         raise ValueError("Invalid SSH configuration")
     return dict(line.split(None, 1) for line in stdout.decode().splitlines() if " " in line)
+
+
+# What to do about a failed login, by ssh.failure_cause. Also used by host discovery.
+LOGIN_HINTS = {
+    "unknown": (
+        "Check the username, key and known_hosts; test ssh -o BatchMode=yes with this alias.",
+        "检查用户名、密钥和 known_hosts，并用此别名测试 ssh -o BatchMode=yes。",
+    ),
+    "timeout": (
+        "The check timed out before completion. Wait for any active collection "
+        "and retry; this alone does not identify a network or authentication failure.",
+        "检查未能在时限内完成。请等待当前采集结束后重试；仅凭超时无法确定网络或认证故障。",
+    ),
+    "authentication": (
+        "Authentication was rejected. Check the login name, key access and "
+        "any required credential update on the collecting machine.",
+        "认证被拒绝。检查登录用户名、密钥权限，并在采集机器更新所需凭据。",
+    ),
+    "host_key": (
+        "Host identity verification failed. Verify the host key with its administrator "
+        "before updating known_hosts; do not disable verification.",
+        "主机身份验证失败。先向管理员核实主机密钥，再更新 known_hosts；不要关闭验证。",
+    ),
+    "network": (
+        "The host is unreachable. Check the network, required VPN and jump-host route "
+        "before retrying.",
+        "无法到达主机。重试前检查网络、所需 VPN 和跳板路由。",
+    ),
+    "refused": (
+        "The host refused the connection. Check the SSH port and whether "
+        "its SSH service is running.",
+        "主机拒绝了连接。检查 SSH 端口及远端 SSH 服务是否运行。",
+    ),
+}
 
 
 def beyond(name: str) -> dict[str, tuple[str, str]]:
@@ -368,39 +402,11 @@ async def _source_checks(
                 connected,
                 "SSH BatchMode login",
                 "SSH BatchMode 登录",
-                "Check the username, key and known_hosts; "
-                "test ssh -o BatchMode=yes with this alias.",
-                "检查用户名、密钥和 known_hosts，并用此别名测试 ssh -o BatchMode=yes。",
+                *LOGIN_HINTS["unknown"],
             )
         )
         if not connected:
-            hints = {
-                "timeout": (
-                    "The check timed out before completion. Wait for any active collection "
-                    "and retry; this alone does not identify a network or authentication failure.",
-                    "检查未能在时限内完成。请等待当前采集结束后重试；仅凭超时无法确定网络或认证故障。",
-                ),
-                "authentication": (
-                    "Authentication was rejected. Check the login name, key access and "
-                    "any required credential update on the collecting machine.",
-                    "认证被拒绝。检查登录用户名、密钥权限，并在采集机器更新所需凭据。",
-                ),
-                "host_key": (
-                    "Host identity verification failed. Verify the host key with its administrator "
-                    "before updating known_hosts; do not disable verification.",
-                    "主机身份验证失败。先向管理员核实主机密钥，再更新 known_hosts；不要关闭验证。",
-                ),
-                "network": (
-                    "The host is unreachable. Check the network, required VPN and jump-host route "
-                    "before retrying.",
-                    "无法到达主机。重试前检查网络、所需 VPN 和跳板路由。",
-                ),
-                "refused": (
-                    "The host refused the connection. Check the SSH port and whether "
-                    "its SSH service is running.",
-                    "主机拒绝了连接。检查 SSH 端口及远端 SSH 服务是否运行。",
-                ),
-            }
+            hints = dict(LOGIN_HINTS)
             if route is not None:
                 # The jump host answered: what failed lies between it and the target.
                 hints.update(beyond(route["name"]))
@@ -490,8 +496,8 @@ async def _source_checks(
 
 
 def local_checks(directory: Path, port: int) -> list[dict[str, Any]]:
-    private = not directory.exists() or (
-        directory.is_dir() and directory.stat().st_mode & 0o077 == 0
+    private = paths.unusable(directory) is None and (
+        not directory.exists() or directory.stat().st_mode & 0o077 == 0
     )
     rows = [
         check(
@@ -546,16 +552,18 @@ async def diagnose(
             )
         sources = store.sources() if store is not None else []
         if source_id is not None:
+            known = [source["id"] for source in sources]
             sources = [source for source in sources if source["id"] == source_id]
             if not sources:
+                ids = ", ".join(known)
                 rows.append(
                     check(
                         "source",
                         False,
                         "Configured source",
                         "已配置来源",
-                        "Use an existing source id.",
-                        "使用已存在的来源 ID。",
+                        f"Use one of: {ids}." if known else "No source is set up yet.",
+                        f"可用的来源 ID：{ids}。" if known else "还没有设置任何来源。",
                     )
                 )
         else:

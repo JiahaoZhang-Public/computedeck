@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 
+from ..errors import SourceError
 from ..ssh_config import validate_alias
 
 # OpenSSH lines that say nothing to the user: banner rules around host-key warnings, and
@@ -83,6 +84,12 @@ def failure_cause(error: BaseException) -> str:
     if "connection closed" in text or "connection reset" in text:
         return "closed"
     return "unknown"
+
+
+def source_error(error: SSHError) -> SourceError:
+    """A source's failure, coded by its cause when OpenSSH's own words say which."""
+    cause = failure_cause(error)
+    return SourceError("ssh_failed" if cause == "unknown" else f"ssh_{cause}", str(error))
 
 
 def through(jump: str | None) -> AbstractContextManager[None]:

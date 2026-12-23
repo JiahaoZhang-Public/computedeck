@@ -16,25 +16,24 @@ import logging
 import math
 import re
 import secrets
-import shlex
 import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import routes
-from ..drivers import ssh
+from ..demo import notifications as example_notifications
 from ..errors import SourceError, message
 from ..events import FAILURE_OUTCOMES, OUTCOMES
+from ..evidence import job_log
 from ..plugins import Plugin, PluginContext, SettingField
-from ..ssh_config import validate_alias
 from ..store import Store, now
 from ..toolbox import _coerce
-from . import channels
+from . import channels, watches
 from .channels import Message
 
 NOTIFY_TYPES = ("job.started", "job.finished", "source.failed", "source.recovered")
@@ -44,11 +43,6 @@ logger = logging.getLogger("computedeck")
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_AI_BASE_URL = "https://api.anthropic.com"
 DEFAULT_MAX_PER_HOUR = 20
-LOG_LINES = 60
-# A log written with carriage returns (progress bars) can be one huge "line": the remote
-# command reads at most this many bytes from the end before counting lines.
-LOG_BYTES = 65536
-LOG_CHARS = 8000
 # The AI request, from connecting to the end of the answer; when it runs out the
 # template text is sent.
 AI_TIMEOUT = 90
@@ -64,7 +58,12 @@ FIRST_WAIT = 5
 # dropped rather than sent that late.
 QUEUE_EXPIRY = 86400
 # A missing secret, a bad address or an unknown kind will not fix itself by waiting.
-PERMANENT_ERRORS = ("credential_unavailable", "webhook_url_invalid", "channel_kind_unknown")
+PERMANENT_ERRORS = (
+    "credential_unavailable",
+    "webhook_url_invalid",
+    "channel_kind_unknown",
+    "desktop_unavailable",
+)
 
 # ---- Messages ----
 
@@ -438,6 +437,8 @@ def matches(rule: dict[str, Any], event: dict[str, Any]) -> bool:
         event = {**event, "type": "job.finished", "data": {**data, "outcome": outcome}}
     if not rule.get("enabled", True) or event["type"] not in rule.get("events", []):
         return False
+    if rule.get("job") and not watches.covers(rule, event):
+        return False
     data = event.get("data") or {}
     job = data.get("job") or {}
     if (
@@ -487,6 +488,20 @@ def check_ai_base_url(value: Any) -> str:
     return str(value).rstrip("/")
 
 
+def check_web_address(value: Any) -> None:
+    """An http(s) address of the web app, without anything that belongs to a page or login."""
+    parsed = urlsplit(str(value))
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.query
+        or parsed.fragment
+        or any(char.isspace() for char in str(value))
+    ):
+        raise ValueError("setting_invalid")
+
+
 def check_settings(saved: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The settings as used, and the stored values that are not valid.
 
@@ -518,58 +533,7 @@ def check_settings(saved: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any
     return values, invalid
 
 
-# ---- Job logs and AI summaries ----
-
-_PATH = re.compile(r"/[^\x00-\x1f]{1,1000}")
-
-
-def _as_shown(text: str) -> str:
-    """Each line as a terminal leaves it: a progress bar's carriage returns overwrite it."""
-    return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
-
-
-async def job_log(store: Store, event: dict[str, Any]) -> str | None:
-    """The last lines of a Slurm job's output, read over the source's SSH alias."""
-    source = store.source(event.get("source_id") or "")
-    job = (event.get("data") or {}).get("job") or {}
-    if not source or source.get("driver") != "slurm" or not job.get("id"):
-        return None
-    job_id = str(job["id"]).rsplit(":", 1)[-1]
-    if not re.fullmatch(r"\d+(_\d+)?", job_id):
-        return None
-    # A source collected through an SSH jump host is read through it as well.
-    jump = routes.jump_alias(store.node(source.get("node") or ""))
-    try:
-        alias = validate_alias(source.get("ssh_alias") or "")
-        if jump is not None:
-            validate_alias(jump)
-    except ValueError:
-        return None
-    with ssh.through(jump):
-        # Slurm keeps a finished job in scontrol for a few minutes (MinJobAge). OSError covers
-        # a timeout and an ssh that cannot be started; the message is then sent without a log.
-        try:
-            details = await ssh.run(alias, f"scontrol show job {job_id} 2>/dev/null || true")
-        except (ssh.SSHError, OSError):
-            return None
-        # scontrol prints these fields on dedicated indented lines. Never interpret
-        # key-looking text embedded in JobName, Comment or another field as a path.
-        paths = []
-        for line in details.splitlines():
-            line = line.strip()
-            if line.startswith(("StdOut=", "StdErr=")):
-                path = line.split("=", 1)[1]
-                if _PATH.fullmatch(path):
-                    paths.append(path)
-        for path in dict.fromkeys(paths):
-            command = f"tail -c {LOG_BYTES} -- {shlex.quote(path)} | tail -n {LOG_LINES}"
-            try:
-                text = await ssh.run(alias, command)
-            except (ssh.SSHError, OSError):
-                continue
-            if text.strip():
-                return _as_shown(text[-LOG_BYTES:])[-LOG_CHARS:]
-    return None
+# ---- AI summaries ----
 
 
 async def agent_text(
@@ -623,7 +587,8 @@ async def agent_text(
                     headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
                     json={
                         "model": settings.get("ai_model") or DEFAULT_MODEL,
-                        "max_tokens": 800,
+                        # The model's thinking counts too: a low limit leaves no text.
+                        "max_tokens": 16000,
                         "system": system,
                         "messages": [{"role": "user", "content": "\n\n".join(parts)}],
                     },
@@ -635,8 +600,10 @@ async def agent_text(
     if response.status_code != 200:
         raise SourceError("http_status", status=response.status_code)
     try:
-        blocks = response.json()["content"]
-        if not isinstance(blocks, list):
+        reply = response.json()
+        blocks = reply["content"]
+        # A declined or cut-off reply can still hold some text; the template says more.
+        if not isinstance(blocks, list) or reply.get("stop_reason") in {"refusal", "max_tokens"}:
             raise ValueError
         text = "".join(block["text"] for block in blocks if block.get("type") == "text")
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -701,6 +668,27 @@ def digest_tail(event: dict[str, Any], language: str) -> str:
     )
 
 
+def array_text(
+    store: Store, event: dict[str, Any], values: dict[str, str], language: str
+) -> tuple[str, str]:
+    """What became of a whole array, for the watch that followed it."""
+    words = OUTCOME_TEXT.get(language, OUTCOME_TEXT["en"])
+    counts = watches.array_outcomes(store, event).most_common()
+    comma = "，" if language == "zh-CN" else ", "
+    result = comma.join(f"{count} {words.get(outcome, outcome)}" for outcome, count in counts)
+    name, array, cluster = values["job"], event["data"]["job"]["array_id"], values["cluster"]
+    # Elements that ended before ComputeDeck listed them are not counted, so say what is.
+    if language == "zh-CN":
+        return f"{name}：数组已结束（{cluster}）", f"{name}（{array}）。已观测到的结果：{result}。"
+    return f"{name}: array ended on {cluster}", f"{name} ({array}). Seen to end: {result}."
+
+
+def event_link(settings: dict[str, Any], event: dict[str, Any]) -> str | None:
+    """The event in the web app, when the owner has said where they open it."""
+    address = str(settings.get("web_address") or "").rstrip("/")
+    return f"{address}/#/activity?event={event['id']}" if address and event.get("id") else None
+
+
 async def compose(
     store: Store,
     settings: dict[str, Any],
@@ -735,6 +723,8 @@ async def compose(
             values["outcome"] += f" ({reason})"
     subject = render(rule.get("subject") or defaults[0], values)
     body = render(rule.get("body") or defaults[1], values)
+    if rule.get("job") and event["data"]["job"].get("array_id"):
+        subject, body = array_text(store, event, values, language)
     notes: list[str] = []
     log = await job_log(store, event) if rule.get("include_log") else None
     if rule.get("include_log") and log is None:
@@ -755,9 +745,12 @@ async def compose(
             else f"Collection window: between {since} and {observed}"
         )
         body += f"\n\n{window}"
-    tail = digest_tail(event, language)
+    # The message about a watched array already counts all of its elements.
+    tail = "" if rule.get("job") else digest_tail(event, language)
     if tail:
         body += f"\n\n{tail}"
+    if link := event_link(settings, event):
+        body += f"\n\n{link}"
     if limit_reached:
         notice = (
             "已达到通知上限；后续事件列在动态中。"
@@ -838,6 +831,13 @@ class Notifier:
         ]
 
     def rules(self) -> list[dict[str, Any]]:
+        return [rule for rule in self.all_rules() if not rule.get("job")]
+
+    def watches(self) -> list[dict[str, Any]]:
+        """Rules that follow one job (see watches.py)."""
+        return [rule for rule in self.all_rules() if rule.get("job")]
+
+    def all_rules(self) -> list[dict[str, Any]]:
         return [migrate_rule(rule) for rule in _rows(self.store, "notify_rules")]
 
     def queued(self) -> int:
@@ -855,8 +855,19 @@ class Notifier:
             if key[1] == source and key[3] == observed
         }
         await asyncio.gather(
-            *(self.deliver(rule, event) for rule in self.rules() if matches(rule, event))
+            *(
+                self.watch(rule, event) if rule.get("job") else self.deliver(rule, event)
+                for rule in self.all_rules()
+                if matches(rule, event)
+            )
         )
+
+    async def watch(self, rule: dict[str, Any], event: dict[str, Any]) -> None:
+        """One message at the end of the job, or of the last element of an array."""
+        if watches.live(self.store, event.get("source_id") or "", rule["job"]):
+            return
+        await self.deliver(rule, event)
+        _delete(self.store, "notify_rules", rule["id"])
 
     def _allowed(self, rule: dict[str, Any]) -> bool:
         limit = self.settings()["max_per_hour"]
@@ -1146,10 +1157,37 @@ class Notifier:
                 started.append(task)
         return started
 
+    def close_lost_watches(self) -> None:
+        """End each watch whose job's ending can no longer arrive: it was not delivered
+        (see the silent events in events.py) or its source is gone."""
+        # An ending that is stored and not yet handled is still on its way.
+        if (self.store.plugin_cursor(self.ctx.id) or 0) < self.store.last_event_id():
+            return
+        language = self.store.settings().get("language") or "en"
+        for rule in self.watches():
+            source_id = rule.get("source_id")
+            if not source_id:
+                continue
+            source = self.store.source(source_id)
+            entry = {"rule": rule["id"], "rule_name": rule.get("name")}
+            if source is None:
+                if source_id in self.store.unreadable.get("sources", ()):
+                    continue
+                error = message("source_not_found")
+                _log(self.store, {**entry, "status": "dropped", "error": error})
+            elif source["enabled"] and watches.gone(self.store, rule):
+                subject, body = watches.lost_text(rule, str(source.get("name")), language)
+                entry.update(event=0, event_type="job.finished", subject=subject)
+                self._queue(rule, {"id": 0}, Message(subject=subject, body=body), [], entry)
+            else:
+                continue
+            _delete(self.store, "notify_rules", rule["id"])
+
     async def retry_loop(self) -> None:
         """Retry queued deliveries when due, including those a stop or restart left."""
         try:
             while True:
+                self.close_lost_watches()
                 self.start_due()
                 await asyncio.sleep(RETRY_POLL)
         except asyncio.CancelledError:
@@ -1231,6 +1269,8 @@ def setup(ctx: PluginContext) -> None:
             raise ValueError("setting_invalid")
         if values.get("ai_base_url"):
             check_ai_base_url(values["ai_base_url"])
+        if values.get("web_address"):
+            check_web_address(values["web_address"])
         return values
 
     ctx.validator = validate_settings
@@ -1273,14 +1313,27 @@ def setup(ctx: PluginContext) -> None:
 
     ctx.health = health
 
+    def public(watch: dict[str, Any]) -> dict[str, Any]:
+        return {key: watch.get(key) for key in ("id", "name", "job", "channels")}
+
     def bad_request(error: ValueError) -> HTTPException:
         return HTTPException(422, message(str(error) or "setting_invalid"))
 
     @ctx.router.get("")
-    async def overview() -> dict[str, Any]:
+    async def overview(demo: bool = False) -> dict[str, Any]:
+        # Example data never shows the real rules, whose buttons would change them.
+        shown = (
+            example_notifications()
+            if demo
+            else {
+                "channels": list(notifier.channels().values()),
+                "rules": notifier.rules(),
+                "watches": [public(rule) for rule in notifier.watches()],
+                "log": _recent_log(ctx.store),
+            }
+        )
         return {
-            "channels": list(notifier.channels().values()),
-            "rules": notifier.rules(),
+            **shown,
             "kinds": [
                 {
                     "kind": kind.kind,
@@ -1288,10 +1341,10 @@ def setup(ctx: PluginContext) -> None:
                     "fields": [field.model_dump() for field in kind.fields],
                 }
                 for kind in channels.kinds()
+                if kind.available()
             ],
             "event_types": list(NOTIFY_TYPES),
             "placeholders": list(PLACEHOLDERS),
-            "log": _recent_log(ctx.store),
             "ai_ready": bool(ctx.settings().get("ai_key")),
         }
 
@@ -1319,7 +1372,7 @@ def setup(ctx: PluginContext) -> None:
 
     @ctx.router.delete("/channels/{channel_id}")
     async def delete_channel(channel_id: str) -> dict[str, bool]:
-        if any(channel_id in rule.get("channels", []) for rule in notifier.rules()):
+        if any(channel_id in rule.get("channels", []) for rule in notifier.all_rules()):
             raise HTTPException(409, message("channel_in_use"))
         if not _delete(ctx.store, "notify_channels", channel_id):
             raise HTTPException(404, message("channel_not_found"))
@@ -1330,6 +1383,10 @@ def setup(ctx: PluginContext) -> None:
         channel = notifier.channels().get(channel_id)
         if channel is None:
             raise HTTPException(404, message("channel_not_found"))
+        await send_test(channel)
+        return {"sent": True}
+
+    async def send_test(channel: dict[str, Any]) -> None:
         language = ctx.store.settings().get("language") or "en"
         mail = Message(
             subject="ComputeDeck test" if language != "zh-CN" else "ComputeDeck 测试消息",
@@ -1343,7 +1400,7 @@ def setup(ctx: PluginContext) -> None:
         _log(
             ctx.store,
             {
-                "channel": channel_id,
+                "channel": channel["id"],
                 "channel_name": channel.get("name"),
                 "status": "failed" if error else "sent",
                 "error": error,
@@ -1353,7 +1410,6 @@ def setup(ctx: PluginContext) -> None:
         )
         if error:
             raise HTTPException(502, error)
-        return {"sent": True}
 
     def rule_row(rule_id: str, body: RuleInput) -> dict[str, Any]:
         try:
@@ -1367,6 +1423,8 @@ def setup(ctx: PluginContext) -> None:
 
     @ctx.router.post("/rules", status_code=201)
     async def add_rule(body: RuleInput) -> dict[str, Any]:
+        if "desktop" in body.channels:
+            await add_desktop()
         row = rule_row(_new_id(body.name), body)
         _save(ctx.store, "notify_rules", row)
         return row
@@ -1380,10 +1438,51 @@ def setup(ctx: PluginContext) -> None:
         return row
 
     @ctx.router.delete("/rules/{rule_id}")
+    @ctx.router.delete("/watches/{rule_id}")
     async def delete_rule(rule_id: str) -> dict[str, bool]:
         if not _delete(ctx.store, "notify_rules", rule_id):
             raise HTTPException(404, message("rule_not_found"))
         return {"deleted": True}
+
+    @ctx.router.get("/watches")
+    async def list_watches() -> dict[str, Any]:
+        """The jobs being followed, and where a message about another one can go."""
+        return {
+            "watches": [public(rule) for rule in notifier.watches()],
+            "channels": [
+                {key: channel.get(key) for key in ("id", "name", "kind")}
+                for channel in notifier.channels().values()
+            ],
+            "desktop": channels.get("desktop").available(),
+        }
+
+    @ctx.router.post("/watches", status_code=201)
+    async def add_watch(body: watches.WatchInput) -> dict[str, Any]:
+        """Follow one job or array until it ends."""
+        followed = watches.live(ctx.store, body.source_id, body.job)
+        if not followed:
+            raise HTTPException(409, message("job_not_listed"))
+        if not body.channels:
+            await add_desktop()
+        name = str(followed[0].get("name") or body.job)[:80]
+        rule = RuleInput(name=name, outcomes=[], channels=body.channels or ["desktop"])
+        same = next((row["id"] for row in notifier.watches() if row["job"] == body.job), None)
+        row = {**rule_row(same or _new_id(name), rule), "job": body.job}
+        row["source_id"] = body.source_id
+        _save(ctx.store, "notify_rules", row)
+        return public(row)
+
+    async def add_desktop() -> None:
+        if "desktop" in notifier.channels():
+            return
+        if not channels.get("desktop").available():
+            raise HTTPException(409, message("desktop_unavailable"))
+        chinese = ctx.store.settings().get("language") == "zh-CN"
+        name = "这台电脑" if chinese else "This computer"
+        row = {"id": "desktop", "name": name, "kind": "desktop", "config": {}}
+        # The system may hide notifications without an error, so show one while the user looks.
+        await send_test(row)
+        _save(ctx.store, "notify_channels", row)
 
     @ctx.router.post("/rules/preview")
     async def preview(body: RuleInput) -> dict[str, Any]:
@@ -1419,15 +1518,19 @@ plugin = Plugin(
     setup=setup,
     name={"en": "Notifications", "zh-CN": "任务提醒"},
     description={
-        "en": "Email or webhook messages when jobs fail, start or end, or a source stops "
-        "working. Rules choose the events; an AI model can write the message.",
-        "zh-CN": "作业失败、开始或结束，以及来源采集出错时，发邮件或 Webhook 消息。"
+        "en": "A desktop notification, email or webhook message when jobs fail, start or end, "
+        "or a source stops working. Rules choose the events; an AI model can write the message.",
+        "zh-CN": "作业失败、开始或结束，以及来源采集出错时，发桌面通知、邮件或 Webhook 消息。"
         "规则决定哪些事件要提醒；也可以让 AI 模型撰写提醒内容。",
     },
     default_enabled=False,
     page="notify",
     icon="bell",
     permissions=(
+        {
+            "en": "shows notifications on the computer that runs ComputeDeck",
+            "zh-CN": "在运行 ComputeDeck 的电脑上显示通知",
+        },
         {
             "en": "sends email through the SMTP server you set, and posts to the webhooks you set",
             "zh-CN": "通过你设置的 SMTP 服务器发邮件，并向你设置的 Webhook 发送消息",
@@ -1452,6 +1555,16 @@ plugin = Plugin(
                 "en": "More are skipped and listed as suppressed, so a wave of failures "
                 "does not flood the inbox.",
                 "zh-CN": "超出的会被跳过并记为“已抑制”，避免大批失败时刷屏。",
+            },
+        ),
+        SettingField(
+            key="web_address",
+            label={"en": "Address of this page", "zh-CN": "本页面的地址"},
+            placeholder="http://127.0.0.1:8710",
+            hint={
+                "en": "Adds a link to the job to each message. Use the address that works "
+                "where you read them.",
+                "zh-CN": "在每条消息中附上指向作业的链接。请填写你阅读消息时能打开的地址。",
             },
         ),
         SettingField(

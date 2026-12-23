@@ -1,14 +1,19 @@
-"""Where notifications go. Built-in: SMTP email and webhooks; plugins can add more.
+"""Where notifications go. Built-in: this computer, SMTP email and webhooks; plugins can add
+more.
 
 Secrets (SMTP passwords, webhook URLs that embed a token) are credential references,
 resolved when a message is sent and never stored.
 """
 
 import asyncio
+import html
 import ipaddress
+import os
+import shutil
 import smtplib
 import socket
 import ssl
+import sys
 import threading
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
@@ -43,6 +48,8 @@ class ChannelKind:
     send: Sender
     # Checks a channel's settings before they are saved; raise ValueError(code).
     validate: Callable[[dict[str, Any]], None] | None = None
+    # Whether this computer can send it at all.
+    available: Callable[[], bool] = lambda: True
 
 
 _KINDS: dict[str, ChannelKind] = {}
@@ -111,6 +118,53 @@ async def secret(reference: str) -> str:
     """Resolve a credential reference without tying up the default executor; a keychain
     can wait for the user, and the caller's deadline bounds that wait."""
     return await in_daemon_thread(lambda: _secret(reference), "computedeck-secret")
+
+
+# ---- This computer ----
+
+# The text is passed as arguments, never as part of the script.
+_OSASCRIPT = (
+    "/usr/bin/osascript",
+    *("-e", "on run argv"),
+    *("-e", "display notification (item 2 of argv) with title (item 1 of argv)"),
+    *("-e", "end run"),
+    "--",
+)
+
+
+def desktop_command() -> list[str] | None:
+    if sys.platform == "darwin":
+        return list(_OSASCRIPT)
+    program = shutil.which("notify-send")
+    # Without a desktop session there is nobody to show it to.
+    if program and (os.environ.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("DISPLAY")):
+        return [program, "--app-name=ComputeDeck", "--"]
+    return None
+
+
+async def send_desktop(config: dict[str, Any], message: Message) -> None:
+    command = desktop_command()
+    if command is None:
+        raise SourceError("desktop_unavailable")
+    # A notification holds a line or two; the page has the rest.
+    text = " ".join(message.body.split())[:240]
+    if sys.platform != "darwin":
+        text = html.escape(text, quote=False)
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        message.subject[:120],
+        text,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        code = await process.wait()
+    except asyncio.CancelledError:
+        process.kill()
+        raise
+    if code:
+        raise SourceError("send_failed", f"exit status {code}")
 
 
 # ---- Email ----
@@ -348,6 +402,15 @@ async def send_webhook(config: dict[str, Any], message: Message) -> None:
         raise SourceError("http_status", status=response.status_code)
 
 
+register(
+    ChannelKind(
+        kind="desktop",
+        label={"en": "This computer", "zh-CN": "这台电脑"},
+        fields=(),
+        send=send_desktop,
+        available=lambda: desktop_command() is not None,
+    )
+)
 register(
     ChannelKind(
         kind="email",

@@ -20,7 +20,7 @@ from computedeck.history import (
 )
 from computedeck.store import Store, now
 
-from .conftest import AddSource
+from .conftest import AddSource, settle_clock
 
 END = datetime(2026, 1, 2, tzinfo=UTC)
 
@@ -107,9 +107,10 @@ def test_records_group_summary_and_keeps_thirty_days(store: Store) -> None:
         for days in (10, 31):
             at = (current - timedelta(days=days)).isoformat()
             store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))
+    settle_clock(store)
     store.record_history()
     raw = [json.loads(row[0]) for row in store.db.execute("SELECT data FROM history ORDER BY at")]
-    assert len(raw) == 2
+    assert len(raw) == 3
     assert raw[-1]["by_group"] == group_history(store.dashboard())
     assert (current - datetime.fromisoformat(raw[0]["at"])).days == 10
 

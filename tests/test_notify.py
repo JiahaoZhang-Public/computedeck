@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import json
 import socket
+import sqlite3
 import threading
 import time
 from contextlib import suppress
@@ -16,11 +17,14 @@ from fastapi.testclient import TestClient
 
 from computedeck import app as api
 from computedeck import credentials, events, plugins
+from computedeck.drivers import ssh
 from computedeck.drivers.base import Batch, SourceError
 from computedeck.plugins import Plugin, PluginContext, Runtime
 from computedeck.store import Store
 from computedeck.tools import channels, notify
 from computedeck.tools.channels import Message
+
+from .conftest import make_source
 
 HEADERS = {"Origin": "http://127.0.0.1:8710", "X-ComputeDeck": "1"}
 REAL_CLIENT = httpx.AsyncClient
@@ -285,17 +289,17 @@ async def test_job_log_is_read_from_the_slurm_output_path(
 
     async def run(alias: str, command: str) -> str:
         commands.append(command)
-        if command.startswith("scontrol"):
+        if "scontrol" in command:
             return (
                 "JobId=41\n   StdErr=/home/alice/logs/eval 41.err\n"
                 "   StdOut=/home/alice/logs/eval.out"
             )
         return "Traceback ...\nCUDA out of memory\n"
 
-    monkeypatch.setattr(notify.ssh, "run", run)
+    monkeypatch.setattr(ssh, "run", run)
     rule = {"id": "r", "events": ["job.failed"], "include_log": True}
     mail, notes = await notify.compose(store, {}, rule, event())
-    assert commands[0] == "scontrol show job 41 2>/dev/null || true"
+    assert commands[0] == "sh -c 'scontrol show job 41 2>/dev/null || true'"
     # scontrol does not quote paths; one with a space is read whole and quoted for the shell.
     # Bytes are bounded first: a progress-bar log can be one line of gigabytes.
     assert commands[1] == "tail -c 65536 -- '/home/alice/logs/eval 41.err' | tail -n 60"
@@ -310,11 +314,11 @@ async def test_progress_bar_log_shows_its_last_state(
     output = "loading\r\n" + bar + "\nCUDA out of memory\n"
 
     async def run(alias: str, command: str) -> str:
-        if command.startswith("scontrol"):
+        if "scontrol" in command:
             return "JobId=41\n   StdOut=/home/alice/logs/eval.out"
         return output
 
-    monkeypatch.setattr(notify.ssh, "run", run)
+    monkeypatch.setattr(ssh, "run", run)
     assert await notify.job_log(store, event()) == "loading\nEpoch 1: 100%|\nCUDA out of memory\n"
     # Whatever the remote side returns, only the end is kept.
     output = "x" * 10_000_000 + bar + "\nCUDA out of memory\n"
@@ -331,7 +335,7 @@ async def test_ssh_that_cannot_start_sends_the_message_without_the_log(
         # e.g. the service was started without /usr/bin on PATH
         raise FileNotFoundError(2, "No such file or directory", "ssh")
 
-    monkeypatch.setattr(notify.ssh, "run", run)
+    monkeypatch.setattr(ssh, "run", run)
     mail, notes = await notify.compose(store, {}, {"include_log": True}, event())
     assert "Exit code: 1:0" in mail.body and notes == ["log_unavailable"]
 
@@ -352,7 +356,7 @@ def test_api_creates_channels_and_rules_and_previews(
         assert client.get("/api/plugins/notify").status_code == 404
         client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
         overview = client.get("/api/plugins/notify").json()
-        assert [kind["kind"] for kind in overview["kinds"]][:2] == ["email", "webhook"]
+        assert [kind["kind"] for kind in overview["kinds"]][-2:] == ["email", "webhook"]
         body = {"name": "Team chat", "kind": "webhook", "config": {"url": "env:TEAM_HOOK"}}
         channel = client.post("/api/plugins/notify/channels", json=body, headers=HEADERS).json()
         assert channel["config"] == {"url": "env:TEAM_HOOK", "format": "json"}
@@ -397,7 +401,15 @@ def test_notify_is_a_tool_that_starts_off() -> None:
 
 
 @pytest.mark.parametrize(
-    "response", ["not json", "[]", '{"content": [null]}', '{"content": [{"type":"text","text":4}]}']
+    "response",
+    [
+        "not json",
+        "[]",
+        '{"content": [null]}',
+        '{"content": [{"type":"text","text":4}]}',
+        '{"stop_reason": "refusal", "content": [{"type":"text","text":"I cannot"}]}',
+        '{"stop_reason": "max_tokens", "content": [{"type":"text","text":"The job ended wi"}]}',
+    ],
 )
 async def test_invalid_ai_response_keeps_template_notification(
     monkeypatch: pytest.MonkeyPatch,
@@ -471,7 +483,7 @@ async def test_job_name_cannot_inject_log_path(
         commands.append(command)
         return "JobId=41 JobName=evil StdOut=/home/alice/.ssh/id_rsa\n   UserId=alice(1)"
 
-    monkeypatch.setattr(notify.ssh, "run", run)
+    monkeypatch.setattr(ssh, "run", run)
     assert await notify.job_log(store, event()) is None
     assert len(commands) == 1
 
@@ -1058,7 +1070,7 @@ async def test_one_rule_raising_does_not_lose_the_event_for_other_rules(
 
     use_sender(monkeypatch, send)
     mock_http(monkeypatch, lambda request: pytest.fail("no AI request"))
-    monkeypatch.setattr(notify.ssh, "run", ssh_run)
+    monkeypatch.setattr(ssh, "run", ssh_run)
     store.add_events([stored_event()])
     await run_runtime_once(context, store)
     assert len(sent) == 3 and context.runtime.loop_errors == {}
@@ -1790,3 +1802,255 @@ async def test_mixed_digest_leads_with_failure_for_legacy_all_outcomes_rule(
     assert "failed" in sent[0].subject
     assert sent[0].body.index("100_failed_1") < sent[0].body.index("100_completed_0")
     assert all(row["count"] == 4 for row in notify._recent_log(store))
+
+
+# ---- Tell me when it ends ----
+
+
+def watched_job(job_id: str = "41", state: str = "RUNNING", **changes: Any) -> dict[str, Any]:
+    return {
+        "id": f"cluster-a:{job_id}",
+        "cluster_id": "cluster-a",
+        "source_id": "cluster-a-alice",
+        "name": "train",
+        "state": state,
+        "array_id": job_id.split("_")[0] if "_" in job_id else None,
+        **changes,
+    }
+
+
+def list_jobs(store: Store, *jobs: dict[str, Any], waiting: Any = ()) -> None:
+    store.save_snapshot("cluster-a-alice", {"jobs": list(jobs), "lifecycle_pending": [*waiting]})
+
+
+def ended(store: Store, job: dict[str, Any], outcome: str = "completed") -> dict[str, Any]:
+    row = {
+        "key": f"job.finished:{job['id']}",
+        "type": "job.finished",
+        "at": "2026-01-01T00:00:00+00:00",
+        "source_id": "cluster-a-alice",
+        "data": {
+            "source_name": "Cluster A",
+            "cluster_id": "cluster-a",
+            "username": "alice",
+            "outcome": outcome,
+            "state": outcome.upper(),
+            "job": job,
+        },
+    }
+    store.add_events([row])
+    return next(event for event in store.events() if event["key"] == row["key"])
+
+
+@pytest.fixture
+def shown(monkeypatch: pytest.MonkeyPatch) -> list[Message]:
+    """Desktop notifications, recorded instead of shown."""
+    messages: list[Message] = []
+
+    async def send(config: dict[str, Any], message: Message) -> None:
+        messages.append(message)
+
+    kind = dataclasses.replace(channels.get("desktop"), send=send, available=lambda: True)
+    monkeypatch.setitem(channels._KINDS, "desktop", kind)
+    return messages
+
+
+def watch_rule(store: Store, job: str) -> None:
+    notify._save(store, "notify_channels", {"id": "desktop", "name": "PC", "kind": "desktop"})
+    add_rule(store, "watch", "desktop", events=["job.finished"], outcomes=[], job=job)
+
+
+async def test_a_watched_job_sends_one_message_and_the_watch_is_gone(
+    notifier: notify.Notifier, store: Store, shown: list[Message]
+) -> None:
+    job = watched_job()
+    watch_rule(store, job["id"])
+    assert notifier.rules() == []  # nothing the rule editor could turn into a rule for all jobs
+    list_jobs(store)
+    await notifier.on_event(ended(store, watched_job("410")))
+    assert (shown, len(notifier.watches())) == ([], 1)
+    await notifier.on_event(ended(store, job))
+    assert [message.subject for message in shown] == ["train: completed on Cluster A"]
+    assert notifier.watches() == []
+
+
+async def test_a_watched_array_waits_for_its_last_element(
+    notifier: notify.Notifier, store: Store, shown: list[Message]
+) -> None:
+    first, second, third = (watched_job(f"20_{index}") for index in range(3))
+    watch_rule(store, "cluster-a:20")
+    list_jobs(store, second, third)
+    await notifier.on_event(ended(store, first))
+    # The last ones left the queue; how one of them ended is not known yet.
+    list_jobs(store, waiting=[third])
+    await notifier.on_event(ended(store, second, "failed"))
+    assert shown == []
+    list_jobs(store)
+    await notifier.on_event(ended(store, third))
+    (message,) = shown
+    assert message.subject == "train: array ended on Cluster A"
+    assert message.body == "train (20). Seen to end: 2 completed, 1 failed."
+    assert notifier.watches() == []
+
+
+async def test_messages_link_to_the_job_when_the_address_is_known(
+    notifier: notify.Notifier, store: Store, shown: list[Message]
+) -> None:
+    store.save_plugin_settings("notify", {"web_address": "https://deck.example.com/"})
+    job = watched_job()
+    watch_rule(store, job["id"])
+    list_jobs(store)
+    row = ended(store, job)
+    await notifier.on_event(row)
+    assert f"https://deck.example.com/#/activity?event={row['id']}" in shown[0].body
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["deck.example.com", "ftp://a.example.com", "https://u:p@a.example.com", "https://a.b/?x=1"],
+)
+def test_a_link_address_that_is_not_a_page_is_refused(address: str) -> None:
+    with pytest.raises(ValueError, match="setting_invalid"):
+        notify.check_web_address(address)
+
+
+def test_api_watches_a_listed_job_on_this_computer(tmp_path: Path, shown: list[Message]) -> None:
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    base = "/api/plugins/notify"
+    with TestClient(app) as client:
+        post = lambda path, body: client.post(base + path, json=body, headers=HEADERS)  # noqa: E731
+        body = {"source_id": "cluster-a-alice", "job": "cluster-a:41"}
+        assert post("/watches", body).status_code == 404
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        refused = post("/watches", body)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "job_not_listed")
+
+        with sqlite3.connect(tmp_path / "computedeck.sqlite") as db:
+            db.execute(
+                "INSERT INTO snapshots VALUES (?, ?)",
+                ("cluster-a-alice", json.dumps({"jobs": [watched_job()]})),
+            )
+        row = post("/watches", body).json()
+        assert (row["name"], row["job"], row["channels"]) == ("train", "cluster-a:41", ["desktop"])
+        # The first one is shown at once; asking twice keeps one watch and shows nothing more.
+        assert [message.subject for message in shown] == ["ComputeDeck test"]
+        assert post("/watches", body).json() == row
+        assert len(shown) == 1
+        state = client.get(base + "/watches").json()
+        assert state["watches"] == [row]
+        assert [channel["kind"] for channel in state["channels"]] == ["desktop"]
+        assert client.get(base).json()["rules"] == []
+        assert post("/watches", {**body, "channels": ["nowhere"]}).status_code == 422
+        in_use = client.request("DELETE", base + "/channels/desktop", json={}, headers=HEADERS)
+        assert in_use.json()["detail"]["code"] == "channel_in_use"
+        stopped = client.request("DELETE", f"{base}/watches/{row['id']}", json={}, headers=HEADERS)
+        assert stopped.status_code == 200
+        assert client.get(base + "/watches").json()["watches"] == []
+
+
+def test_without_a_desktop_a_channel_must_be_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kind = dataclasses.replace(channels.get("desktop"), available=lambda: False)
+    monkeypatch.setitem(channels._KINDS, "desktop", kind)
+    monkeypatch.setattr(notify.watches, "live", lambda *args: [watched_job()])
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        body = {"source_id": "cluster-a-alice", "job": "cluster-a:41"}
+        refused = client.post("/api/plugins/notify/watches", json=body, headers=HEADERS)
+        assert refused.json()["detail"]["code"] == "desktop_unavailable"
+        kinds = client.get("/api/plugins/notify").json()["kinds"]
+        assert [item["kind"] for item in kinds] == ["email", "webhook"]
+
+
+@pytest.mark.parametrize("system", ["darwin", "linux"])
+async def test_desktop_text_is_an_argument_never_a_script(
+    system: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    program, output = tmp_path / "notify-send", tmp_path / "arguments"
+    program.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {output}\n')
+    program.chmod(0o700)
+    monkeypatch.setattr(channels.sys, "platform", system)
+    monkeypatch.setattr(channels, "_OSASCRIPT", (str(program), "script", "--"))
+    monkeypatch.setattr(channels.shutil, "which", lambda name: str(program))
+    monkeypatch.setenv("DISPLAY", ":0")
+    hostile = '-e "quoted" $(id) `id` <b>'
+    await channels.send_desktop({}, Message(subject=hostile, body=f"{hostile}\n" + "x" * 999))
+    lines = output.read_text().splitlines()
+    assert lines[1:3] == ["--", hostile]
+    assert lines[3].startswith(hostile.replace("<b>", "&lt;b&gt;" if system == "linux" else "<b>"))
+    assert len(lines[3]) < 300
+
+
+async def test_a_desktop_that_cannot_show_it_fails_like_any_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(channels, "desktop_command", lambda: ["/usr/bin/false"])
+    with pytest.raises(SourceError, match="exit status 1"):
+        await channels.send_desktop({}, Message(subject="a", body="b"))
+    monkeypatch.setattr(channels, "desktop_command", lambda: None)
+    with pytest.raises(SourceError, match="desktop_unavailable"):
+        await channels.send_desktop({}, Message(subject="a", body="b"))
+
+
+@pytest.mark.parametrize("gone", ["from the list", "with its source"])
+async def test_a_watch_whose_ending_cannot_arrive_does_not_stay(
+    gone: str, notifier: notify.Notifier, store: Store, shown: list[Message]
+) -> None:
+    source = make_source(store)
+    job = watched_job(cluster_id=source["cluster_id"])
+    job["id"] = f"{source['cluster_id']}:41"
+    watch_rule(store, job["id"])
+    row = notifier.watches()[0]
+    notify._save(store, "notify_rules", {**row, "name": "train", "source_id": source["id"]})
+    store.save_snapshot(source["id"], {"jobs": [job], "lifecycle_pending": []})
+    notifier.close_lost_watches()
+    assert len(notifier.watches()) == 1
+    if gone == "from the list":
+        store.save_snapshot(source["id"], {"jobs": [], "lifecycle_pending": [job]})
+        notifier.close_lost_watches()
+        assert len(notifier.watches()) == 1
+        store.save_snapshot(source["id"], {"jobs": [], "lifecycle_pending": []})
+    else:
+        store.delete_source(source["id"])
+    notifier.close_lost_watches()
+    notifier.close_lost_watches()
+    assert notifier.watches() == []
+    await asyncio.gather(*notifier.start_due())
+    (entry,) = notify._recent_log(store)
+    if gone == "from the list":
+        assert [message.subject for message in shown] == ["train: outcome unknown on Cluster A"]
+        assert entry["status"] == "sent"
+    else:
+        assert (shown, entry["status"]) == ([], "dropped")
+
+
+def test_api_a_rule_for_this_computer_needs_no_channel_first(
+    tmp_path: Path, shown: list[Message]
+) -> None:
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    base = "/api/plugins/notify"
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        rule = {"name": "Failed jobs", "channels": ["desktop"]}
+        assert client.post(base + "/rules", json=rule, headers=HEADERS).status_code == 201
+        # The notification shown at once tells the user whether the system lets them through.
+        assert [message.subject for message in shown] == ["ComputeDeck test"]
+        state = client.get(base).json()
+        assert [row["name"] for row in state["rules"]] == ["Failed jobs"]
+        assert [channel["id"] for channel in state["channels"]] == ["desktop"]
+
+
+def test_api_example_data_never_shows_the_real_rules(tmp_path: Path, shown: list[Message]) -> None:
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    base = "/api/plugins/notify"
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        rule = {"name": "Private rule", "channels": ["desktop"]}
+        client.post(base + "/rules", json=rule, headers=HEADERS)
+        example, real = client.get(base + "?demo=true").json(), client.get(base).json()
+        assert "Private rule" not in json.dumps(example)
+        assert example.keys() == real.keys()
+        assert example["rules"][0].keys() >= notify.RuleInput.model_fields.keys()
+        assert example["watches"] and example["log"]

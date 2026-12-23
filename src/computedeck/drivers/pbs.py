@@ -633,7 +633,7 @@ class PbsDriver:
         try:
             jobs = parse_jobs(await self._jobs(alias, username, options), source)
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         batch = Batch(jobs=jobs, capabilities=["jobs"], history_window_seconds=86400)

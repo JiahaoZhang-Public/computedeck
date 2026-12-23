@@ -127,6 +127,7 @@ def _job(index: int, spec: tuple[Any, ...], observed: str) -> dict[str, Any]:
         "cpu_count": gpus * 8,
         "node": f"{cluster_id[-1]}-gpu-{index + 1:02}" if state == "RUNNING" else None,
         "elapsed": elapsed,
+        "time_limit": "7-00:00:00" if gpus >= 8 else "1-00:00:00",
         "submitted_at": (started - timedelta(hours=2)).isoformat(),
         "started_at": started.isoformat() if state == "RUNNING" else None,
         "reason": "Priority" if state == "PENDING" else None,
@@ -439,6 +440,7 @@ def dashboard() -> dict[str, Any]:
         "exit_status": 0,
         "exit_signal": 125,
         "ended_at": (current - timedelta(hours=5)).isoformat(),
+        "time_limit": "08:00:00",
     }
     timeout = {
         **_job(
@@ -737,6 +739,8 @@ def dashboard() -> dict[str, Any]:
                 "exit_code": "0:9" if index == 0 else "1:0",
                 "exit_status": 0 if index == 0 else 1,
                 "exit_signal": 9 if index == 0 else 0,
+                # One element lost its node; the others failed by themselves.
+                **({"state": "NODE_FAIL"} if index == 0 else {}),
             }
         )
     data = {
@@ -874,6 +878,86 @@ def dashboard() -> dict[str, Any]:
     return data
 
 
+_OOM_LOG = """\
+loading tokenizer and 4 shards from the dataset cache
+model: llm-sft, context length 65536, batch size 8, precision bf16
+step 100/4000 | loss 2.413 | 1.82 it/s
+step 200/4000 | loss 2.087 | 1.79 it/s
+step 300/4000 | loss 1.962 | 1.80 it/s
+Traceback (most recent call last):
+  File "/work/llm-sft/train.py", line 212, in <module>
+    main()
+  File "/work/llm-sft/train.py", line 187, in main
+    for batch in loader:
+  File "/work/llm-sft/data.py", line 74, in __iter__
+    tokens = np.concatenate([tokens, self.tokenize(sample)])
+numpy.core._exceptions._ArrayMemoryError: Unable to allocate 11.4 GiB for an array
+slurmstepd: error: Detected 1 oom_kill event in StepId={job}.batch. \
+Some of the step tasks have been OOM Killed.
+"""
+_TIMEOUT_LOG = """\
+epoch 17/30 | loss 0.412 | val acc 0.871 | 6 min 58 s
+epoch 18/30 | loss 0.398 | val acc 0.874 | 7 min 01 s
+checkpoint saved to /work/vision/checkpoints/epoch-18.pt
+epoch 19/30 |  41%|####      | 512/1250 [02:51<04:07,  2.98it/s]
+slurmstepd: error: *** JOB CANCELLED DUE TO TIME LIMIT ***
+"""
+_EXIT_LOG = """\
+reading config sweep/run.yaml
+Traceback (most recent call last):
+  File "/work/sweep/train.py", line 41, in <module>
+    config = load_config(args.config)
+  File "/work/sweep/config.py", line 12, in load_config
+    raise KeyError(f"missing key: {key}")
+KeyError: 'missing key: optimizer.lr'
+"""
+_RUNNING_LOG = """\
+step 1800/6000 | loss 1.204 | lr 2.0e-04 | 2.41 it/s
+step 1900/6000 | loss 1.188 | lr 1.9e-04 | 2.43 it/s
+step 2000/6000 | loss 1.171 | lr 1.9e-04 | 2.40 it/s
+"""
+
+
+def evidence(source_id: str, job_id: str) -> dict[str, Any] | None:
+    """Fictional output and memory use of an example job, shaped like a live reading."""
+    data = dashboard()
+    jobs = [*data["recent_failures"], *data["jobs"], *(row["data"].get("job") for row in events())]
+    job = next(
+        (j for j in jobs if j and j["id"] == job_id and j.get("source_id") == source_id), None
+    )
+    if job is None:
+        return None
+    number = job_id.rsplit(":", 1)[-1]
+    path = f"/work/logs/slurm-{number}.out"
+    requested = 32768 * max(1, job.get("gpu_count") or 1)
+    peak: int | None = None
+    text = reason = None
+    memory_reason = "not_sampled"
+    if job["state"] == "OUT_OF_MEMORY":
+        text, peak = _OOM_LOG.replace("{job}", number), requested - 420
+    elif job["state"] == "TIMEOUT":
+        text, peak, path = _TIMEOUT_LOG, 22600, job["log_path"]
+    elif job["state"] == "NODE_FAIL":
+        reason = "file_gone"
+    elif job["state"] == "FAILED":
+        text, peak = _EXIT_LOG, 6200
+    elif job["state"] == "RUNNING":
+        text, memory_reason = _RUNNING_LOG, "still_running"
+    else:
+        reason = "job_forgotten"
+    slurm = next(s for s in data["sources"] if s["id"] == source_id)["driver"] == "slurm"
+    if not slurm:
+        reason = memory_reason = "not_slurm"
+        text = peak = None
+    return {
+        "log": None if text is None else {"text": text, "path": path, "truncated": True},
+        "log_reason": reason,
+        "memory": {"requested_mb": requested, "peak_mb": peak, "basis": "job"} if slurm else None,
+        "memory_reason": None if peak else memory_reason,
+        "observed_at": now().isoformat(),
+    }
+
+
 def events() -> list[dict[str, Any]]:
     """Recent example events, newest first."""
     data = dashboard()
@@ -948,7 +1032,8 @@ def events() -> list[dict[str, Any]]:
             15,
             {"error": sources["example:runpod-secondary"]["error"]},
         ),
-        ("job.started", "example:cluster-b-alice", 25, {"job": jobs["example:cluster-b:48211"]}),
+        # As long ago as this job has been running.
+        ("job.started", "example:cluster-a-bob", 209, {"job": jobs["example:cluster-a:48212"]}),
         (
             "source.failed",
             "example:cluster-c-alice",
@@ -1019,8 +1104,8 @@ def events() -> list[dict[str, Any]]:
                 45 + index,
                 {
                     "job": job,
-                    "outcome": "failed",
-                    "state": "FAILED",
+                    "outcome": job["state"].lower(),
+                    "state": job["state"],
                     "exit_code": job["exit_code"],
                     "ended_at": job["ended_at"],
                     "observed_at": (at - timedelta(minutes=40)).isoformat(),
@@ -1064,7 +1149,7 @@ def nodes() -> list[dict[str, Any]]:
             "command": "~/.local/bin/computedeck",
             "mode": "collect",
             "status": "ok",
-            "version": "3.0.0rc1",
+            "version": "4.0.0rc1",
             "drivers": ["slurm", "kubernetes", "ssh"],
             "checked_at": observed,
             "last_collected_at": observed,
@@ -1150,6 +1235,7 @@ def demo_chart_history(hours: int, end: datetime) -> list[dict[str, Any]]:
     coverage = chart_observation(data, current=current)
     groups = group_history(data)
     cadence = int(min(coverage["intervals"]))
+    summary = data["summary"]
     points = []
     for age in range(hours * 3600 // cadence, -1, -1):
         at = end - timedelta(seconds=age * cadence)
@@ -1158,14 +1244,16 @@ def demo_chart_history(hours: int, end: datetime) -> list[dict[str, Any]]:
             continue
         partial = ago < 2
         unknown = 5 < ago < 5.5
-        value = round(16 + 4 * math.sin(at.timestamp() / 3600), 1)
+        # Both curves end at the figures shown for now.
+        value = round(summary["known_allocated"] + 4 * math.sin(ago), 1)
+        busy = round(summary["utilization"] + 15 * math.sin(ago), 1)
         points.append(
             {
                 "at": at.isoformat(),
                 "allocated_gpus": None if partial or unknown else value,
                 "known_allocated_gpus": None if unknown else value,
                 "unknown_allocation_sources": 1 if partial else 0,
-                "gpu_utilization": None if unknown else round(60 + 20 * math.sin(ago), 1),
+                "gpu_utilization": None if unknown else busy,
                 "by_group": {
                     key: {
                         **group,
@@ -1190,3 +1278,63 @@ def demo_chart_history(hours: int, end: datetime) -> list[dict[str, Any]]:
             }
         )
     return points
+
+
+def notifications() -> dict[str, Any]:
+    """Example channels, rules, followed jobs and sent messages of the notifications tool."""
+    data = dashboard()
+    running = next(job for job in data["jobs"] if job["state"] == "RUNNING")
+    timeout, oom = data["recent_failures"][:2]
+    channels = [
+        {"id": "desktop", "name": "This computer", "kind": "desktop", "config": {}},
+        {
+            "id": "team",
+            "name": "Lab channel",
+            "kind": "webhook",
+            "config": {"format": "slack", "url": "https://hooks.example.org/lab"},
+        },
+    ]
+    rule = {
+        "id": "failed",
+        "name": "Failed jobs",
+        "enabled": True,
+        "events": ["job.finished"],
+        "outcomes": ["failed", "timeout", "out_of_memory", "node_fail"],
+        "clusters": [],
+        "users": [],
+        "name_pattern": "",
+        "channels": ["desktop", "team"],
+        "subject": "",
+        "body": "",
+        "include_log": False,
+        "agent": False,
+        "instructions": "",
+    }
+    at = now()
+    log = [
+        {
+            "id": number,
+            "at": (at - timedelta(minutes=minutes)).isoformat(),
+            "status": "sent",
+            "rule": rule["id"],
+            "rule_name": rule["name"],
+            "channel": channel["id"],
+            "channel_name": channel["name"],
+            "subject": f"{job['name']}: {outcome}",
+        }
+        for number, (job, outcome, minutes, channel) in enumerate(
+            [
+                (timeout, "time limit reached", 120, channels[0]),
+                (timeout, "time limit reached", 120, channels[1]),
+                (oom, "out of memory", 300, channels[0]),
+            ],
+            start=1,
+        )
+    ]
+    watch = {
+        "id": "example",
+        "name": running["name"],
+        "job": running["id"],
+        "channels": ["desktop"],
+    }
+    return {"channels": channels, "rules": [rule], "watches": [watch], "log": log}

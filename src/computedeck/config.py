@@ -211,6 +211,43 @@ def migrated(text: str, alias: str, route: str, command: str = "computedeck") ->
     }
 
 
+_OPTION_VALUES = {
+    "region": "an AWS region such as us-east-1",
+    "profile": "a profile name of the AWS CLI",
+    "ssh_user": "a login name",
+}
+
+
+def _explain(error: ValueError | SourceError, driver: str) -> str:
+    """Why a source cannot be imported: the field and what it accepts. Values that could be
+    secrets (a key pasted where its reference belongs) are not repeated."""
+    code = error.code if isinstance(error, SourceError) else str(error)
+    params = error.params if isinstance(error, SourceError) else {}
+    option = str(params.get("option", ""))
+    alias = "a Host of ~/.ssh/config (letters, digits, dots, dashes and underscores)"
+    known = {
+        "cluster_connection_required": f"driver {driver} needs both username (your login) "
+        f"and ssh_alias ({alias})",
+        "ssh_alias_required": f"ssh_alias is missing: {alias}",
+        "invalid_ssh_alias": f"ssh_alias must be {alias}",
+        "invalid_endpoint": f"ssh_alias must be {alias}",
+        "unknown_driver": f"driver {driver!r} is not installed; use one of "
+        + ", ".join(drivers.names()),
+        "invalid_credential_reference": "credential must say where the key is, not the key: "
+        "env:NAME, keychain:service/account or file:~/path",
+        "credential_required": "credential is missing: env:NAME, keychain:service/account "
+        "or file:~/path",
+        "namespace_required": "username is missing: the Kubernetes namespace",
+        "invalid_namespace": "username must be a Kubernetes namespace (lowercase letters, "
+        "digits and dashes)",
+        "invalid_kube_context": "options.context must be a context name of kubectl",
+        "option_required": f"options.{option} is missing: {_OPTION_VALUES.get(option, option)}",
+        "invalid_option": f"options.{option} must be {_OPTION_VALUES.get(option, 'a valid value')}",
+        "name_required": "name needs at least one letter a-z or digit; or set id",
+    }
+    return known.get(code, str(error))
+
+
 def apply(store: Store, text: str) -> dict[str, int]:
     """Create or update everything in the file. Nothing is deleted."""
     return apply_parsed(store, load(text))
@@ -228,7 +265,8 @@ def apply_parsed(store: Store, parsed: dict[str, Any]) -> dict[str, int]:
             if record["enabled"]:
                 driver.validate(record)
         except (ValueError, SourceError) as error:
-            raise ConfigError(f"{body.name} ({body.username or body.driver}): {error}") from None
+            who = f"{body.name} ({body.username or body.driver})"
+            raise ConfigError(f"{who}: {_explain(error, body.driver)}") from None
         sources.append(record)
     # The file's nodes replace the stored ones of the same id.
     known_nodes = {node["id"]: node for node in [*store.nodes(), *parsed["nodes"]]}

@@ -11,6 +11,8 @@ from computedeck.drivers.slurm import _FINISHED_FIELDS, parse_failures
 from computedeck.store import Store
 from computedeck.wait_history import gpu_bucket, summarize_waits, wait_sample
 
+from .conftest import settle_clock
+
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
 SOURCE = {
     "driver": "slurm",
@@ -282,6 +284,7 @@ def test_store_retains_only_times_deduplicates_attempts_and_survives_restart(sto
             (expired["ended_at"], json.dumps(expired)),
         )
     assert store.dashboard()["wait_history"][source["id"]]["buckets"] == []
+    settle_clock(store)
     store.record_job_waits(source, [])
     assert store.db.execute("SELECT COUNT(*) FROM job_wait_samples").fetchone()[0] == 0
 

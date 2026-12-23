@@ -22,6 +22,16 @@ def secure_data_dir(directory: Path) -> None:
             logging.getLogger("computedeck").info("Restricted log file permissions to 0600")
 
 
+def unusable(directory: Path) -> str | None:
+    """Why the service cannot keep its data in this directory; None when it can."""
+    existing = next(path for path in (directory, *directory.parents) if path.exists())
+    if not existing.is_dir():
+        return f"{existing} is a file, not a directory"
+    if not os.access(existing, os.R_OK | os.W_OK | os.X_OK):
+        return f"cannot write to {existing}"
+    return None
+
+
 def data_dir() -> Path:
     configured = os.environ.get("COMPUTEDECK_DATA_DIR")
     if configured:

@@ -335,14 +335,23 @@ credential = "env:RUNPOD_API_KEY"
         ('language = "xx"', "language"),
         ('cluster = "cluster-a"', "must be a table"),
         ('[[cluster]]\nssh_alias = "cluster-a"', "needs an id or a label"),
-        ('[[cluster]]\nlabel = "Cluster A"\nusername = "alice"', "cluster_connection_required"),
+        (
+            '[[cluster]]\nlabel = "Cluster A"\nusername = "alice"',
+            "needs both username .* and ssh_alias",
+        ),
         (
             '[[cluster]]\nlabel = "Cluster A"\nusername = "alice;id"\nssh_alias = "cluster-a"',
             "Cluster A",
         ),
-        ('[[cluster]]\nlabel = "Cluster A"\ndriver = "no-such-scheduler"', "unknown_driver"),
-        ('[[cloud]]\nlabel = "RunPod"\ncredential = "RUNPOD_API_KEY"', "invalid_credential"),
-        ('[[cloud]]\nlabel = "RunPod"', "credential_required"),
+        (
+            '[[cluster]]\nlabel = "Cluster A"\ndriver = "no-such-scheduler"',
+            "driver 'no-such-scheduler' is not installed; use one of .*slurm",
+        ),
+        (
+            '[[cloud]]\nlabel = "RunPod"\ncredential = "RUNPOD_API_KEY"',
+            "credential must say where the key is.*env:NAME",
+        ),
+        ('[[cloud]]\nlabel = "RunPod"', "credential is missing: env:NAME"),
         ('[[instance]]\nplatform = "Lab"\nid = "a"\nname = "a"\nhost = "-oProxy=x"', "host"),
         ('[[instance]]\nplatform = "Lab"\nid = "a b"\nname = "a"\nhost = "h"', "external_id"),
         # Accepted by the field validators but not by the SSH configuration writer.

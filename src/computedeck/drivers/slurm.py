@@ -705,7 +705,7 @@ class SlurmDriver:
         try:
             job_output = await ssh.run(alias, command, options)
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         zone, job_output = split_squeue(job_output)

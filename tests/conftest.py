@@ -1,8 +1,9 @@
 """Shared fixtures. Every test runs against fictional data and an isolated home directory."""
 
+import json
 import os
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,13 @@ def make_source(
     result = store.source(source["id"])
     assert result is not None
     return result
+
+
+def settle_clock(store: Store) -> None:
+    """An observation of yesterday under the present clock: from here on, old rows expire."""
+    at = (datetime.now(UTC) - timedelta(hours=30)).isoformat()
+    with store.db:
+        store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))
 
 
 AddSource = Callable[..., dict[str, Any]]

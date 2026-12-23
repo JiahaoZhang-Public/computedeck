@@ -1,6 +1,7 @@
 """Loopback API, background collection and optional plugins on one service."""
 
 import asyncio
+import errno
 import fcntl
 import hashlib
 import json
@@ -9,8 +10,11 @@ import os
 import platform
 import re
 import secrets
+import socket
+import sqlite3
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
-from contextlib import asynccontextmanager, suppress
+from contextlib import aclosing, asynccontextmanager, closing, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -22,16 +26,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.utils import is_body_allowed_for_status_code
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import (
     auth,
+    backups,
     credentials,
     demo,
+    discovery,
     drivers,
+    evidence,
     marketplace,
     nodes,
     paths,
@@ -58,9 +65,16 @@ from .records import (
     slug,
     source_record,
 )
-from .ssh_config import install_config, quote_path, render_config, write_config
+from .ssh_config import (
+    install_config,
+    quote_path,
+    render_config,
+    validate_alias,
+    write_config,
+)
 from .store import Store, now
 from .tools.notify import delivery_status
+from .versions import core_version
 
 logger = logging.getLogger("computedeck")
 # How long stopping waits for requests in flight, then for background work to end.
@@ -81,6 +95,15 @@ class ConfirmInput(BaseModel):
     confirm: bool
 
 
+class DiscoverInput(BaseModel):
+    aliases: list[str] = Field(min_length=1, max_length=discovery.MAX_ALIASES)
+
+
+class BulkInput(BaseModel):
+    # Validated one by one, so that one bad entry does not refuse the others.
+    sources: list[dict[str, Any]] = Field(min_length=1, max_length=discovery.MAX_ALIASES)
+
+
 class EncodableJSON(JSONResponse):
     """JSON that can always be sent: text UTF-8 cannot encode (a lone surrogate) is escaped."""
 
@@ -91,22 +114,27 @@ class EncodableJSON(JSONResponse):
             return json.dumps(content, allow_nan=False, separators=(",", ":")).encode()
 
 
+# The encoder alone, without a response around each row.
+_render = EncodableJSON(None).render
+
+
+def encoded(content: Any) -> bytes:
+    """The bytes to send. Stored rows are JSON already; converting is only for other values,
+    and costs many times the encoding."""
+    try:
+        return _render(content)
+    except TypeError:
+        return _render(jsonable_encoder(content))
+
+
 def revised_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Content revisions let the browser keep unchanged rows across full replies."""
-    return [
-        {
-            **row,
-            "rev": hashlib.sha256(bytes(EncodableJSON(jsonable_encoder(row)).body)).hexdigest()[
-                :16
-            ],
-        }
-        for row in rows
-    ]
+    return [{**row, "rev": hashlib.sha256(encoded(row)).hexdigest()[:16]} for row in rows]
 
 
 def poll_response(result: dict[str, Any] | list[dict[str, Any]], since: str | None) -> Response:
     # Include time-derived state, not just database writes. Reuse the serialized bytes.
-    body = bytes(EncodableJSON(jsonable_encoder(result)).body)
+    body = encoded(result)
     token = hashlib.sha256(body).hexdigest()[:16]
     headers = {"X-ComputeDeck-Since": token}
     if since == token:
@@ -115,6 +143,22 @@ def poll_response(result: dict[str, Any] | list[dict[str, Any]], since: str | No
         body = body[:-1] + f',"token":"{token}"}}'.encode()
     # Array endpoints keep their 0.7 JSON shape; their token travels in the header.
     return Response(content=body, media_type="application/json", headers=headers)
+
+
+def dashboard_response(result: dict[str, Any], since: str | None) -> Response:
+    result["attention_count"] = sum(item["muted"] is None for item in result["attention"])
+    for key in (
+        "sources",
+        "jobs",
+        "instances",
+        "nodes",
+        "recent_failures",
+        "attention",
+        "history",
+    ):
+        if key in result:
+            result[key] = revised_rows(result[key])
+    return poll_response(result, since)
 
 
 def encodable(body: bytes) -> bool:
@@ -148,6 +192,62 @@ def validate_source(source: dict[str, Any], node: dict[str, Any] | None = None) 
         raise HTTPException(422, error.message()) from None
 
 
+async def open_store(data_dir: Path) -> Store:
+    """The database of this data directory, copied first if another version wrote it."""
+    path, copies, version = data_dir / backups.DATABASE, data_dir / "backups", core_version()
+    try:
+        await asyncio.to_thread(backups.before_upgrade, path, copies, version)
+    except (backups.Damaged, OSError, sqlite3.Error) as error:
+        logger.warning("The database was not copied before this upgrade: %s", error)
+    store = Store(path)
+    if not store.sources() and backups.copies(copies):
+        logger.warning("The database is empty, but there are backups: computedeck restore")
+    store.record_version(version)
+    return store
+
+
+def check_node(store: Store, source: dict[str, Any]) -> dict[str, Any] | None:
+    """The node a source names, if any; 422 when it is missing or cannot carry it."""
+    if not source.get("node"):
+        return None
+    node = store.node(source["node"])
+    if node is None:
+        raise HTTPException(422, message("node_not_found", node=source["node"]))
+    if routes.mode(node) == "jump" and not routes.applies(source):
+        # A jump host carries SSH connections; this source makes none.
+        raise HTTPException(422, message("route_not_applicable", node=node["name"]))
+    return node
+
+
+def create_source(store: Store, body: SourceInput) -> dict[str, Any]:
+    """Save a new source and record it; its first collection is due at once."""
+    try:
+        source = source_record(body)
+    except ValueError as error:
+        raise HTTPException(422, message(str(error))) from None
+    cluster_id = source["cluster_id"]
+    if store.source(source["id"]):
+        raise HTTPException(409, message("source_exists"))
+    if any(
+        other["cluster_id"] == cluster_id and other["driver"] != body.driver
+        for other in store.sources()
+    ):
+        raise HTTPException(409, message("cluster_driver_mismatch"))
+    validate_source(source, check_node(store, source))
+    if source["enabled"]:
+        source["next_due_at"] = now()
+    store.save_source(source)
+    store.add_change(
+        "change.source",
+        source["id"],
+        source["name"],
+        "added",
+        list(body.model_dump(exclude_unset=True, exclude_none=True)),
+        source["id"],
+    )
+    return store.source(source["id"]) or source
+
+
 def create_app(
     data_dir: Path | None = None,
     *,
@@ -175,20 +275,37 @@ def create_app(
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w") as lock_file:
             try:
-                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError(
-                    "Another ComputeDeck service is using this data directory"
-                ) from error
-            store = Store(data_dir / "computedeck.sqlite")
-            runtime.store = store
-            plugin_host.track(contexts, store)
-            collector.recover()
-            write_config(store.dashboard()["instances"], data_dir)
+                try:
+                    fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(
+                        "Another ComputeDeck service is using this data directory"
+                    ) from error
+                store = await open_store(data_dir)
+                runtime.store = store
+                plugin_host.track(contexts, store)
+                collector.recover()
+                write_config(store.dashboard()["instances"], data_dir)
+            except sqlite3.DatabaseError as error:
+                app.state.startup_error = str(error)
+                # Its subclasses are about access: a locked or read-only file is not damaged.
+                if type(error) is not sqlite3.DatabaseError:
+                    raise
+                advice = await asyncio.to_thread(backups.advice, data_dir / "backups")
+                app.state.startup_error = f"The database is damaged: {error}. {advice}"
+                raise backups.Damaged(app.state.startup_error) from error
+            except Exception as error:
+                app.state.startup_error = str(error)
+                raise
             # A plugin that is off starts when it is switched on.
             for context in contexts:
                 context.start()
             if polling:
+                background.append(
+                    asyncio.create_task(
+                        plugin_host.supervise("backup", lambda: backups.keep(runtime), runtime)
+                    )
+                )
                 background.append(
                     asyncio.create_task(plugin_host.supervise("collector", collector.run, runtime))
                 )
@@ -209,7 +326,7 @@ def create_app(
                     if context.started:
                         for callback in context.shutdown:
                             callback()
-                store.db.close()
+                store.close()
 
     app = FastAPI(
         title="ComputeDeck",
@@ -220,6 +337,8 @@ def create_app(
     )
     # Lets `serve --open` tell this process from anything else answering on its port.
     app.state.session_nonce = session_nonce
+    # Why the service could not start, for the terminal that started it.
+    app.state.startup_error = None
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -371,25 +490,19 @@ def create_app(
     @app.get("/api/dashboard")
     async def dashboard(demo: bool = False, since: str | None = None) -> Response:
         if demo:
-            result = demo_dashboard()
-        else:
-            result = store().dashboard()
-            result["refreshing"] = bool(collector.pending)
-            result["collecting"] = sorted(collector.pending)
-            result["attention"] = collector.attention_items(result)
-        result["attention_count"] = sum(item["muted"] is None for item in result["attention"])
-        for key in (
-            "sources",
-            "jobs",
-            "instances",
-            "nodes",
-            "recent_failures",
-            "attention",
-            "history",
-        ):
-            if key in result:
-                result[key] = revised_rows(result[key])
-        return poll_response(result, since)
+            return dashboard_response(demo_dashboard(), since)
+        # What the running service knows now, when the thread's snapshot is taken.
+        pending = sorted(collector.pending)
+        service = collector.service_state()
+
+        def build(data: Store) -> Response:
+            result = data.dashboard()
+            result["refreshing"] = bool(pending)
+            result["collecting"] = pending
+            result["attention"] = collector.attention_items(result, store=data, service=service)
+            return dashboard_response(result, since)
+
+        return await store().read(build)
 
     @app.put("/api/attention/{key}")
     async def update_attention(key: str, body: AttentionInput) -> dict[str, str]:
@@ -436,41 +549,49 @@ def create_app(
         end: datetime | None = None,
     ) -> dict[str, Any]:
         """Chart points, with optional raw-observation rollups (up to 30 days)."""
-        points = demo_history(hours) if demo else store().history(hours)
-        result = {
-            "hours": hours,
-            "points": [{k: v for k, v in point.items() if k not in BREAKDOWNS} for point in points],
-        }
-        if end is not None and end.tzinfo is None:
-            raise HTTPException(422, message("chart_end_invalid"))
-        if chart:
-            current = demo_now() if demo else datetime.now(UTC)
-            try:
-                right = min(end.astimezone(UTC), current) if end else current
-                # Validate the whole window before either backend subtracts it.
-                right - timedelta(hours=hours)
-            except OverflowError:
-                raise HTTPException(422, message("chart_end_invalid")) from None
-            result["chart"] = (
-                chart_history(demo_chart_history(hours, right), hours, end=right, current=current)
-                if demo
-                else store().history_chart(hours, right, current)
-            )
-        # One end for both, so a breakdown's periods are exactly the rollups' periods.
-        observed = datetime.fromisoformat(points[-1]["at"]) if demo else datetime.now(UTC)
-        if rollup:
-            result["rollups"] = (
-                rollup_history(points, hours, end=observed)
-                if demo
-                else store().history_rollups(hours, observed)
-            )
-        if breakdown:
-            result["breakdowns"] = (
-                breakdown_history(points, hours, end=observed)
-                if demo
-                else store().history_breakdowns(hours, observed)
-            )
-        return result
+
+        def build(data: Store) -> dict[str, Any]:
+            points = demo_history(hours) if demo else data.history(hours)
+            result = {
+                "hours": hours,
+                "points": [
+                    {k: v for k, v in point.items() if k not in BREAKDOWNS} for point in points
+                ],
+            }
+            if end is not None and end.tzinfo is None:
+                raise HTTPException(422, message("chart_end_invalid"))
+            if chart:
+                current = demo_now() if demo else datetime.now(UTC)
+                try:
+                    right = min(end.astimezone(UTC), current) if end else current
+                    # Validate the whole window before either backend subtracts it.
+                    right - timedelta(hours=hours)
+                except OverflowError:
+                    raise HTTPException(422, message("chart_end_invalid")) from None
+                result["chart"] = (
+                    chart_history(
+                        demo_chart_history(hours, right), hours, end=right, current=current
+                    )
+                    if demo
+                    else data.history_chart(hours, right, current)
+                )
+            # One end for both, so a breakdown's periods are exactly the rollups' periods.
+            observed = datetime.fromisoformat(points[-1]["at"]) if demo else datetime.now(UTC)
+            if rollup:
+                result["rollups"] = (
+                    rollup_history(points, hours, end=observed)
+                    if demo
+                    else data.history_rollups(hours, observed)
+                )
+            if breakdown:
+                result["breakdowns"] = (
+                    breakdown_history(points, hours, end=observed)
+                    if demo
+                    else data.history_breakdowns(hours, observed)
+                )
+            return result
+
+        return build(store()) if demo else await store().read(build)
 
     @app.post("/api/refresh", status_code=202)
     async def refresh(body: RefreshInput) -> dict[str, str]:
@@ -487,6 +608,33 @@ def create_app(
     @app.get("/api/drivers")
     async def driver_list() -> list[dict[str, Any]]:
         return [drivers.describe(name) for name in drivers.names()]
+
+    @app.post("/api/jobs/inspect")
+    async def inspect_job(body: evidence.InspectInput) -> dict[str, Any]:
+        source = store().source(body.source_id)
+        if source is None:
+            raise HTTPException(404, message("source_not_found"))
+        job_id = evidence.scheduler_id(body.job_id)
+        # Only Slurm ids go into a command; other sources are answered without one.
+        if source["driver"] == "slurm" and body.job_id != f"{source['cluster_id']}:{job_id}":
+            raise HTTPException(422, message("job_id_invalid"))
+        if not evidence.reported(store(), source["id"], body.job_id):
+            raise HTTPException(404, message("job_not_found"))
+        return await evidence.read(
+            store(),
+            source,
+            job_id or "",
+            runtime.semaphore,
+            runtime.cluster_lock(source["cluster_id"]),
+        )
+
+    @app.get("/api/jobs/inspect")
+    async def example_evidence(source_id: str, job_id: str, demo: bool = False) -> dict[str, Any]:
+        """Fictional output for the example jobs; live evidence is read only by POST."""
+        result = demo_evidence(source_id, job_id) if demo else None
+        if result is None:
+            raise HTTPException(404, message("job_not_found"))
+        return result
 
     @app.post("/api/sources/{source_id}/check", response_model=None)
     async def check_source_now(source_id: str, request: Request) -> Any:
@@ -551,31 +699,66 @@ def create_app(
 
     @app.post("/api/sources", status_code=201)
     async def add_source(body: SourceInput) -> dict[str, Any]:
+        return create_source(store(), body)
+
+    @app.post("/api/sources/bulk")
+    async def add_sources(body: BulkInput) -> dict[str, list[dict[str, Any]]]:
+        created: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for index, entry in enumerate(body.sources):
+            try:
+                created.append(create_source(store(), SourceInput.model_validate(entry)))
+                continue
+            except ValidationError as error:
+                fields = ", ".join(
+                    sorted({".".join(map(str, item["loc"])) for item in error.errors()})
+                )
+                reason: Any = message("invalid_source", fields=fields)
+            except HTTPException as error:
+                reason = error.detail
+            failed.append({"index": index, "name": str(entry.get("name", "")), "error": reason})
+        return {"created": created, "failed": failed}
+
+    @app.get("/api/discover")
+    async def discover_choices(demo: bool = False) -> dict[str, Any]:
+        """What can be looked for: configured hosts and set cloud keys. Connects nowhere."""
+        if demo:
+            listed = [{**host, "code_host": False} for host in demo_ssh_hosts()]
+            return {"hosts": listed, "cloud": []}
+        return {
+            "hosts": await asyncio.to_thread(discovery.hosts, Path.home() / ".ssh"),
+            "cloud": discovery.cloud_credentials(store().sources()),
+        }
+
+    @app.post("/api/discover")
+    async def discover_hosts(body: DiscoverInput) -> StreamingResponse:
+        """Look at each host once and stream what it is, one line a host. Saves nothing."""
         try:
-            source = source_record(body)
-        except ValueError as error:
-            raise HTTPException(422, message(str(error))) from None
-        cluster_id = source["cluster_id"]
-        if store().source(source["id"]):
-            raise HTTPException(409, message("source_exists"))
-        if any(
-            other["cluster_id"] == cluster_id and other["driver"] != body.driver
-            for other in store().sources()
-        ):
-            raise HTTPException(409, message("cluster_driver_mismatch"))
-        validate_source(source, check_node(source))
-        if source["enabled"]:
-            source["next_due_at"] = now()
-        store().save_source(source)
-        store().add_change(
-            "change.source",
-            source["id"],
-            source["name"],
-            "added",
-            list(body.model_dump(exclude_unset=True, exclude_none=True)),
-            source["id"],
+            aliases = [validate_alias(alias) for alias in body.aliases]
+        except ValueError:
+            raise HTTPException(422, message("invalid_ssh_alias")) from None
+        sources = store().sources()
+        # Its own few places: a long list must not hold up collection.
+        places = asyncio.Semaphore(3)
+
+        @asynccontextmanager
+        async def slot(alias: str) -> AsyncIterator[None]:
+            cluster = next((s["cluster_id"] for s in sources if s.get("ssh_alias") == alias), None)
+            async with runtime.cluster_lock(cluster) if cluster else nullcontext():
+                async with places:
+                    yield
+
+        async def stream() -> AsyncIterator[str]:
+            rows: list[dict[str, Any]] = []
+            async with aclosing(discovery.discover(aliases, sources, slot)) as found:
+                async for row in found:
+                    rows.append(row)
+                    yield json.dumps({"rows": rows}) + "\n"
+            yield json.dumps({"rows": rows, "done": True}) + "\n"
+
+        return StreamingResponse(
+            stream(), media_type="application/x-ndjson", headers={"Content-Encoding": "identity"}
         )
-        return store().source(source["id"]) or source
 
     @app.put("/api/sources/{source_id}")
     async def update_source(source_id: str, body: SourceUpdate) -> dict[str, Any]:
@@ -593,7 +776,7 @@ def create_app(
         )
         enabled_changed = "enabled" in changes and changes["enabled"] != source["enabled"]
         source.update(changes)
-        validate_source(source, check_node(source))
+        validate_source(source, check_node(store(), source))
         source["next_due_at"] = now()
         if connection_changed or enabled_changed:
             source.update(
@@ -620,18 +803,6 @@ def create_app(
         collector.clear_inactive_commit_errors()
         collector.try_clear_resolved_attention()
         return store().source(source_id) or source
-
-    def check_node(source: dict[str, Any]) -> dict[str, Any] | None:
-        """The node a source names, if any; 422 when it is missing or cannot carry it."""
-        if not source.get("node"):
-            return None
-        node = store().node(source["node"])
-        if node is None:
-            raise HTTPException(422, message("node_not_found", node=source["node"]))
-        if routes.mode(node) == "jump" and not routes.applies(source):
-            # A jump host carries SSH connections; this source makes none.
-            raise HTTPException(422, message("route_not_applicable", node=node["name"]))
-        return node
 
     @app.get("/api/nodes")
     async def node_list(demo: bool = False, since: str | None = None) -> Response:
@@ -849,7 +1020,7 @@ def create_app(
 
     @app.get("/api/settings")
     async def settings() -> dict[str, Any]:
-        return store().settings()
+        return {**store().settings(), "language_set": store().language_set()}
 
     @app.put("/api/settings")
     async def save_settings(body: SettingsInput) -> dict[str, Any]:
@@ -958,6 +1129,7 @@ def create_app(
         after_id: int | None = Query(default=None, ge=0, le=2**63 - 1),
         type: Annotated[list[str] | None, Query()] = None,
         category: Literal["failed", "jobs", "sources", "gaps", "changes", "plugins"] | None = None,
+        outcome: Literal["failed", "completed", "started"] | None = None,
         source_id: str | None = None,
         cluster_id: str | None = None,
         job: str | None = None,
@@ -966,10 +1138,12 @@ def create_app(
         until: datetime | None = None,
         q: str | None = Query(default=None, max_length=64),
     ) -> list[dict[str, Any]]:
-        def with_delivery(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def with_delivery(
+            rows: list[dict[str, Any]], data: Store | None = None
+        ) -> list[dict[str, Any]]:
             if not delivery:
                 return rows
-            return demo_delivery_status(rows) if demo else delivery_status(store(), rows)
+            return demo_delivery_status(rows) if data is None else delivery_status(data, rows)
 
         include_changes = include == "changes"
         if type and any(kind not in (*TYPES, *GAP_TYPES, *CHANGE_TYPES) for kind in type):
@@ -983,7 +1157,8 @@ def create_app(
                     if row["id"] == id
                     and not row.get("silent")
                     and (include_changes or not row["type"].startswith("change."))
-                ]
+                ],
+                None if demo else store(),
             )
         if since is not None:
             try:
@@ -1002,6 +1177,7 @@ def create_app(
         filters: dict[str, Any] = dict(
             types=type,
             category=category,
+            outcome=outcome,
             source_id=source_id,
             cluster_id=cluster_id,
             job=job,
@@ -1023,36 +1199,49 @@ def create_app(
                     and (after_id is None or row["id"] > after_id)
                 ][:limit]
             )
-        if not any(
-            (
-                before_id is not None,
-                after_id is not None,
-                type,
-                category,
-                source_id is not None,
-                cluster_id is not None,
-                job is not None,
-                since,
-                until,
-                q,
-            )
-        ):
-            if group:
-                return with_delivery(
-                    group_events(
-                        store().recent_event_collections(limit, include_changes=include_changes)
-                    )[:limit]
+
+        def build(data: Store) -> list[dict[str, Any]]:
+            if not any(
+                (
+                    before_id is not None,
+                    after_id is not None,
+                    type,
+                    category,
+                    outcome,
+                    source_id is not None,
+                    cluster_id is not None,
+                    job is not None,
+                    since,
+                    until,
+                    q,
                 )
-            return with_delivery(store().recent_events(limit, include_changes=include_changes))
-        return with_delivery(
-            store().query_events(
+            ):
+                if group:
+                    rows = data.recent_event_collections(limit, include_changes=include_changes)
+                    return with_delivery(group_events(rows)[:limit], data)
+                return with_delivery(
+                    data.recent_events(limit, include_changes=include_changes), data
+                )
+            rows = data.query_events(
                 limit, before_id=before_id, after_id=after_id, group=group, **filters
             )
-        )
+            return with_delivery(rows, data)
+
+        return await store().read(build)
 
     @app.post("/api/backup")
     async def backup() -> dict[str, str]:
-        return {"path": str(store().backup(data_dir / "backups", paths.backups_kept()))}
+        def write() -> Path:
+            # Its own connection: a large copy must not hold up other requests.
+            with closing(Store(store().path, readonly=True).db) as source:
+                return backups.write(
+                    source, data_dir / "backups", backups.MANUAL, paths.backups_kept()
+                )
+
+        try:
+            return {"path": str(await asyncio.to_thread(write))}
+        except backups.Damaged as error:
+            raise HTTPException(500, message("backup_damaged", detail=str(error))) from None
 
     for context in contexts:
         if context.rejected is None:
@@ -1082,6 +1271,10 @@ def demo_ssh_hosts() -> list[dict[str, Any]]:
     return demo.ssh_hosts()
 
 
+def demo_evidence(source_id: str, job_id: str) -> dict[str, Any] | None:
+    return demo.evidence(source_id, job_id)
+
+
 def demo_events() -> list[dict[str, Any]]:
     return demo.events()
 
@@ -1090,13 +1283,32 @@ def demo_history(hours: int) -> list[dict[str, Any]]:
     return demo.demo_history(hours)
 
 
+def port_taken(host: str, port: int) -> str | None:
+    with socket.socket() as probe:
+        # As the server binds it: a port left by a service that just stopped is free.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+            return None
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                return f"cannot listen on {host}:{port}: {error.strerror}"
+    if auth.service_nonce(port):
+        return (
+            f"ComputeDeck already runs at http://{host}:{port}. "
+            "Stop it first, or choose another --port and --data-dir."
+        )
+    return f"another program uses port {port}. Choose another: computedeck serve --port {port + 1}"
+
+
 def serve(
     host: str = "127.0.0.1",
     port: int | None = None,
     *,
     ready: Callable[[str], None] | None = None,
 ) -> bool:
-    """Run the service until it stops; False when it could not start.
+    """Run the service until it stops; False when it could not start, with the reason on
+    stderr.
 
     ``ready`` is called with this process's session nonce once it listens.
     """
@@ -1106,13 +1318,17 @@ def serve(
 
     from .logging_setup import configure
 
+    port = port or paths.port()
+    if reason := paths.unusable(paths.data_dir()) or port_taken(host, port):
+        print(f"computedeck: {reason}", file=sys.stderr)
+        return False
     configure(paths.data_dir())
     app = create_app()
     server = uvicorn.Server(
         uvicorn.Config(
             app,
             host=host,
-            port=port or paths.port(),
+            port=port,
             workers=1,
             access_log=False,
             log_config=None,
@@ -1140,4 +1356,6 @@ def serve(
         return False
     finally:
         stopped.set()
+        if app.state.startup_error:
+            print(f"computedeck: {app.state.startup_error}", file=sys.stderr)
     return server.started

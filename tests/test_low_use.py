@@ -14,6 +14,8 @@ from computedeck.low_use import low_use
 from computedeck.records import SettingsInput
 from computedeck.store import Store
 
+from .conftest import settle_clock
+
 NOW = datetime.now(UTC)
 AddSource = Callable[..., dict[str, Any]]
 
@@ -208,6 +210,7 @@ def test_prune_seven_days_and_persist_across_reopen(store: Store, add_source: Ad
         ("old", (NOW - timedelta(days=8)).isoformat(), 0, None, "provider"),
     )
     store.db.commit()
+    settle_clock(store)
     store.record_history()
     assert store.db.execute("SELECT count(*) FROM instance_samples").fetchone()[0] == 7
     other = Store(store.path)

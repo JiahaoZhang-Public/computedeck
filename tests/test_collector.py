@@ -1,6 +1,7 @@
 """Background collection and probes: commit only good results, never resurrect old settings."""
 
 import asyncio
+import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -19,6 +20,8 @@ from computedeck.drivers.slurm import SlurmDriver
 from computedeck.plugins import Runtime
 from computedeck.records import InstanceInput, instance_record
 from computedeck.store import Store, gpu_allocation, now
+
+from .conftest import settle_clock
 
 AddSource = Callable[..., dict[str, Any]]
 Collect = Callable[[dict[str, Any]], Any]
@@ -928,7 +931,7 @@ async def test_attention_cleanup_never_replaces_probe_outcome(
             store.save_instance({**instance, "host": "192.0.2.31"})
         return {"ssh_status": "reachable", "observed_at": now()}
 
-    def cleanup() -> None:
+    def cleanup(dashboard: dict[str, Any] | None) -> None:
         cleanup_calls.append(True)
         raise ValueError("cleanup failed")
 
@@ -973,7 +976,7 @@ async def test_collection_writes_history_and_config_before_attention_cleanup(
         steps.append("config")
         write_config(instances, data_dir)
 
-    def cleanup() -> None:
+    def cleanup(dashboard: dict[str, Any] | None) -> None:
         steps.append("cleanup")
         raise ValueError("cleanup failed")
 
@@ -1383,3 +1386,204 @@ async def test_wait_history_write_failure_preserves_job_events(
     assert not any(event["type"] == "source.failed" for event in store.events())
     assert "Could not record wait history (OperationalError)" in caplog.text
     assert "must-not-log-row-data" not in caplog.text
+
+
+async def test_a_lost_write_is_found_again_by_the_next_collection(
+    monkeypatch: pytest.MonkeyPatch, collector: Collector, store: Store, add_source: AddSource
+) -> None:
+    source = add_source(fresh=False)
+    state = "PENDING"
+
+    def collect(source: dict[str, Any]) -> Batch:
+        batch = job_batch(source)
+        assert batch.jobs
+        batch.jobs[0]["state"] = state
+        return batch
+
+    use_driver(monkeypatch, collect)
+    await collector.collect(source["id"])
+    before = store.snapshot(source["id"])
+    state = "RUNNING"
+
+    def full(events: list[dict[str, Any]]) -> int:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "add_events", full)
+        await collector.collect(source["id"])
+    # The start could not be recorded, so the snapshot still says it is pending.
+    assert store.snapshot(source["id"]) == before
+    assert f"collector:commit:{source['id']}" in collector.runtime.loop_errors
+    await collector.collect(source["id"])
+    assert [event["type"] for event in store.events()] == ["job.started"]
+    assert not collector.runtime.loop_errors
+
+
+async def test_logins_waiting_for_a_slow_cluster_leave_slots_to_others(
+    monkeypatch: pytest.MonkeyPatch, collector: Collector, store: Store, add_source: AddSource
+) -> None:
+    hung = [add_source("Cluster A", user) for user in ("alice", "bob", "carol", "dave")]
+    healthy = add_source("Cluster B")
+    release, reached = asyncio.Event(), asyncio.Event()
+
+    async def collect(source: dict[str, Any]) -> Batch:
+        if source["cluster_id"] == healthy["cluster_id"]:
+            reached.set()
+        else:
+            await release.wait()
+        return job_batch(source)
+
+    use_driver(monkeypatch, collect)
+    assert len({source["cluster_id"] for source in hung}) == 1
+    for source in [*hung, healthy]:
+        collector.enqueue(source["id"])
+    try:
+        await asyncio.wait_for(reached.wait(), 10)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*collector.tasks), 10)
+
+
+@pytest.mark.parametrize(
+    ("ahead", "due"),
+    [
+        (timedelta(seconds=-1), True),
+        (timedelta(minutes=9), False),
+        # Waiting after failures may take half an hour, never longer.
+        (timedelta(minutes=29), False),
+        (timedelta(days=1), True),
+    ],
+)
+def test_a_clock_that_was_set_back_does_not_stop_collection(
+    ahead: timedelta, due: bool, collector: Collector, add_source: AddSource, store: Store
+) -> None:
+    add_source(next_due_at=(datetime.now(UTC) + ahead).isoformat())
+    queued: list[str] = []
+    collector.enqueue = lambda source_id: bool(queued.append(source_id))  # type: ignore[method-assign]
+    collector._schedule()
+    assert bool(queued) is due
+
+
+def test_a_collection_from_the_future_is_not_current(store: Store, add_source: AddSource) -> None:
+    source = add_source()
+    assert store.dashboard()["sources"][0]["stale"] is False
+    source.update(last_success=(datetime.now(UTC) + timedelta(days=1)).isoformat())
+    store.save_source(source)
+    data = store.dashboard()
+    assert data["sources"][0]["stale"] is True
+    assert data["behind"] == [source["id"]]
+
+
+def test_a_clock_set_far_ahead_does_not_expire_history(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from computedeck import store as store_module
+
+    settle_clock(store)
+    store.add_events([{"key": "kept", "type": "job.started"}])
+
+    class Ahead(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "Ahead":
+            return cls.fromtimestamp(datetime.now(UTC).timestamp() + 45 * 86400, UTC)
+
+    count = "SELECT COUNT(*) FROM history"
+    with monkeypatch.context() as wrong:
+        wrong.setattr(store_module, "datetime", Ahead)
+        store.record_history()
+        store.add_events([{"key": "wrong", "type": "job.started"}])
+    assert store.db.execute(count).fetchone()[0] == 2
+    assert [event["key"] for event in store.events()] == ["kept", "wrong"]
+
+
+async def test_a_result_that_cannot_be_saved_is_a_failed_collection(
+    monkeypatch: pytest.MonkeyPatch, collector: Collector, store: Store, add_source: AddSource
+) -> None:
+    source = add_source()
+    use_driver(monkeypatch, job_batch)
+    await collector.collect(source["id"])
+    good, events = store.snapshot(source["id"]), store.events()
+    store.db.execute(
+        "CREATE TRIGGER full BEFORE INSERT ON snapshots BEGIN "
+        "SELECT RAISE(FAIL, 'row data of a job'); END"
+    )
+    use_driver(monkeypatch, lambda source: job_batch(source, gpu_count=2))
+    await collector.collect(source["id"])
+    saved = store.source(source["id"])
+    assert saved is not None
+    assert (saved["status"], saved["failures"]) == ("error", 1)
+    assert saved["error"] == {
+        "code": "collection_failed",
+        "detail": "could not be saved (IntegrityError)",
+    }
+    assert 100 < seconds_until(saved["next_due_at"]) <= 600
+    assert store.snapshot(source["id"]) == good
+    assert store.events()[: len(events)] == events
+    assert [event["type"] for event in store.events()[len(events) :]] == ["source.failed"]
+
+
+async def test_the_first_collection_after_a_restore_announces_no_jobs(
+    monkeypatch: pytest.MonkeyPatch, collector: Collector, store: Store, add_source: AddSource
+) -> None:
+    source = add_source()
+    store.save_snapshot(source["id"], {"jobs": [], "lifecycle_pending": []})
+    store.save_source({**source, "restored": True})
+    use_driver(monkeypatch, job_batch)
+    await collector.collect(source["id"])
+    assert [(event["type"], event["silent"]) for event in store.events()] == [("job.started", True)]
+    assert "restored" not in (store.source(source["id"]) or {})
+
+
+async def test_the_services_own_errors_are_recorded_for_the_terminal(
+    collector: Collector, store: Store
+) -> None:
+    store.record_faults({"loop_errors": {"backup": {"at": now(), "error": "old"}}})
+    collector._record_faults()
+    assert store.faults()["loop_errors"] == {}
+    collector.runtime.report("backup", OSError("full"))
+    collector._record_faults()
+    assert "full" in store.faults()["loop_errors"]["backup"]["error"]
+
+
+@pytest.mark.parametrize("hours", [4, 12, 24])
+def test_history_expires_for_one_source_collected_rarely(hours: int, store: Store) -> None:
+    current = datetime.now(UTC)
+    old = (current - timedelta(days=31)).isoformat()
+    recent = [current - timedelta(hours=ago, minutes=5) for ago in range(hours, 49, hours)]
+    for at in [old, *(value.isoformat() for value in recent)]:
+        store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))
+    store.db.commit()
+    store.record_history()
+    assert not store.db.execute("SELECT 1 FROM history WHERE at=?", (old,)).fetchone()
+
+
+def test_history_stays_while_only_a_new_clock_says_it_is_old(store: Store) -> None:
+    old = (datetime.now(UTC) - timedelta(days=365)).isoformat()
+    store.db.execute("INSERT INTO history VALUES (?, ?)", (old, json.dumps({"at": old})))
+    store.db.commit()
+    for _ in range(20):
+        store.record_history()
+    assert store.db.execute("SELECT COUNT(*) FROM history").fetchone()[0] == 21
+
+
+async def test_a_collection_builds_the_dashboard_once(
+    monkeypatch: pytest.MonkeyPatch,
+    collector: Collector,
+    store: Store,
+    add_source: AddSource,
+) -> None:
+    source = add_source()
+    use_driver(monkeypatch, lambda source: Batch(capabilities=["jobs"]))
+    # An acknowledged item makes the cleanup look at the current items too.
+    store.set_attention_state("gone", {"fingerprint": "x", "acknowledged_at": now()})
+    built = []
+    dashboard = store.dashboard
+
+    def counted() -> dict[str, Any]:
+        built.append(True)
+        return dashboard()
+
+    monkeypatch.setattr(store, "dashboard", counted)
+    await collector.collect(source["id"])
+    assert built == [True]
+    assert store.attention_state() == {}

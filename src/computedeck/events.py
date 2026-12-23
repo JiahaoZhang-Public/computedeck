@@ -396,6 +396,7 @@ def filter_events(
     *,
     types: list[str] | None = None,
     category: str | None = None,
+    outcome: str | None = None,
     source_id: str | None = None,
     cluster_id: str | None = None,
     job: str | None = None,
@@ -423,9 +424,16 @@ def filter_events(
     for row in rows:
         kind, data = row["type"], row["data"]
         task = data.get("job") or {}
+        ended = data.get("outcome") if kind == "job.finished" else None
+        failed = kind == "job.failed" or ended in FAILURE_OUTCOMES
+        outcomes = {
+            # A failure already reported on its own counts once.
+            "failed": failed and not data.get("failure_announced"),
+            "completed": ended == "completed",
+            "started": kind == "job.started",
+        }
         categories = {
-            "failed": kind in ("job.failed", "source.failed")
-            or (kind == "job.finished" and data.get("outcome") in FAILURE_OUTCOMES),
+            "failed": failed or kind == "source.failed",
             "jobs": kind.startswith("job."),
             "sources": kind in ("source.failed", "source.recovered"),
             "gaps": kind in GAP_TYPES,
@@ -435,6 +443,8 @@ def filter_events(
         if row.get("silent") or (not include_changes and kind.startswith("change.")):
             continue
         if types and kind not in types or category and not categories[category]:
+            continue
+        if outcome and not outcomes[outcome]:
             continue
         if source_id is not None and row.get("source_id") != source_id:
             continue
@@ -494,6 +504,7 @@ def group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             siblings[0]["type"]
         )
         unknown = [event for event in siblings if time_field and not event["data"].get(time_field)]
+        announced = sum(bool(event["data"].get("failure_announced")) for event in siblings)
         result.append(
             {
                 **siblings[0],
@@ -513,6 +524,7 @@ def group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             if event["type"] == "job.finished"
                         )
                     ),
+                    **({"announced": announced} if announced else {}),
                     "observed_time": bool(unknown),
                     "since": next(
                         (event["data"]["since"] for event in unknown if event["data"].get("since")),

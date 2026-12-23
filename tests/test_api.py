@@ -625,8 +625,10 @@ def test_probe_failure_is_reported_and_recorded(
 
 
 def test_settings_api(client: TestClient) -> None:
+    # Until somebody chooses a language, each browser uses its own.
     assert client.get("/api/settings").json() == {
         "language": "en",
+        "language_set": False,
         "server_name": None,
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
@@ -659,6 +661,7 @@ def test_settings_api(client: TestClient) -> None:
         assert client.put("/api/settings", json=invalid, headers=HEADERS).status_code == 422
     assert client.get("/api/settings").json() == {
         "language": "zh-CN",
+        "language_set": True,
         "server_name": "GPU box",
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
@@ -1346,7 +1349,8 @@ def test_grouped_events_keep_interleaved_sources_types_and_collections(
     statements: list[str] = []
     store.db.set_trace_callback(statements.append)
     assert len(store.recent_event_collections(3)) == 9
-    assert len(statements) == 1
+    # One walk from the newest event, then one indexed lookup for each collection asked for.
+    assert len(statements) == 4
     store.db.close()
     result = client.get("/api/events?group=1&limit=3").json()
     assert [(row["source_id"], row["type"], row["data"]["observed_at"]) for row in result] == keys[
@@ -1420,6 +1424,9 @@ def test_gap_events_are_visible_in_plain_grouped_and_id_reads(
         "category=gaps",
         "category=changes",
         "category=plugins",
+        "outcome=failed",
+        "outcome=completed&group=1",
+        "outcome=started",
         "source_id=example:cluster-b-alice",
         "cluster_id=example:cluster-b",
         "cluster_id=platform:lab%20workstation",
@@ -1457,6 +1464,11 @@ def test_activity_filters_match_example_mode(
     monkeypatch.setattr(api, "demo_now", lambda: fixed)
     monkeypatch.setattr(demo, "now", lambda: fixed)
     rows = demo.events()
+    # The failure of a pod that was still listed, then its ending with the same failure.
+    failed = next(row for row in rows if row["type"] == "job.finished")
+    ending = {**failed["data"], "outcome": "failed", "failure_announced": True}
+    newest = {"id": rows[0]["id"] + 1, "key": "announced", "data": ending}
+    rows = [{**failed, **newest}, *rows]
     data = demo.dashboard()
     monkeypatch.setattr(api, "demo_events", lambda: rows)
     monkeypatch.setattr(api, "demo_dashboard", lambda: data)
@@ -1474,6 +1486,12 @@ def test_activity_filters_match_example_mode(
     example = client.get(url + "&demo=true")
     assert live.status_code == example.status_code == 200
     assert live.json() == example.json()
+    if query.startswith("outcome="):
+        kinds = {
+            (row["type"], row["data"].get("outcome")) for row in live.json() if not row.get("group")
+        }
+        assert kinds and all(kind.startswith("job.") for kind, _ in kinds)
+        assert not any(row["data"].get("failure_announced") for row in live.json())
 
 
 def test_activity_scope_skips_corrupt_sources_and_instances(
@@ -1569,6 +1587,7 @@ def test_activity_paging_never_loses_interleaved_rows(
         f"after_id={2**63}",
         "type=not.real",
         "category=invalid",
+        "outcome=invalid",
         "range=3d",
         "since=not-a-date",
         "since=0001-01-01T00:00:00%2B05:00",

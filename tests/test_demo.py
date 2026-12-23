@@ -146,6 +146,7 @@ def test_demo_scenario_has_failures_staleness_and_a_capability_gap() -> None:
     assert not any(item["subject"]["id"] == gap["id"] for item in data["attention"])
     assert {failure["state"] for failure in data["recent_failures"]} == {
         "OUT_OF_MEMORY",
+        "NODE_FAIL",
         "TIMEOUT",
         "FAILED",
     }
@@ -410,6 +411,7 @@ def test_demo_shows_completed_and_unavailable_outcomes() -> None:
         "out_of_memory",
         "unknown",
         "failed",
+        "node_fail",
     }
     unknown = next(row for row in rows if row["data"]["outcome"] == "unknown")
     source = next(
@@ -525,7 +527,8 @@ def test_array_failure_history_matches_activity_and_coverage() -> None:
     for event in array_events:
         job = failed[event["data"]["job"]["id"]]
         assert job["source_id"] in data["failure_history_sources"]
-        assert job["state"] == event["data"]["state"] == "FAILED"
+        expected = "NODE_FAIL" if job["array_index"] == "0" else "FAILED"
+        assert job["state"] == event["data"]["state"] == expected
         assert job["end"] == event["data"]["ended_at"]
 
 

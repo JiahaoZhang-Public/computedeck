@@ -318,3 +318,14 @@ async def test_a_check_timeout_does_not_claim_the_host_is_unreachable(monkeypatc
     rows = await doctor.source_checks(source())
     assert "active collection" in rows[-1]["detail"]["en"]
     assert "host is unreachable" not in rows[-1]["detail"]["en"]
+
+
+async def test_an_unknown_source_id_names_the_known_ones(tmp_path):
+    rows = await doctor.diagnose(tmp_path, 0, "x")
+    assert rows[-1]["detail"]["en"] == "No source is set up yet."
+    store = Store(tmp_path / "computedeck.sqlite")
+    store.save_source(source_record(SourceInput(name="Cluster A", driver="slurm", ssh_alias="a")))
+    known = store.sources()[0]["id"]
+    store.db.close()
+    rows = await doctor.diagnose(tmp_path, 0, "x")
+    assert rows[-1]["detail"]["en"] == f"Use one of: {known}."

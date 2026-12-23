@@ -613,7 +613,7 @@ class LsfDriver:
             output = await _with_optional(alias, jobs_query, JOB_FIELDS, GPU_JOB_FIELDS, options)
             jobs = parse_jobs(records(output, "bjobs", empty=True), source)
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         batch = Batch(jobs=jobs, capabilities=["jobs"])
