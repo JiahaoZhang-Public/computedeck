@@ -1,12 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { checkLayout } from './checks';
-import { expect, ready, test, wcagTags } from './fixtures';
+import { expect, jobsMenu, ready, test, wcagTags } from './fixtures';
 
 test('save, pin, reopen and remove a filtered experiment', async ({ page, locale }) => {
   const zh = locale === 'zh-CN';
   await page.goto('/?demo=true#/jobs?q=llm-sft&group=example%3Acluster-a');
   await ready(page);
-  await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
+  await jobsMenu(page, zh ? '保存视图' : 'Save view');
   const editor = page.getByRole('dialog');
   await expect(editor.locator('#view-name')).toBeFocused();
   // Save stays pressable and points at what is missing.
@@ -20,10 +20,12 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await expect(editor.locator('.view-members')).toContainText('llm-sft / ablation');
   await expect(editor.locator('.view-members')).not.toContainText('train-sweep');
   await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
-  await expect(page).toHaveURL(/view=Training\+%26\+validation/);
+  // A view's links name it by what a rename keeps.
+  await expect(page).toHaveURL(/view=[a-z0-9]+(&|$)/);
+  const saved = /view=([a-z0-9]+)/.exec(page.url())![1];
   await page.reload();
   await ready(page);
-  await expect(page.locator('main .jobs-table tbody tr')).toHaveCount(2);
+  await expect(page.locator('main .job-rows .item-open')).toHaveCount(3);
   await page.goto('/?demo=true#/overview');
   await ready(page);
   const pins = page.locator('.pinned-views');
@@ -47,11 +49,12 @@ test('save, pin, reopen and remove a filtered experiment', async ({ page, locale
   await expect(page).toHaveURL(original);
   await expect(page.locator('#detail-title')).toHaveText('llm-sft / long context');
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  await jobsMenu(page, zh ? '编辑视图' : 'Edit view');
   await editor.locator('#view-name').fill('My experiment');
   await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
-  await expect(page).toHaveURL(/view=My\+experiment/);
-  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  await expect(page).toHaveURL(new RegExp(`view=${saved}(&|$)`));
+  await expect(page.locator('main')).toContainText('My experiment');
+  await jobsMenu(page, zh ? '编辑视图' : 'Edit view');
   await editor.getByRole('button', { name: zh ? '移除' : 'Remove', exact: true }).click();
   await page
     .locator('dialog.confirm-dialog')
@@ -70,24 +73,29 @@ test('prefix views are scoped to one login and can be changed to an explicit sel
   const zh = locale === 'zh-CN';
   await page.goto('/?demo=true#/jobs');
   await ready(page);
-  await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
+  await jobsMenu(page, zh ? '保存视图' : 'Save view');
   const editor = page.getByRole('dialog');
-  const entries = editor.locator('.view-members strong');
-  await expect(entries).toHaveCount(50);
-  await editor.getByRole('button', { name: zh ? '显示全部' : 'Show all', exact: true }).click();
-  expect(await entries.count()).toBeGreaterThan(50);
+  // The 60 tasks of one run are one entry.
+  const members = editor.locator('.view-members strong');
+  await expect(members.filter({ hasText: 'train-sweep' })).toHaveCount(1);
   await editor.locator('#view-name').fill('Sweep');
   await editor.locator('select').first().selectOption('prefix');
   await editor.locator('select').last().selectOption('example:cluster-a-alice');
   await editor
-    .getByRole('textbox', { name: zh ? '作业名前缀' : 'Job name prefix' })
+    .getByRole('textbox', { name: zh ? '任务名前缀' : 'Job name prefix' })
     .fill('vision /');
   await expect(editor.locator('.view-members')).toContainText('vision / parameter sweep');
   await editor.getByRole('button', { name: zh ? '保存' : 'Save', exact: true }).click();
-  await expect(page.locator('main [data-detail-key="array"]')).toHaveCount(1);
-  await expect(page.locator('main [data-detail-key="job"]')).toHaveCount(0);
-  await page.getByRole('button', { name: zh ? '编辑视图' : 'Edit view' }).click();
+  // Only what begins with the prefix: a failed run, and an array in one row for all its tasks.
+  const listed = page.locator('main .job-rows .item-open');
+  await expect(listed).toHaveCount(2);
+  await expect(listed.filter({ hasText: 'vision / parameter sweep' })).toHaveCount(1);
+  await jobsMenu(page, zh ? '编辑视图' : 'Edit view');
   await editor.locator('select').first().selectOption('selection');
+  // Chosen one by one, tasks are listed each, fifty at a time.
+  await expect(members).toHaveCount(50);
+  await editor.getByRole('button', { name: zh ? /^再显示/ : /^Show \d+ more/ }).click();
+  expect(await members.count()).toBeGreaterThan(50);
   for (const name of ['rl-agent / rollout', 'llm-sft / ablation']) {
     await editor
       .locator('.view-members label')
@@ -111,18 +119,24 @@ test('prefix views are scoped to one login and can be changed to an explicit sel
   });
   await page.reload();
   await ready(page);
-  await expect(page.locator('main .result-count')).toContainText('≥ 1');
+  await expect(listed).toHaveCount(1);
   await expect(page.locator('main .panel-note[role=status]')).toContainText(
-    zh ? '已停用或移除' : 'disabled or missing',
+    zh ? '已暂停或已移除' : 'paused or removed',
   );
   await page.goto('/?demo=true#/overview');
   await ready(page);
-  await expect(page.locator('.pinned-views a[href*="state=pending"]')).toContainText('≥ 1');
-  await expect(page.locator('.pinned-views')).toContainText(zh ? '未观测 · 1' : 'Not observed · 1');
+  await expect(page.locator('.pinned-views a[href*="state=pending"]')).toContainText('1');
+  await expect(page.locator('.pinned-views')).toContainText(
+    zh ? '已看不到 · 1' : 'No longer seen · 1',
+  );
   await page.unroute('**/api/dashboard?*');
-  await page.goto('/?demo=false#/jobs?view=Sweep');
+  await page.goto('/?demo=true#/jobs?view=Elsewhere');
   await ready(page);
   await expect(
-    page.getByText(zh ? '此设备上没有这个视图。' : 'This view is unavailable on this device.'),
+    page.getByText(
+      zh
+        ? '此视图已删除，或保存在另一个浏览器里。'
+        : 'This view was removed, or is saved in another browser.',
+    ),
   ).toBeVisible();
 });

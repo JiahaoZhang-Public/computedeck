@@ -21,17 +21,6 @@ export function GroupMark({ group, label }: { group?: Group; label?: string }) {
   );
 }
 
-/** The "≥" of a lower bound as its own quiet mark, so a large figure stays the figure. */
-export function Bounded({ value }: { value: ReactNode }) {
-  if (typeof value !== 'string' || !value.startsWith('≥ ')) return value;
-  return (
-    <>
-      <span className="bound">≥ </span>
-      {value.slice(2)}
-    </>
-  );
-}
-
 export function Meter({ value, text }: { value: number | null; text?: ReactNode }) {
   const width = Math.max(0, Math.min(100, value ?? 0));
   return (
@@ -39,7 +28,9 @@ export function Meter({ value, text }: { value: number | null; text?: ReactNode 
       <span className="meter-track">
         <i style={{ width: `${width}%` }} />
       </span>
-      <span className="meter-text">{text ?? (value == null ? '—' : `${Math.round(value)}%`)}</span>
+      <span className="meter-text">
+        {text ?? (value == null ? t('status.unknown') : `${Math.round(value)}%`)}
+      </span>
     </span>
   );
 }
@@ -109,7 +100,7 @@ export function Panel({
   tabIndex,
 }: {
   title?: ReactNode;
-  /** A number, or a partial ("≥ 3") or unknown ("—") count. */
+  /** A number, or a partial ("3+") or unknown count. */
   count?: number | string;
   actions?: ReactNode;
   children: ReactNode;
@@ -296,8 +287,8 @@ export function RankedBars({
           </span>
           <span className="ranked-value">
             {item.value == null
-              ? '—'
-              : `${item.partial ? '≥ ' : ''}${format(item.value, !!item.partial)}`}
+              ? t('status.unknown')
+              : `${format(item.value, !!item.partial)}${item.partial ? '+' : ''}`}
           </span>
           {item.note && <span className="ranked-note">{item.note}</span>}
         </li>

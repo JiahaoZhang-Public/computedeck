@@ -40,18 +40,26 @@ export function Sheet({
   useLayoutEffect(() => {
     const node = ref.current!;
     // Lazy forms and translated, wrapping action bars can change height after opening.
-    const measure = () => {
-      const bars = [...node.querySelectorAll<HTMLElement>('.modal-footer, .drawer-actions')].filter(
-        (bar) => bar.closest('dialog') === node,
+    const stuck = '.modal-header, .modal-footer, .drawer-actions';
+    const tallest = (selector: string) =>
+      Math.max(
+        0,
+        ...[...node.querySelectorAll<HTMLElement>(selector)]
+          .filter((bar) => bar.closest('dialog') === node)
+          .map((bar) => bar.getBoundingClientRect().height),
       );
-      const height = Math.max(0, ...bars.map((bar) => bar.getBoundingClientRect().height));
-      node.style.scrollPaddingBottom = `${height + 8}px`;
+    const measure = () => {
+      node.style.scrollPaddingBottom = `${tallest('.modal-footer, .drawer-actions') + 8}px`;
+      // Where a dialog has a header that stays, a field scrolled to is not left behind it, nor
+      // is the name above the field.
+      const head = tallest('.modal-header');
+      if (head) node.style.scrollPaddingTop = `${head + 40}px`;
     };
     const resize = new ResizeObserver(measure);
     const observe = () => {
       resize.disconnect();
       resize.observe(node);
-      node.querySelectorAll('.modal-footer, .drawer-actions').forEach((bar) => resize.observe(bar));
+      node.querySelectorAll(stuck).forEach((bar) => resize.observe(bar));
       measure();
     };
     const content = new MutationObserver(observe);

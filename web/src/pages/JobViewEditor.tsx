@@ -1,8 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
-import { listedJobs } from '../domain';
+import { groupArrays, listedJobs } from '../domain';
+import { FieldError, useFieldErrors, useKeepEdits } from '../formParts';
+import { schedulerId } from '../failures';
 import { groupLabel, sourceLabel } from '../groups';
 import { t } from '../i18n';
-import { jobScope, matchesJobQuery, missingMembers } from '../jobViews';
+import { ownership } from '../jobFacts';
+import {
+  countSubmitted,
+  jobMatcher,
+  jobScope,
+  missingMembers,
+  viewKey,
+  newViewId,
+} from '../jobViews';
 import type { JobScope, JobView } from '../jobViews';
 import { statusLabel } from '../labels';
 import { FocusView } from '../layers/Surface';
@@ -33,6 +43,10 @@ export function JobViewEditor({
   const [kind, setKind] = useState<JobScope['kind']>(initial?.kind ?? 'filter');
   const [group, setGroup] = useState(initial?.kind === 'filter' ? initial.group : ctx.group);
   const [query, setQuery] = useState(initial?.kind === 'filter' ? initial.query : ctx.query);
+  // A new view keeps "Mine" as the list shows it.
+  const [mine, setMine] = useState(
+    initial?.kind === 'filter' ? !!initial.mine : routeParams().get('mine') === '1',
+  );
   const [source, setSource] = useState(
     initial?.kind === 'prefix'
       ? initial.source
@@ -47,13 +61,16 @@ export function JobViewEditor({
   const list = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [confirm, confirmation] = useConfirm();
+  const form = useRef<HTMLFormElement>(null);
+  // Escape asks before it drops the typed name.
+  const kept = useKeepEdits(form, close);
+  const { errors, form: fields } = useFieldErrors();
   const scope: JobScope =
     kind === 'prefix'
       ? { kind, source, prefix: prefix.trim() }
       : kind === 'selection'
         ? { kind, members }
-        : { kind, query: query.trim(), group };
-  const match = jobScope(scope, groups).job;
+        : { kind, query: query.trim(), group, ...(mine && { mine }) };
   const { choices, stale } = useMemo(() => {
     const { jobs, stale } = listedJobs(data);
     // A requeued job can also appear in recent failures. Select its identity only once.
@@ -63,11 +80,15 @@ export function JobViewEditor({
     );
     return { choices: [...jobs, ...history], stale };
   }, [data]);
+  const match = jobScope(scope, groups, data.sources, choices).job;
   const unavailable = missingMembers(scope, choices);
+  const { others } = ownership(data.sources, choices);
   const visible =
     kind === 'selection'
-      ? choices.filter((job) => matchesJobQuery(job, search, groups))
+      ? choices.filter(jobMatcher(search, groups, choices))
       : choices.filter(match);
+  // A run is one job here as in the list; only a choice of members takes its tasks one by one.
+  const rows = kind === 'selection' ? visible : groupArrays(visible);
   const key = name.trim();
   const duplicate = views.some((item) => item !== view && item.name === key);
   const validScope =
@@ -76,6 +97,11 @@ export function JobViewEditor({
       : kind === 'prefix'
         ? !!prefix.trim() && sources.some((item) => item.id === source)
         : group === 'all' || sources.some((item) => item.cluster_id === group);
+  /** A login that was removed leaves only what its members recorded. */
+  const sourceName = (id: string) => {
+    const login = data.sources.find((item) => item.id === id);
+    return login ? sourceLabel(groups, login) : t('views.removedSource');
+  };
   function submit() {
     if (!key || duplicate) return;
     if (!validScope) {
@@ -83,6 +109,8 @@ export function JobViewEditor({
       return;
     }
     const updated = {
+      // Kept through a rename, so that Back still leads to the view.
+      id: view ? viewKey(view) : newViewId(),
       name: key,
       pinned,
       scope,
@@ -97,7 +125,12 @@ export function JobViewEditor({
       view &&
       (await confirm(t('views.removeQuestion', { name: view.name }), t('common.remove')))
     ) {
-      if (!save(views.filter((item) => item !== view))) setError(t('views.storageError'));
+      if (!save(views.filter((item) => item !== view))) return setError(t('views.storageError'));
+      ctx.notify(t('views.removed', { name: view.name }), 'ok', {
+        label: t('layer.undo'),
+        undo: true,
+        run: () => void save(views, view),
+      });
     }
   }
   const tab = view?.state ?? state;
@@ -106,7 +139,10 @@ export function JobViewEditor({
   return (
     <>
       <FocusView labelledBy="view-title" close={close} initial="#view-name">
+        {kept}
         <form
+          ref={form}
+          {...fields}
           onSubmit={(event) => {
             event.preventDefault();
             submit();
@@ -121,12 +157,15 @@ export function JobViewEditor({
               {t('views.name')}
               <input
                 id="view-name"
+                name="name"
+                aria-invalid={!!errors.name || undefined}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 maxLength={64}
                 pattern=".*\S.*"
                 required
               />
+              <FieldError text={errors.name} />
             </label>
             <label>
               {t('views.match')}
@@ -158,6 +197,16 @@ export function JobViewEditor({
                   {t('views.query')}
                   <input value={query} onChange={(event) => setQuery(event.target.value)} />
                 </label>
+                {(others || mine) && (
+                  <label className="checkbox span-two">
+                    <input
+                      type="checkbox"
+                      checked={mine}
+                      onChange={(event) => setMine(event.target.checked)}
+                    />
+                    {t('views.mine')}
+                  </label>
+                )}
               </>
             )}
             {kind === 'prefix' && (
@@ -165,6 +214,8 @@ export function JobViewEditor({
                 <label>
                   {t('views.source')}
                   <select
+                    name="source"
+                    aria-invalid={!!errors.source || undefined}
                     required
                     value={source}
                     onChange={(event) => setSource(event.target.value)}
@@ -176,15 +227,19 @@ export function JobViewEditor({
                       </option>
                     ))}
                   </select>
+                  <FieldError text={errors.source} />
                 </label>
                 <label>
                   {t('views.prefix')}
                   <input
+                    name="prefix"
+                    aria-invalid={!!errors.prefix || undefined}
                     required
                     pattern=".*\S.*"
                     value={prefix}
                     onChange={(event) => setPrefix(event.target.value)}
                   />
+                  <FieldError text={errors.prefix} />
                 </label>
               </>
             )}
@@ -209,7 +264,7 @@ export function JobViewEditor({
             <strong className="span-two" aria-live="polite">
               {kind === 'selection'
                 ? t('views.selectedCount', { count: members.length })
-                : t('views.preview', { count: visible.length })}
+                : t('views.preview', { count: countSubmitted(visible) })}
             </strong>
             {opensOn && <p className="span-two muted">{t('views.opensOn', { state: opensOn })}</p>}
             <div
@@ -219,16 +274,22 @@ export function JobViewEditor({
               role="region"
               aria-label={t('views.members')}
             >
-              {visible.slice(0, limit).map((job) => {
+              {rows.slice(0, limit).map((row) => {
+                const run = 'jobs' in row;
+                const job = run ? row.jobs[0] : row;
                 const checked = match(job);
                 const id = [job.source_id, job.id] as [string, string];
                 const label = (
                   <span>
                     <strong>{job.name}</strong> · {groupLabel(groups, job.cluster_id)} · {job.user}{' '}
-                    · {job.id} ·{' '}
-                    {stale.has(job.source_id) && !job.end
-                      ? t('display.lastKnown')
-                      : statusLabel(job.state)}
+                    ·{' '}
+                    {run
+                      ? `${row.array_id} · ${t('jobs.run.tasks', { count: row.jobs.length })}`
+                      : `${schedulerId(job) ?? job.id} · ${
+                          stale.has(job.source_id) && !job.end
+                            ? t('display.lastKnown')
+                            : statusLabel(job.state)
+                        }`}
                   </span>
                 );
                 return kind === 'selection' ? (
@@ -250,9 +311,9 @@ export function JobViewEditor({
                   <div key={JSON.stringify(id)}>{label}</div>
                 );
               })}
-              {visible.length > limit && (
+              {rows.length > limit && (
                 <div className="toolbar bare">
-                  <MoreJobs list={list} limit={limit} setLimit={setLimit} />
+                  <MoreJobs list={list} limit={limit} setLimit={setLimit} total={rows.length} />
                 </div>
               )}
               {kind === 'selection' &&
@@ -263,7 +324,7 @@ export function JobViewEditor({
                       checked
                       onChange={() => setMembers(members.filter(([a, b]) => a !== s || b !== id))}
                     />
-                    {s} · {id} · {t('views.unseen')}
+                    {sourceName(s)} · {id.slice(id.lastIndexOf(':') + 1)} · {t('views.unseen')}
                   </label>
                 ))}
               {!visible.length && !unavailable.length && (

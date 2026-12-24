@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,7 +8,9 @@ import { api } from './api';
 import { driverInfo } from './drivers';
 import { groupsOf } from './groups';
 import { setLocale, t } from './i18n';
+import { closeLayer, openLayer } from './layers/routes';
 import { RoutesPanel } from './pages/RoutesPanel';
+import { SourcesPage } from './pages/Sources';
 import type { Ctx } from './pages/shared';
 import { serverDemo } from './test-server';
 import type { CollectionNode, DriverField } from './types';
@@ -74,48 +76,51 @@ const field = (key: string, required = true): DriverField => ({
 });
 const rows = () => [...container.querySelectorAll('.routes > li')];
 
-it('shows each route as a path and names a cluster once however many logins use it', async () => {
+it('says what each route is used for, naming a cluster once however many logins use it', async () => {
   const ctx = context([node({ mode: 'jump' }), node({ id: 'legacy', name: 'Lab gateway' })]);
   await act(async () => root.render(<RoutesPanel ctx={ctx} onChange={vi.fn()} />));
-  const [direct, jump, legacy] = rows();
-  expect(direct.textContent).toContain(t('routes.here'));
-  expect(direct.textContent).toContain(t('routes.kind.direct'));
+  const [jump, legacy] = rows();
   const cluster = ctx.groups.find((group) => group.key === ctx.data.sources[0].cluster_id)!;
   expect(cluster.sources.length).toBeGreaterThan(1);
-  expect(jump.querySelector('.hop.end')!.textContent).toBe(cluster.label);
-  expect(direct.querySelector('.hop.end')!.textContent).not.toContain(cluster.label);
-  expect(jump.textContent).toContain(t('routes.kind.jump'));
+  expect(jump.querySelector('small')!.textContent).toBe(
+    t('routes.use.jump', { names: cluster.label }),
+  );
   // A service older than 0.8 sends no mode: that is a collection machine.
-  expect(legacy.textContent).toContain(t('routes.kind.collect'));
-  expect(legacy.querySelector('.hop.end')!.textContent).toBe(t('routes.unused'));
-  // The hops are an ordered list, so the path reads in order without the arrows.
-  expect([...jump.querySelectorAll('.route-path > .hop')].map((hop) => hop.textContent)).toEqual([
-    t('routes.here'),
-    'Campus bastion',
-    cluster.label,
+  expect(legacy.querySelector('small')!.textContent).toBe(t('routes.unused'));
+  // Every row's menu names its route.
+  expect(
+    [...container.querySelectorAll('.routes button')].map((button) =>
+      button.getAttribute('aria-label'),
+    ),
+  ).toEqual([
+    t('routes.actions', { name: 'Campus bastion' }),
+    t('routes.actions', { name: 'Lab gateway' }),
   ]);
 });
 
+it('says when a route does not answer', async () => {
+  const ctx = context([node({ mode: 'jump', status: 'error' })]);
+  await act(async () => root.render(<RoutesPanel ctx={ctx} onChange={vi.fn()} />));
+  expect(rows()[0].querySelector('.red-text')!.textContent).toBe(t('status.error'));
+});
+
 it('names the server instead of this computer when viewed remotely', async () => {
+  history.replaceState(null, '', '#/sources?route=new');
   const ctx = context([], { remote: true });
   await act(async () => root.render(<RoutesPanel ctx={ctx} onChange={vi.fn()} />));
-  expect(rows()[0].textContent).toContain('Example server');
-  expect(rows()[0].textContent).not.toContain(t('routes.here'));
-  expect(container.querySelector('.panel-note')!.textContent).toBe(
-    'How Example server reaches each source.',
+  expect(container.querySelector('form')!.textContent).toContain(
+    'How Example server reaches each connection.',
   );
 });
 
 it.each([
-  ['en', 'How this computer reaches each source.', 'e.g. Lab gateway', 'e.g. lab-gateway'],
-  ['zh-CN', '本机连接各来源的方式。', '例如实验室网关', '例如 lab-gateway'],
+  ['en', 'How this computer reaches each connection.', 'e.g. Lab gateway', 'e.g. lab-gateway'],
+  ['zh-CN', '这台电脑怎么连到各个集群和机器。', '例如：实验室网关', '例如：lab-gateway'],
 ] as const)('says in one line what a route is in %s', async (locale, hint, name, alias) => {
   setLocale(locale);
   history.replaceState(null, '', '#/sources?route=new');
   await act(async () => root.render(<RoutesPanel ctx={context([])} onChange={vi.fn()} />));
-  expect([...container.querySelectorAll('.routes-panel > p')].map((p) => p.textContent)).toEqual([
-    hint,
-  ]);
+  expect(container.querySelector('form')!.textContent).toContain(hint);
   // Placeholders read as examples, never as values already filled in.
   const placeholder = (field: string) =>
     container.querySelector<HTMLInputElement>(`[name="${field}"]`)!.placeholder;
@@ -147,10 +152,7 @@ it('saves a new route with its kind, then checks it', async () => {
     'POST',
   );
   expect(api).toHaveBeenCalledWith('/nodes/bastion/check', {});
-  expect(ctx.notify).toHaveBeenCalledWith(
-    t('routes.checkedJump', { name: 'Campus bastion' }),
-    'ok',
-  );
+  expect(ctx.notify).toHaveBeenCalledWith(t('routes.checkedJump', { name: 'Campus bastion' }));
   expect(window.location.hash).toBe('#/sources');
 });
 
@@ -206,4 +208,158 @@ it('lets a source pick a route, without a jump host for sources that do not use 
   );
   await act(async () => root.render(form('runpod', [field('credential')])));
   expect(options().map((option) => option.disabled)).toEqual([false, true, false]);
+});
+
+const pause = () => new Promise<void>((done) => setTimeout(done, 5));
+/** Lets the reloads and the check that follow a save run their course. */
+const settle = async () => {
+  for (let turn = 0; turn < 4; turn++) await act(pause);
+};
+/** The panel with routes that change under it, as they do in the app. */
+function Live({ after }: { after: () => CollectionNode }) {
+  const [nodes, setNodes] = useState<CollectionNode[]>([]);
+  // Through the page itself, which shows no panel while there is no route and none being made.
+  // The reload answers later, as it does over the network.
+  const reload = async () => {
+    await pause();
+    setNodes([after()]);
+  };
+  return <SourcesPage ctx={context(nodes, { reload, group: 'all', attention: [] })} />;
+}
+const input = (name: string) => container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+const type = (name: string, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      input(name),
+      value,
+    );
+    input(name).dispatchEvent(new Event('input', { bubbles: true }));
+  });
+const escape = (target: Element) =>
+  act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+  });
+const press = (text: string) =>
+  act(async () =>
+    [...container.querySelectorAll('button')].find((item) => item.textContent === text)!.click(),
+  );
+const asked = () => container.querySelector('.confirm-dialog');
+/** The browser's Back: the address has moved by the time anyone hears of it. */
+const back = (url: string) =>
+  act(async () => {
+    history.replaceState(null, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+const add = async (nodes: CollectionNode[] = []) => {
+  history.replaceState(null, '', '#/sources?route=new');
+  await act(async () => root.render(<RoutesPanel ctx={context(nodes)} onChange={vi.fn()} />));
+};
+
+it('closes a new route by Escape at once when nothing was typed, and asks when it was', async () => {
+  await add();
+  await escape(input('name'));
+  expect(asked()).toBeNull();
+  expect(container.querySelector('form')).toBeNull();
+
+  await add();
+  await type('name', 'Lab gateway');
+  await escape(input('name'));
+  expect(asked()!.textContent).toContain(t('form.discard'));
+  // Escape on the question is the question's, though it stands beside the form.
+  await press(t('form.keep'));
+  expect(input('name').value).toBe('Lab gateway');
+  await escape(input('name'));
+  await press(t('form.discardYes'));
+  expect(container.querySelector('form')).toBeNull();
+});
+
+it('asks before Back drops what was typed, but not for a pane over the page', async () => {
+  await add();
+  await type('name', 'Lab gateway');
+  // A connection's pane opens over the page and closes again: the form stays as it was.
+  await act(async () => openLayer({ source: 'some-login' }));
+  await act(async () => closeLayer(['source']));
+  await back('#/sources?route=new');
+  expect(asked()).toBeNull();
+  expect(input('name').value).toBe('Lab gateway');
+  // Leaving the page is another matter, and the address is put back while it is asked.
+  await back('#/overview');
+  expect(asked()!.textContent).toContain(t('form.discard'));
+  expect(window.location.hash).toBe('#/sources?route=new');
+});
+
+it('asks before another route’s editor takes the place of one typed in', async () => {
+  await add([node({ mode: 'jump', status: 'error' })]);
+  await type('name', 'Second gateway');
+  const fix = () =>
+    act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          `[aria-label="${t('connections.fixNamed', { name: 'Campus bastion' })}"]`,
+        )!
+        .click(),
+    );
+  await fix();
+  await press(t('form.keep'));
+  expect(input('name').value).toBe('Second gateway');
+  await fix();
+  await press(t('form.discardYes'));
+  expect(input('name').value).toBe('Campus bastion');
+});
+
+it('says a saved route was not reached, and offers no Cancel', async () => {
+  history.replaceState(null, '', '#/sources?route=new');
+  const saved = node({ mode: 'jump', status: 'unchecked' });
+  const failed: CollectionNode = { ...saved, status: 'error', error: { code: 'ssh_timeout' } };
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === '/nodes/bastion/check' ? failed : path.startsWith('/nodes') ? saved : [],
+  );
+  await act(async () => root.render(<Live after={() => failed} />));
+  const save = async () => {
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await settle();
+  };
+  await type('name', 'Campus bastion');
+  await type('ssh_alias', 'campus-bastion');
+  await save();
+  const actions = () =>
+    [...container.querySelectorAll('.inline-editor footer button')].map((item) => item.textContent);
+  const offered = [t('common.edit'), t('common.close'), t('find.again')];
+  expect(container.querySelector('[role=status]')!.textContent).toBe(t('routes.notReached'));
+  expect(actions()).toEqual(offered);
+  expect(container.querySelector('form')).toBeNull();
+
+  // Changing it brings the form, with what was saved.
+  await press(t('common.edit'));
+  expect(input('ssh_alias').value).toBe('campus-bastion');
+  await save();
+  expect(actions()).toEqual(offered);
+
+  // Escape closes the summary as it closes the dialog; the route stays in the list.
+  await escape(container.querySelector('[role=status]')!);
+  expect(container.querySelector('.inline-editor')).toBeNull();
+  expect(rows()).toHaveLength(1);
+});
+
+it('checks a route that was not reached again, and goes once it answers', async () => {
+  history.replaceState(null, '', '#/sources?route=new');
+  let now = node({ mode: 'jump', status: 'error', error: { code: 'ssh_timeout' } });
+  vi.mocked(api).mockImplementation(async (path, _body, method) =>
+    path === '/nodes' && method === 'POST' ? now : path.endsWith('/check') ? now : [],
+  );
+  await act(async () => root.render(<Live after={() => now} />));
+  await type('name', 'Campus bastion');
+  await type('ssh_alias', 'campus-bastion');
+  await act(async () => container.querySelector('form')!.requestSubmit());
+  await settle();
+  await press(t('find.again'));
+  await settle();
+  expect(container.querySelector('.inline-editor')).not.toBeNull();
+  now = { ...now, status: 'ok', error: null };
+  await press(t('find.again'));
+  await settle();
+  expect(container.querySelector('.inline-editor')).toBeNull();
+  expect(window.location.hash).toBe('#/sources');
 });

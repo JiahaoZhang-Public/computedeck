@@ -439,18 +439,34 @@ it.each([false, true])(
 );
 
 it('returns focus after React restores an outside selection on closing a layer', async () => {
-  await render(
-    <>
-      <MenuButton label="Open menu" items={[{ id: 'Item', label: 'Item', action: () => {} }]} />
-      <button id="outside">Outside</button>
-    </>,
-  );
+  // A panel beside its list stays open while the focus is elsewhere; a menu would have closed.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === besideMedia,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  function Example() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Open panel</button>
+        <button id="outside">Outside</button>
+        {open && (
+          <ContextPanel labelledBy="panel" close={() => setOpen(false)}>
+            <h2 id="panel">Panel</h2>
+          </ContextPanel>
+        )}
+      </>
+    );
+  }
+  await render(<Example />);
   const opener = container.querySelector<HTMLButtonElement>('button')!;
   opener.focus();
   await click('button');
   container.querySelector<HTMLElement>('#outside')!.focus();
+  expect(container.querySelector('#panel')).not.toBeNull();
   await key('Escape');
-  expect(container.querySelector('[role="menu"]')).toBeNull();
+  expect(container.querySelector('#panel')).toBeNull();
   expect(document.activeElement).toBe(opener);
 });
 
@@ -509,6 +525,40 @@ it('owns every modal Tab in DOM order, including from a middle button', async ()
     await press(true);
     expect(document.activeElement?.id).toBe(id);
   }
+});
+
+it('passes by what a closed disclosure holds when Tab goes round a modal', async () => {
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  await render(
+    <FocusView labelledBy="fold-title" close={() => {}}>
+      <h2 id="fold-title">Fold</h2>
+      <details>
+        <summary>More</summary>
+        <button id="folded">Folded</button>
+      </details>
+      <button id="after">After</button>
+    </FocusView>,
+  );
+  container.querySelector<HTMLElement>('summary')!.focus();
+  await key('Tab');
+  expect(document.activeElement?.id).toBe('after');
+  container.querySelector('details')!.open = true;
+  await key('Tab', { shiftKey: true });
+  expect(document.activeElement?.id).toBe('folded');
+});
+
+it('closes a popover once the focus has moved past it, and leaves the focus there', async () => {
+  await render(
+    <>
+      <MenuButton label="Actions" items={[{ id: 'one', label: 'One', action: () => {} }]} />
+      <button id="next">Next</button>
+    </>,
+  );
+  await click('button');
+  expect(container.querySelector('.layer-popover')).not.toBeNull();
+  await act(async () => container.querySelector<HTMLElement>('#next')!.focus());
+  expect(container.querySelector('.layer-popover')).toBeNull();
+  expect(document.activeElement?.id).toBe('next');
 });
 
 it('makes the lower focus view inert until its confirmation closes and returns focus', async () => {
@@ -795,7 +845,8 @@ it.each(['body', 'dialog', 'aside', 'section'])(
       container.append(target);
     }
     await act(async () => container.querySelector<HTMLElement>('#control')!.focus());
-    expect(region.style.top).toBe('12px');
+    // Covered at the top of this window, the notice moves below the control.
+    expect(region.style.top).toBe('808px');
     await act(async () => {
       if (tag === 'body') container.querySelector<HTMLElement>('#control')!.blur();
       else target.focus();
@@ -933,39 +984,6 @@ it.each(['undo', 'dismiss', 'shortcut', 'escape'])(
     expect(undo).toHaveBeenCalledTimes(path === 'undo' || path === 'shortcut' ? 1 : 0);
   },
 );
-it('returns to the next error control, then the page heading, when dismissing error rows', async () => {
-  const { dismissErrorRow } = await import('./focus');
-  function Example() {
-    const [ids, setIds] = useState([1, 2]);
-    return (
-      <main>
-        <h1>Jobs</h1>
-        <section className="layer-errors">
-          {ids.map((id) => (
-            <div key={id}>
-              <button
-                onClick={(e) =>
-                  dismissErrorRow(e.currentTarget, () =>
-                    setIds((rows) => rows.filter((r) => r !== id)),
-                  )
-                }
-              >
-                Dismiss {id}
-              </button>
-            </div>
-          ))}
-        </section>
-      </main>
-    );
-  }
-  await render(<Example />);
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
-  buttons[0].focus();
-  await act(async () => buttons[0].click());
-  expect(document.activeElement).toBe(buttons[1]);
-  await act(async () => buttons[1].click());
-  expect(document.activeElement).toBe(container.querySelector('h1'));
-});
 it('supports named icon triggers and checked menu items in keyboard order', async () => {
   await render(
     <MenuButton

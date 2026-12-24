@@ -9,8 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { groupsOf } from './groups';
 import { computeHealth } from './health';
 import { HealthPanel } from './HealthPanel';
-import { sourceState } from './labels';
-import { setLocale } from './i18n';
+import { setLocale, t } from './i18n';
 import { CloudPage } from './pages/Cloud';
 import { ClustersPage } from './pages/Clusters';
 import { OverviewPage } from './pages/Overview';
@@ -121,19 +120,31 @@ describe.each(['en', 'zh-CN'] as const)('plain interface in %s', (locale) => {
 });
 
 describe('what needs a look comes first', () => {
-  it('lists Where to run options by the verdict each row shows', async () => {
+  it('lists Where to run places and queues by the verdict each shows', async () => {
+    // With a run time the verdict decides; without one the longest queue with room leads.
+    window.history.replaceState(null, '', '/?demo=true#/plan?hours=1');
     await show(<PlanPage ctx={context(serverDemo())} />);
-    const tones = ['green', 'amber', 'wait', 'red', 'gray'];
-    const rows = [...host.querySelector('.plan-table')!.querySelectorAll('.plan-verdict .status')];
-    const ranks = rows.map((status) => tones.findIndex((tone) => status.classList.contains(tone)));
-    expect(ranks.length).toBeGreaterThan(3);
-    expect(ranks).not.toContain(-1);
-    // An option whose access was not checked reads "Unknown" and never sits above an estimate.
-    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
-    expect(ranks.at(-1)).toBe(tones.indexOf('gray'));
+    // Green can start, amber is a wait, the rest is quiet: never in another order. A full job
+    // limit is a wait too, said without a colour.
+    const rank = (item: Element) =>
+      item.classList.contains('ok')
+        ? 0
+        : item.classList.contains('wait') || item.textContent === t('overview.may.jobs')
+          ? 1
+          : 2;
+    const sorted = (items: Element[]) => {
+      const ranks = items.map(rank);
+      expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+      return ranks;
+    };
+    const places = sorted([...host.querySelectorAll('.plan-options .plan-state')]);
+    expect(places.length).toBeGreaterThan(2);
+    const bodies = [...host.querySelectorAll('.plan-queues tbody')];
+    expect(bodies.length).toBeGreaterThan(2);
+    for (const body of bodies) sorted([...body.querySelectorAll('.plan-verdict')]);
   });
 
-  it('opens the health panel on sources in trouble and folds the rest', async () => {
+  it('lists only what is out of date in the health panel, a failure first', async () => {
     const data = serverDemo();
     await show(
       <HealthPanel
@@ -144,23 +155,19 @@ describe('what needs a look comes first', () => {
         close={vi.fn()}
       />,
     );
-    const panel = document.querySelector('.health-panel')!;
-    const fine = data.sources.filter((source) =>
-      ['ready', 'syncing'].includes(sourceState(source)),
+    const late = data.sources.filter(
+      (source) => source.error || source.stale || !source.last_success,
     );
-    expect(fine.length).toBeGreaterThan(0);
-    expect(fine.length).toBeLessThan(data.sources.length);
-    // Rows outside the fold are the ones in trouble, a failure first.
-    const open = [...panel.querySelectorAll(':scope > .health-row:not(.counted)')];
-    expect(open).toHaveLength(data.sources.length - fine.length);
-    expect(open[0].querySelector('.status.red')).not.toBeNull();
-    const folded = panel.querySelector('.health-fine')!;
-    expect(folded.querySelector('summary')!.textContent).toContain(String(fine.length));
-    expect(folded.querySelectorAll('.health-row')).toHaveLength(fine.length);
-    // A source that is being collected right now is not offered another collection.
-    const collecting = data.sources.filter((source) => source.status === 'syncing').length;
-    expect(panel.querySelectorAll('.health-row button.link')).toHaveLength(
-      data.sources.filter((source) => source.enabled).length - collecting,
+    expect(late.length).toBeGreaterThan(1);
+    expect(late.length).toBeLessThan(data.sources.length);
+    const order = [...document.querySelectorAll('.health-panel li a')].map((link) =>
+      data.sources.find((source) =>
+        link.getAttribute('href')!.endsWith(`source=${encodeURIComponent(source.id)}`),
+      )!,
     );
+    expect(order).toHaveLength(late.length);
+    const failed = order.map((source) => !!source.error);
+    expect(failed[0]).toBe(true);
+    expect(failed).toEqual([...failed].sort().reverse());
   });
 });

@@ -1,10 +1,11 @@
 import { setRouteParams, useRouteParam } from '../useRouteParam';
 import { ContextPanel, FocusView } from '../layers/Surface';
 import { openLayer, closeLayer } from '../layers/routes';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Search, X } from 'lucide-react';
-import type { Tool } from '../types';
+import { api } from '../api';
+import type { Marketplaces, Tool } from '../types';
 import { ApiError, errorText, formatMessage, localized, t } from '../i18n';
 import type { MessageKey } from '../i18n';
 import { pagesOf, useWebPlugins } from '../plugins';
@@ -12,11 +13,17 @@ import { routeHash } from '../routes';
 import { readSettings } from '../settingValues';
 import type { Values } from '../settingValues';
 import { SettingInput } from '../SettingInput';
+import { useSecrets } from '../secrets';
+import { useFieldErrors, useKeepEdits } from '../formParts';
 import { TIER_LABELS, TIER_TONES } from '../tiers';
 import { Chips, Empty, Panel, Switch } from '../ui';
-import { MarketplaceTab } from './Marketplace';
+import { Item, List } from '../ui/board';
+import { AddMarketplace, MarketplaceTab } from './Marketplace';
 import type { Ctx } from './shared';
 import { ToolsPending } from './ToolsPending';
+import './editor.css';
+import './settings.css';
+import './toolbox.css';
 
 /** Settings a tool needs before it can be switched on. */
 function missing(tool: Tool) {
@@ -56,48 +63,24 @@ function settingError(tool: Tool, reason: unknown) {
   return errorText(reason, 'error.save');
 }
 
-function ToolTile({
-  tool,
-  ctx,
-  onOpen,
-  onToggle,
-}: {
-  tool: Tool;
-  ctx: Ctx;
-  onOpen: () => void;
-  onToggle: (enabled: boolean) => void;
-}) {
-  // One short line at most: the tool's state when it has one; what it does is in the drawer.
-  // Its counts are this service's own, so they have no place among example data.
-  const line = tool.rejected
-    ? formatMessage(tool.rejected)
-    : tool.enabled
-      ? !ctx.demo && summary(tool)
-      : missing(tool).length
-        ? t('toolbox.needsSetup')
-        : '';
-  return (
-    <article className={`tool-tile ${tool.enabled ? 'on' : ''} ${tool.rejected ? 'broken' : ''}`}>
-      <button
-        id={`tool-details-${tool.id}`}
-        className="tool-tile-main"
-        onClick={onOpen}
-        title={t('toolbox.details', { name: localized(tool.name) })}
-      >
-        <span className="tool-tile-text">
-          <strong>{localized(tool.name)}</strong>
-          {line && <span className={`tool-status ${tool.rejected ? 'red-text' : ''}`}>{line}</span>}
-        </span>
-      </button>
-      <Switch
-        checked={tool.enabled}
-        name={localized(tool.name)}
-        disabled={ctx.demo || !!ctx.readOnly || !!tool.rejected}
-        label=""
-        onChange={onToggle}
-      />
-    </article>
-  );
+/** One sentence about an add-on: ours are written for the list, others open theirs. */
+const SENTENCES: Record<string, MessageKey> = {
+  notify: 'toolbox.about.notify',
+  chat: 'toolbox.about.chat',
+};
+function sentence(tool: Tool) {
+  if (SENTENCES[tool.id]) return t(SENTENCES[tool.id]);
+  return localized(tool.description).split(/(?<=[.。!！?？])(?=\s|\P{ASCII})/u)[0];
+}
+
+/** What keeps an add-on from working, or where one we did not ship came from. */
+function status(tool: Tool) {
+  if (tool.rejected) return <span className="red-text">{t('toolbox.cannotLoad')}</span>;
+  if (Object.keys(tool.errors ?? {}).length)
+    return <span className="red-text">{t('toolbox.stopped')}</span>;
+  if (!tool.enabled && missing(tool).length) return t('toolbox.needsSetup');
+  if (tool.origin?.kind === 'builtin' || tool.origin?.kind === 'unknown') return undefined;
+  return <OriginTag tool={tool} />;
 }
 
 function ToolDrawer({
@@ -115,21 +98,28 @@ function ToolDrawer({
 }) {
   const [editId] = useRouteParam('edit');
   const closeEdit = () => closeLayer(['edit', 'step']);
-  const [error, setError] = useState<string | null>(null);
+  const { errors, rest, refuse, clear, form } = useFieldErrors();
+  const fields = useRef<HTMLFormElement>(null);
+  const kept = useKeepEdits(fields, closeEdit);
   const [saving, setSaving] = useState(false);
+  const keepSecrets = useSecrets();
   const failures = Object.values(tool.errors);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const target = event.currentTarget;
     setSaving(true);
-    setError(null);
+    clear();
     try {
-      const values: Values = readSettings(tool.settings, new FormData(event.currentTarget));
+      const data = new FormData(target);
+      const refused = (reason: unknown, field: string) => refuse(reason, target, field);
+      if (!(await keepSecrets(data, tool.id, refused))) return;
+      const values: Values = readSettings(tool.settings, data);
       await ctx.updateTool(tool.id, { settings: values });
       closeEdit();
       ctx.notify(t('toolbox.saved', { name: localized(tool.name) }));
     } catch (reason) {
-      setError(settingError(tool, reason));
+      refuse(reason, target);
     } finally {
       setSaving(false);
     }
@@ -147,7 +137,7 @@ function ToolDrawer({
           <div className="tool-drawer-title">
             <div>
               <h2 id="tool-title">{localized(tool.name)}</h2>
-              <span className="tool-meta">
+              <span className="meta">
                 <OriginTag tool={tool} />{' '}
                 {[tool.version && `v${tool.version}`, tool.package, tool.author]
                   .filter(Boolean)
@@ -164,13 +154,14 @@ function ToolDrawer({
             {tool.rejected ? (
               <span className="red-text">{formatMessage(tool.rejected)}</span>
             ) : (
-              <button
-                className={`button ${tool.enabled ? '' : 'primary'}`}
-                disabled={ctx.demo || ctx.readOnly}
-                onClick={() => onToggle(!tool.enabled)}
-              >
-                {tool.enabled ? t('toolbox.turnOff') : t('toolbox.turnOn')}
-              </button>
+              !ctx.readOnly && (
+                <button
+                  className={`button ${tool.enabled ? '' : 'primary'}`}
+                  onClick={() => onToggle(!tool.enabled)}
+                >
+                  {tool.enabled ? t('toolbox.turnOff') : t('toolbox.turnOn')}
+                </button>
+              )
             )}
             {tool.enabled && page && (
               <a className="button" href={routeHash(page)}>
@@ -183,11 +174,11 @@ function ToolDrawer({
               </a>
             )}
           </div>
-          {tool.enabled && summary(tool) && <p className="tool-summary">{summary(tool)}</p>}
+          {tool.enabled && summary(tool) && <p className="muted">{summary(tool)}</p>}
           {Object.keys(tool.description).length > 0 && <p>{localized(tool.description)}</p>}
           {tool.permissions.length > 0 && (
             <section className="tool-permissions">
-              <h3>{t('toolbox.permissions')}</h3>
+              <h3 className="meta">{t('toolbox.permissions')}</h3>
               <ul>
                 {tool.permissions.map((item) => (
                   <li key={localized(item)}>{localized(item)}</li>
@@ -228,23 +219,34 @@ function ToolDrawer({
               {t('toolbox.settings')} · {localized(tool.name)}
             </h2>
           </header>
-          <form className="tool-settings" onSubmit={(event) => void save(event)}>
-            <div className="form-grid">
+          {kept}
+          <form ref={fields} {...form} onSubmit={(event) => void save(event)}>
+            <div className="form-grid one">
               {tool.settings.map((field) => (
-                <SettingInput key={field.key} field={field} value={tool.values[field.key]} />
+                <SettingInput
+                  key={field.key}
+                  field={field}
+                  value={tool.values[field.key]}
+                  error={errors[field.key]}
+                />
               ))}
             </div>
-            {error && (
+            {rest && (
               <p className="form-error" role="alert">
-                {error}
+                {rest}
               </p>
             )}
             <footer className="modal-footer">
+              {(ctx.demo || ctx.readOnly) && (
+                <span className="meta grow">
+                  {t(ctx.demo ? 'settings.exampleOff' : 'viewer.noChanges')}
+                </span>
+              )}
               <button type="button" className="button" data-safe onClick={closeEdit}>
                 {t('common.cancel')}
               </button>
               <button
-                className="button"
+                className="button primary"
                 type="submit"
                 disabled={saving || ctx.demo || ctx.readOnly}
               >
@@ -326,18 +328,21 @@ function ConfirmEnable({
   );
 }
 
-const SECTIONS: { key: 'on' | 'off' | 'broken'; title: MessageKey }[] = [
-  { key: 'on', title: 'toolbox.sectionOn' },
-  { key: 'off', title: 'toolbox.sectionOff' },
-  { key: 'broken', title: 'toolbox.sectionBroken' },
-];
-
-/** Installed tools as tiles: switch them on with consent, open them, change settings. */
+/** One row an add-on: switch it on with consent, open it, change its settings. */
 export function ToolboxPage({ ctx }: { ctx: Ctx }) {
   const [requestedTab] = useRouteParam('tab', 'installed');
   const setTab = (tab: string) =>
     setRouteParams({ tab: tab === 'installed' ? null : tab, plugin: null, edit: null, step: null });
   const tab = requestedTab === 'market' ? 'market' : 'installed';
+  // A marketplace is a place to look only once one was added.
+  const [markets, setMarkets] = useState<Marketplaces | null>(null);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  useEffect(() => {
+    api<Marketplaces>('/marketplace')
+      .then(setMarkets)
+      .catch((reason) => setMarketError(errorText(reason, 'error.service')));
+  }, []);
+  const hasMarket = tab === 'market' || !!markets?.marketplaces?.length;
   const [query, setQuery] = useRouteParam('q');
   const [openId] = useRouteParam('plugin');
   const [editId] = useRouteParam('edit');
@@ -362,11 +367,6 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
       ),
     );
   }, [ctx.tools, query]);
-  const groups = {
-    on: visible.filter((tool) => tool.enabled && !tool.rejected),
-    off: visible.filter((tool) => !tool.enabled && !tool.rejected),
-    broken: visible.filter((tool) => tool.rejected),
-  };
 
   async function setEnabled(tool: Tool, enabled: boolean) {
     try {
@@ -381,6 +381,14 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
     }
   }
   function toggle(tool: Tool, enabled: boolean) {
+    // The controls look as usual on example data; using one says why nothing happens.
+    if (ctx.demo) {
+      ctx.notify(t('toast.demoReadOnly'), 'info', {
+        label: t('banner.demoOff'),
+        run: ctx.toggleDemo,
+      });
+      return;
+    }
     // Switching on is a decision: show what the tool will do first.
     if (enabled && (tool.permissions.length || missing(tool).length)) setConfirmId(tool.id);
     else void setEnabled(tool, enabled);
@@ -388,25 +396,27 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
 
   const bar = (
     <>
-      <div className="page-tabs">
-        <Chips
-          label={t('nav.toolbox')}
-          value={tab}
-          onChange={setTab}
-          options={[
-            {
-              value: 'installed',
-              label: t('toolbox.installed'),
-              count: ctx.toolsPending ? undefined : ctx.tools.length,
-            },
-            { value: 'market', label: t('toolbox.market') },
-          ]}
-        />
-      </div>
+      {hasMarket && (
+        <div className="page-tabs">
+          <Chips
+            label={t('nav.toolbox')}
+            value={tab}
+            onChange={setTab}
+            options={[
+              {
+                value: 'installed',
+                label: t('toolbox.installed'),
+                count: ctx.toolsPending ? undefined : ctx.tools.length,
+              },
+              { value: 'market', label: t('toolbox.market') },
+            ]}
+          />
+        </div>
+      )}
       {tab === 'installed' && ctx.tools.length > 3 && (
         <div className="toolbar bare">
           <label className="search">
-            <Search size={14} />
+            <Search size={14} aria-hidden="true" />
             <input
               value={query}
               placeholder={t('toolbox.search')}
@@ -423,37 +433,61 @@ export function ToolboxPage({ ctx }: { ctx: Ctx }) {
     return (
       <>
         {bar}
-        <MarketplaceTab ctx={ctx} />
+        <MarketplaceTab ctx={ctx} data={markets} error={marketError} />
       </>
     );
+  const row = (tool: Tool) => {
+    const state = status(tool);
+    return (
+      <Item
+        key={tool.id}
+        id={`tool-details-${tool.id}`}
+        name={localized(tool.name)}
+        sub={
+          <>
+            {state && <>{state} · </>}
+            {sentence(tool)}
+          </>
+        }
+        onOpen={() => setOpenId(tool.id)}
+        detail={{ 'data-detail-key': 'plugin', 'data-detail-id': tool.id }}
+        action={
+          tool.rejected ? undefined : ctx.readOnly ? (
+            <span className="meta">{t(tool.enabled ? 'common.on' : 'common.off')}</span>
+          ) : (
+            <Switch
+              checked={tool.enabled}
+              name={localized(tool.name)}
+              label=""
+              onChange={(enabled) => toggle(tool, enabled)}
+            />
+          )
+        }
+      />
+    );
+  };
   return (
     <>
       {bar}
-      {ctx.toolsPending ? (
-        <ToolsPending ctx={ctx} />
-      ) : !ctx.tools.length ? (
-        <Panel>
-          <Empty title={t('toolbox.empty')} text={t('toolbox.emptyHint')} />
-        </Panel>
-      ) : (
-        SECTIONS.filter((section) => groups[section.key].length).map((section) => (
-          <section key={section.key} className="tool-section">
-            <h2>{t(section.title)}</h2>
-            <div className="tool-tiles">
-              {groups[section.key].map((tool) => (
-                <ToolTile
-                  key={tool.id}
-                  tool={tool}
-                  ctx={ctx}
-                  onOpen={() => setOpenId(tool.id)}
-                  onToggle={(enabled) => toggle(tool, enabled)}
-                />
-              ))}
-            </div>
-          </section>
-        ))
-      )}
-      {query && !visible.length && <p className="page-note">{t('market.noMatch')}</p>}
+      {/* The cards of the other two tabs: a name, and beside it what belongs to it. */}
+      <div className="settings">
+        {ctx.toolsPending ? (
+          <ToolsPending ctx={ctx} />
+        ) : !ctx.tools.length ? (
+          <Panel>
+            <Empty title={t('toolbox.empty')} text={t('toolbox.emptyHint')} />
+          </Panel>
+        ) : (
+          !!visible.length && (
+            <Panel title={t('toolbox.installed')} className="addons installed">
+              <p className="setting-row meta">{t('toolbox.lead')}</p>
+              <List label={t('nav.toolbox')}>{visible.map(row)}</List>
+            </Panel>
+          )
+        )}
+        {query && !visible.length && <p className="page-note">{t('market.noMatch')}</p>}
+        {markets && !hasMarket && <AddMarketplace ctx={ctx} />}
+      </div>
       {openId && !opened && (
         <ContextPanel labelledBy="tool-title" close={() => setOpenId(null)}>
           <h2 id="tool-title">{t('drawer.unavailable')}</h2>

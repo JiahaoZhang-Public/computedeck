@@ -1,8 +1,20 @@
-import { dateTime, relativeTime, uniqueNodes } from './domain';
+import { relativeTime, uniqueNodes } from './domain';
 import { formatMessage, hasKey, localized, t } from './i18n';
 import type { Message } from './i18n';
 import { nodeAbnormal, sourceState } from './labels';
+import { attentionTone } from './standing';
 import type { Attention, CollectionNode, Dashboard, Health, Tool } from './types';
+
+/** How old the figures of the connections that work are; a broken one is reported by itself. */
+export function readAt(data: Dashboard | null) {
+  if (!data?.as_of) return null;
+  const working = data.sources.filter(
+    (source) => source.enabled && source.last_success && !source.stale && !source.error,
+  );
+  return working.length
+    ? working.map((source) => source.last_success!).reduce((a, b) => (a < b ? a : b))
+    : data.as_of;
+}
 
 export function computeHealth(
   data: Dashboard | null,
@@ -14,8 +26,9 @@ export function computeHealth(
 ) {
   const sources = data?.sources ?? [];
   const enabled = sources.filter((source) => source.enabled);
-  const age = data?.as_of
-    ? relativeTime(data.as_of)
+  const at = readAt(data);
+  const age = at
+    ? relativeTime(at)
     : enabled.some((source) => !source.last_success)
       ? t('health.notCollected')
       : data && !enabled.length
@@ -49,12 +62,23 @@ export function computeHealth(
         title: t('health.unreadable', {
           count: unreadable.reduce((sum, [, count]) => sum + count, 0),
         }),
-        detail: `${unreadable.map(([table, count]) => `${inventoryLabel(table)}: ${count}`).join(', ')}. ${t('health.serviceLog')}`,
+        detail: t('health.unreadableIn', {
+          list: unreadable
+            .map(([table, count]) =>
+              t('msg.detail', { text: inventoryLabel(table), detail: count }),
+            )
+            .join(t('common.listSeparator')),
+          next: t('health.serviceLog'),
+        }),
       });
-    for (const node of nodes.filter((node) => node.status === 'error'))
+    // A route nothing uses yet harms nothing: Connections alone says that it does not answer.
+    const used = new Set(sources.map((source) => source.node));
+    for (const node of nodes.filter((node) => node.status === 'error' && used.has(node.id)))
       faults.push({
         id: `node:${node.id}`,
-        title: t('health.nodeFault', { name: node.name }),
+        title: t(node.mode === 'jump' ? 'health.jumpFault' : 'health.nodeFault', {
+          name: node.name,
+        }),
         detail: formatMessage(node.error),
         page: 'sources',
       });
@@ -75,7 +99,8 @@ export function computeHealth(
     level = 'error';
     label = faults[0].title;
   } else if (count > 0) {
-    level = active.some((item) => item.severity === 'error') ? 'error' : 'warn';
+    // Red only where one of them is: what mends itself does not turn the pill.
+    level = active.some((item) => attentionTone(item, sources) === 'red') ? 'error' : 'warn';
     label = t('health.attention', { count });
   } else if (data && !enabled.length) {
     label = t('health.noSourcesConnected');
@@ -112,10 +137,9 @@ export function collectionOverdue(at: string | null | undefined, collecting = fa
   return !collecting && !!at && Date.parse(at) < Date.now() - 2 * 60_000;
 }
 
-export function nextAttemptText(at: string | null | undefined, collecting = false) {
-  return t(collectionOverdue(at, collecting) ? 'health.overdue' : 'health.nextAttempt', {
-    time: dateTime(at),
-  });
+/** Outside render, where reading the clock is allowed. */
+export function ahead(at: string | null | undefined) {
+  return !!at && Date.parse(at) > Date.now();
 }
 
 export function inventoryLabel(table: string) {

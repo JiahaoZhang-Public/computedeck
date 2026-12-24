@@ -1,9 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { DeckEvent } from './types';
 import { useVisibleInterval } from './useVisibleInterval';
 
 const KEY = 'computedeck.lastHere';
-/** Kept for the tab, so that a reload does not lose a summary nobody has closed. */
+/** Kept for the tab, so that a reload does not forget how long the reader was away. */
 const SINCE = 'computedeck.awaySince';
 /** Shorter breaks are the same visit. */
 const AWAY = 60 * 60_000;
@@ -19,13 +18,12 @@ function read() {
     }
   return since;
 }
-function set(value: string | null) {
+function set(value: string) {
   since = value;
   try {
-    if (value) sessionStorage.setItem(SINCE, value);
-    else sessionStorage.removeItem(SINCE);
+    sessionStorage.setItem(SINCE, value);
   } catch {
-    // Without storage the summary lasts until the next reload.
+    // Without storage it lasts until the next reload.
   }
   listeners.forEach((listener) => listener());
 }
@@ -48,30 +46,5 @@ export function useHeartbeat() {
   useVisibleInterval(beat, 60_000);
 }
 
-/** When the last visit ended, until this is closed; null within one visit. */
+/** When the last visit ended; null within one visit. */
 export const useAwaySince = () => useSyncExternalStore(subscribe, read, () => null);
-export const closeAway = () => set(null);
-
-export interface AwayCounts {
-  failed: number;
-  completed: number;
-  started: number;
-}
-
-/** Job events by how they went. Cancelled and unknown endings are neither. */
-export function countEvents(events: DeckEvent[]): AwayCounts {
-  const counts = { failed: 0, completed: 0, started: 0 };
-  for (const { type, data, group } of events) {
-    if (type === 'job.started') counts.started += group?.count ?? 1;
-    if (type === 'job.failed') counts.failed += group?.count ?? 1;
-    if (type !== 'job.finished') continue;
-    // An ending whose failure was already reported as its own event is not another failure.
-    counts.failed -= group ? (group.announced ?? 0) : data.failure_announced ? 1 : 0;
-    const outcomes = group?.outcomes ?? { [data.outcome ?? 'unknown']: group?.count ?? 1 };
-    for (const [outcome, count] of Object.entries(outcomes)) {
-      if (outcome === 'completed') counts.completed += count;
-      else if (outcome !== 'cancelled' && outcome !== 'unknown') counts.failed += count;
-    }
-  }
-  return counts;
-}

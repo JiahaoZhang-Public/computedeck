@@ -8,7 +8,7 @@ const neutral = new Set(['GPU', 'CPU', 'SSH', 'AI', '⌘K', 'Esc', 'v', '/h']);
 const examples: Record<string, string[]> = {
   'app/Frame.tsx': ['Compute', 'Deck'],
   'TokenGate.tsx': ['computedeck token'],
-  'pages/Notify.tsx': ['alice, bob', 'llm-*'],
+  'pages/NotifyRule.tsx': ['alice, bob', 'llm-*'],
   'pages/Marketplace.tsx': ['· ComputeDeck'],
 };
 

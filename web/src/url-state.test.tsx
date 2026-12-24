@@ -9,9 +9,11 @@ import { Puzzle } from 'lucide-react';
 import { registerWebPlugin } from './plugins';
 import { api } from './api';
 import { setLocale, t } from './i18n';
-import { jobElapsed, jobReason, jobWaiting } from './jobFacts';
-import { exitCode, failureExplanation } from './failures';
+import { recordStart } from './record';
+import { jobReason } from './jobFacts';
+import { exitCode, schedulerId } from './failures';
 import { relativeTime } from './domain';
+import { diagnosis } from './pages/JobPanel';
 import { serverDashboard, serverDemo } from './test-server';
 import { routeParams, setRouteParams } from './useRouteParam';
 import type { Dashboard, DeckEvent } from './types';
@@ -27,6 +29,7 @@ beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   window.history.replaceState(null, '', '/');
   window.localStorage.clear();
+  window.sessionStorage.clear();
   setLocale('en');
   data = serverDemo();
   vi.mocked(api)
@@ -55,6 +58,15 @@ async function render(url: string) {
     await vi.dynamicImportSettled();
   });
 }
+const rows = () => [...container.querySelectorAll<HTMLButtonElement>('main .job-rows .item-open')];
+const runRows = () => rows().filter((row) => row.dataset.detailKey === 'array');
+const tasks = () => [...container.querySelectorAll<HTMLElement>('.drawer .job-tasks .item')];
+const tab = () => container.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+/** A fact of the open panel, by its label. */
+const fact = (label: string) =>
+  [...container.querySelectorAll('.drawer .kv > div')]
+    .find((row) => row.querySelector('dt')?.textContent === label)
+    ?.querySelector('dd');
 async function input(element: HTMLInputElement, value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
@@ -112,11 +124,41 @@ it('restores and updates planner inputs without losing its requested GPU model',
   expect(window.location.search).toBe('?demo=true');
 });
 
-it('uses safe planner defaults for invalid values in a link', async () => {
+it('keeps the request when the menu link of the open page is pressed again', async () => {
+  vi.useRealTimers();
+  const fields = () =>
+    [...container.querySelectorAll<HTMLInputElement>('.plan-form input')].map(({ value }) => value);
+  const again = () =>
+    act(async () => {
+      const arrived = new Promise((done) => {
+        window.addEventListener('hashchange', done, { once: true });
+      });
+      container.querySelector<HTMLAnchorElement>('.sidebar a[href="#/plan"]')!.click();
+      await arrived;
+    });
+  await render('/?demo=true#/plan');
+  expect(fields()).toEqual(['1', '8']);
+  await again();
+  expect(fields()).toEqual(['1', '8']);
+  const [gpus, hours] = container.querySelectorAll<HTMLInputElement>('.plan-form input');
+  await input(gpus, '4');
+  await input(hours, '2');
+  await again();
+  expect(fields()).toEqual(['4', '2']);
+  expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+});
+
+it('keeps invalid values of a link in the fields, with no answer', async () => {
   await render('/#/plan?gpus=Infinity&hours=-2');
   const numbers = container.querySelectorAll<HTMLInputElement>('.plan-form input');
-  expect(numbers[0].value).toBe('1');
-  expect(numbers[1].value).toBe('');
+  // What the link says stays in the field, with what may stand there.
+  expect(numbers[0].value).toBe('Infinity');
+  expect(numbers[1].value).toBe('-2');
+  expect([...container.querySelectorAll('.plan-invalid')].map((line) => line.textContent)).toEqual([
+    t('plan.invalid.gpus'),
+    t('plan.invalid.hours'),
+  ]);
+  expect(container.querySelector('.plan-answer')).toBeNull();
 });
 
 it('opens a job by URL, keeps it current, and explains when it leaves the data', async () => {
@@ -138,7 +180,8 @@ it('opens a job by URL, keeps it current, and explains when it leaves the data',
 it('opens instance details in history and closes them when navigating back', async () => {
   await render('/?demo=true#/cloud');
   const length = window.history.length;
-  await act(async () => container.querySelector<HTMLElement>('.clickable')!.click());
+  const row = `.item [data-detail-id="${data.instances[0].id}"]`;
+  await act(async () => container.querySelector<HTMLElement>(row)!.click());
   expect(routeParams().get('instance')).toBe(data.instances[0].id);
   expect(window.history.length).toBe(length + 1);
   await act(async () => {
@@ -152,77 +195,64 @@ it('links to a failed attempt separately from the current job list', async () =>
   const failed = data.recent_failures![0];
   await render(`/?demo=true#/jobs?state=failed&failure=${encodeURIComponent(failed.id)}`);
   expect(container.querySelector('#detail-title')?.textContent).toBe(failed.name);
-  // What happened leads the failure callout and the next step follows as a plain sentence,
-  // without headings of their own.
   const dialog = container.querySelector('[role="dialog"]')!;
   const driver = data.sources.find((source) => source.id === failed.source_id)!.driver;
-  const callout = dialog.querySelector('.failure-explanation')!;
-  expect(callout.querySelector('p.lead')?.textContent).toBe(
-    failureExplanation(failed, driver)!.summary,
+  // What happened leads and one line of advice follows, without headings of their own.
+  const told = diagnosis(failed, driver);
+  expect(dialog.querySelector('.pane-answer')?.textContent).toBe(told.answer);
+  expect(dialog.querySelector('.job-advice')?.textContent!.replaceAll('\u00a0', ' ')).toBe(
+    told.advice,
   );
-  expect(callout.querySelector('p:last-child')?.textContent).toBe(jobReason(failed, driver)!.next);
   expect(dialog.textContent).not.toContain('What happened');
   expect(dialog.textContent).not.toContain('Next step');
-  // The exit as the list shows it: in words, or the scheduler's own code for a job it ended.
-  expect(dialog.querySelector('.drawer-panel .kv')!.textContent).toContain(exitCode(failed).text);
-  // The header is the name and its state; the id is in Details.
+  // The scheduler's codes are in Details; its id heads the pane, not the title.
+  expect(fact(t('jobs.col.exitCode'))?.textContent ?? null).toBe(exitCode(failed).text);
   expect(dialog.querySelector('.drawer-header code')).toBeNull();
-  expect(dialog.querySelector('.drawer-panel .kv')!.textContent).toContain(failed.id);
+  expect(dialog.querySelector('.job-id')!.textContent).toBe(
+    t('job.idShort', { id: schedulerId(failed)! }),
+  );
 });
 
-it('folds the example sweep into one failed row and opens it for a linked element', async () => {
+it('folds the example sweep into one failed row and marks it for a linked task', async () => {
   const sweep = data.recent_failures!.filter((job) => job.name === 'train-sweep');
   const others = data.recent_failures!.filter((job) => job.name !== 'train-sweep');
-  // One element was killed by a signal; the other 59 exited 1 and are one cause.
+  // One task was killed by a signal; the other 59 exited 1 and are one cause.
   const same = sweep.filter((job) => job.exit_code === '1:0');
   expect([sweep.length, same.length, others.length]).toEqual([60, 59, 2]);
   await render('/?demo=true#/jobs?state=failed');
-  const rows = () => [
-    ...container.querySelectorAll<HTMLTableRowElement>('main [data-detail-list] tbody tr'),
-  ];
-  expect(rows()).toHaveLength(4);
-  expect(rows().map((row) => row.dataset.detailId)).toEqual([
-    ...others.map((job) => job.id),
-    sweep.find((job) => job.exit_code !== '1:0')!.id,
-    undefined,
-  ]);
-  const group = rows()[3];
-  expect(group.getAttribute('aria-expanded')).toBe('false');
-  expect(group.cells[0].textContent).toBe(
-    `train-sweep${t('jobs.failures.times', { count: same.length })}`,
+  expect(rows()).toHaveLength(others.length + 1);
+  const [run] = runRows();
+  const name = run.querySelector('.item-name strong')!;
+  expect(name.textContent).toBe(
+    `train-sweep\u00a0· ${t('jobs.run.tasks', { count: sweep.length })}`,
   );
-  // The tab still counts jobs, not rows.
-  // Two logins provide no failure records, so 62 is what is known.
-  expect(container.querySelector('.result-count')?.textContent).toBe(
-    t('jobs.resultCount', { count: '≥ 62' }),
-  );
-  // A link to an element inside the folded group opens the pane and shows the element's row.
+  expect(run.querySelector('.item-name small')!.textContent).toContain('alice');
+  // The tab counts rows; that two logins provide no failure records is said above the list.
+  expect(tab()).toBe(`${t('jobs.tab.failed')}${others.length + 1}`);
+  // A link to a task inside the run opens that task, and the run's row is the one marked.
   const linked = same[30];
   await act(async () => setRouteParams({ failure: linked.id }));
   expect(container.querySelector('[role="dialog"] #detail-title')?.textContent).toContain(
     linked.name,
   );
-  expect(rows()).toHaveLength(4 + same.length);
-  expect(rows()[3].getAttribute('aria-expanded')).toBe('true');
-  const row = container.querySelector<HTMLElement>('main tr.selected')!;
-  expect(row.dataset.detailKey).toBe('failure');
-  expect(row.dataset.detailId).toBe(linked.id);
+  expect(run.getAttribute('aria-current')).toBe('true');
+  await act(async () => run.click());
+  expect(routeParams().get('array')).toBe(`${sweep[0].cluster_id}:${sweep[0].array_id}`);
+  expect(
+    [...container.querySelectorAll('.drawer .job-tasks summary strong')].map((n) => n.textContent),
+  ).toEqual([t('cause.count.error', { count: 59 }), t('cause.count.node', { count: 1 })]);
 });
 
-it('shows a queued job reason as lead text with its code in Details', async () => {
+it('says why a queued job waits, with the scheduler code in Details', async () => {
   const job = data.jobs.find((item) => item.state === 'PENDING' && item.reason)!;
   await render(`/?demo=true#/jobs?job=${encodeURIComponent(job.id)}`);
   const dialog = container.querySelector('[role="dialog"]')!;
   const driver = data.sources.find((source) => source.id === job.source_id)!.driver;
-  expect(dialog.querySelector('.callout p.lead')?.textContent).toBe(
-    jobReason(job, driver)!.summary,
-  );
+  const head = dialog.querySelector('.pane-head')!;
+  expect(head.textContent).toContain(jobReason(job, driver)!.label);
+  expect(head.textContent).not.toContain(job.reason);
   expect(dialog.querySelector('.drawer-header code')).toBeNull();
-  const facts = [...dialog.querySelectorAll('.drawer-panel .kv > div')];
-  const reason = facts.find(
-    (fact) => fact.querySelector('dt')?.textContent === t('job.reasonCode'),
-  )!;
-  expect(reason.querySelector('dd')!.textContent).toContain(job.reason);
+  expect(fact(t('job.reasonCode'))!.textContent).toContain(job.reason);
   expect(dialog.textContent).not.toContain('Pending reason');
 });
 
@@ -234,7 +264,7 @@ it('uses the same deduplicated job record in the list and detail', async () => {
 });
 
 it.each(['en', 'zh-CN'] as const)(
-  'opens arrays by keyboard and lists 50 elements at a time in %s',
+  'opens a run from its one row and lists a few tasks at first in %s',
   async (language) => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path.startsWith('/dashboard')) return data;
@@ -249,79 +279,53 @@ it.each(['en', 'zh-CN'] as const)(
         id: `${example.cluster_id}:48300_${index}`,
         array_index: String(index),
       })),
+      recent_failures: [],
     });
     await render('/?demo=true#/jobs');
-    expect(container.querySelectorAll('.jobs-table tbody tr')).toHaveLength(1);
+    expect(rows()).toHaveLength(1);
     const push = vi.spyOn(window.history, 'pushState');
-    await act(async () =>
-      container
-        .querySelector('.array-row')!
-        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
-    );
+    // A button: the browser presses it on Enter and Space.
+    expect(rows()[0].tagName).toBe('BUTTON');
+    await act(async () => rows()[0].click());
     expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
     expect(routeParams().get('job')).toBeNull();
     expect(push).toHaveBeenCalledTimes(1);
-    // The id chip names an array.
-    expect(container.querySelector('.drawer-id')?.textContent).toContain(t('drawer.array'));
-    expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(50);
-    const table = container.querySelector<HTMLTableElement>('.drawer .array-elements-table')!;
-    expect(table.classList.contains('stack-on-phone')).toBe(true);
-    expect([...table.querySelectorAll('th')].map((cell) => cell.textContent)).toEqual([
-      t('jobs.array.element'),
-      'GPU',
-      t('jobs.col.state'),
-      t('jobs.col.nodeReason'),
-      t('jobs.col.timing'),
-    ]);
-    for (const row of table.tBodies[0].rows) {
-      expect(row.cells).toHaveLength(5);
-      expect(row.cells[0].hasAttribute('data-label')).toBe(false);
-      expect([...row.cells].slice(1).every((cell) => cell.hasAttribute('data-label'))).toBe(true);
-      expect(row.tabIndex).toBe(0);
-      expect(row.textContent).not.toContain(example.name);
-      expect(row.textContent).not.toContain(example.gpu_type);
+    expect(tasks()).toHaveLength(8);
+    // A task is its index and its node; what the run's row says is not said again.
+    for (const task of tasks()) {
+      expect(task.querySelector('button')!.tabIndex).toBe(0);
+      expect(task.textContent).not.toContain(example.name);
+      expect(task.textContent).not.toContain(example.gpu_type);
     }
-    // One value per cell: the element index alone; the row still identifies its job.
-    expect(table.tBodies[0].rows[0].cells[0].textContent).toBe('0');
-    expect(table.tBodies[0].rows[0].cells[0].querySelector('strong')?.textContent).toBe('0');
-    expect(table.tBodies[0].rows[0].dataset.detailId).toBe(data.jobs[0].id);
-    const facts = [...container.querySelectorAll('.drawer .kv dd')].map((cell) => cell.textContent);
-    expect(facts).toEqual(['Cluster A', example.user, example.qos, example.partition]);
+    expect(tasks()[0].querySelector('strong')!.textContent).toBe(t('job.taskName', { task: '0' }));
+    expect(tasks()[0].querySelector('button')!.dataset.detailId).toBe(data.jobs[0].id);
 
+    // The button says how many it shows.
     const button = (key: 'jobs.array.showMore' | 'jobs.array.showAll') =>
       [...container.querySelectorAll<HTMLButtonElement>('.drawer button')].find(
-        (item) => item.textContent === t(key),
+        (item) => item.textContent === t(key, { count: 50 }),
       )!;
     await act(async () => button('jobs.array.showMore').click());
-    expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(100);
+    expect(tasks()).toHaveLength(58);
     await act(async () => {
       button('jobs.array.showAll').focus();
       button('jobs.array.showAll').click();
     });
     expect(document.activeElement).toBe(container.querySelector('.array-detail'));
-    expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(110);
-    await act(async () => container.querySelector<HTMLElement>('.drawer .clickable')!.click());
+    expect(tasks()).toHaveLength(110);
+    await act(async () => tasks()[0].querySelector('button')!.click());
     expect(routeParams().get('job')).toBe(data.jobs[0].id);
     expect(routeParams().get('array')).toBeNull();
-    expect(container.querySelector('.drawer-kind')?.textContent).toBe(t('nav.jobs'));
-    expect(container.querySelector('.drawer-id')).toBeNull();
     await act(async () => {
       window.history.back();
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
-    // The id chip names an array.
-    expect(container.querySelector('.drawer-id')?.textContent).toContain(t('drawer.array'));
-    await act(async () =>
-      container
-        .querySelector('.drawer .clickable')!
-        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
-    );
-    expect(routeParams().get('job')).toBe(data.jobs[0].id);
-    // From an element, one button leads back to its array.
+    await act(async () => tasks()[0].querySelector('button')!.click());
+    // From a task, one button leads back to its run.
     const back = [
       ...container.querySelectorAll<HTMLButtonElement>('.drawer .drawer-actions button'),
-    ].filter((item) => item.textContent === t('drawer.array'));
+    ].filter((item) => item.textContent === t('job.allTasks', { count: 110 }));
     expect(back).toHaveLength(1);
     await act(async () => back[0].click());
     expect(routeParams().get('array')).toBe(`${example.cluster_id}:48300`);
@@ -330,53 +334,58 @@ it.each(['en', 'zh-CN'] as const)(
 );
 
 it.each([
-  ['slurm', '1010', '[1010]'],
-  ['pbs', '1010[]', '1010[]'],
-  ['lsf', '1010', '[1010]'],
-])('formats %s array IDs consistently in rows and drawer titles', async (driver, id, label) => {
-  const example = data.jobs.find((item) => item.array_id)!;
-  data = serverDashboard({
-    ...data,
-    sources: data.sources.map((source) =>
-      source.id === example.source_id ? { ...source, driver } : source,
-    ),
-    jobs: [0, 1].map((index) => ({
-      ...example,
-      id: `${example.cluster_id}:${id}:${index}`,
-      array_id: id,
-      array_index: String(index),
-    })),
-  });
-  await render('/?demo=true#/jobs');
-  // The row names the array only; its scheduler label is the name's tooltip, and the element
-  // count is the State cell's value.
-  const name = container.querySelector('.array-row td:first-child strong')!;
-  expect(name.textContent).toBe(example.name);
-  expect(name.getAttribute('title')).toBe(`${example.name} ${label}`);
-  expect(container.querySelector('.array-row .sub')).toBeNull();
-  expect(example.state).toBe('RUNNING');
-  expect(container.querySelector('.array-row .array-states')?.textContent).toBe(
-    t('jobs.array.summary', { count: 2, running: 2 }),
-  );
-  await act(async () => container.querySelector<HTMLElement>('.array-row')!.click());
-  expect(routeParams().get('array')).toBe(`${example.cluster_id}:${id}`);
-  expect(container.querySelector('#detail-title')?.textContent).toBe(`${example.name} ${label}`);
-});
+  ['slurm', '1010'],
+  ['pbs', '1010[]'],
+  ['lsf', '1010'],
+])(
+  'names a %s run alike in its row and panel, and heads the pane with its id',
+  async (driver, id) => {
+    const example = data.jobs.find((item) => item.array_id)!;
+    data = serverDashboard({
+      ...data,
+      sources: data.sources.map((source) =>
+        source.id === example.source_id ? { ...source, driver } : source,
+      ),
+      jobs: [0, 1].map((index) => ({
+        ...example,
+        id: `${example.cluster_id}:${id}:${index}`,
+        array_id: id,
+        array_index: String(index),
+      })),
+      recent_failures: [],
+    });
+    await render('/?demo=true#/jobs');
+    const named = `${example.name} · ${t('jobs.run.tasks', { count: 2 })}`;
+    expect(example.state).toBe('RUNNING');
+    expect(runRows()[0].querySelector('.item-name strong')!.textContent).toBe(
+      named.replace(' ·', '\u00a0·'),
+    );
+    expect(runRows()[0].querySelector('.item-what')!.textContent).toBe(
+      t('jobs.run.on', { count: 2 }),
+    );
+    await act(async () => runRows()[0].click());
+    expect(routeParams().get('array')).toBe(`${example.cluster_id}:${id}`);
+    // The panel says how many tasks there are below its name.
+    expect(container.querySelector('#detail-title')?.textContent).toBe(example.name);
+    expect(container.querySelector('.job-id')!.textContent).toBe(t('job.arrayShort', { id }));
+  },
+);
 
-it('restores the array drawer, follows live membership, and explains a missing array', async () => {
+it('restores the run panel, follows live membership, and explains a missing run', async () => {
   const example = data.jobs.find((item) => item.array_id)!;
   const arrayId = `${example.cluster_id}:${example.array_id}`;
   await render(`/?demo=true#/jobs?state=pending&q=unmatched&array=${encodeURIComponent(arrayId)}`);
-  expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(30);
+  // Four run, one is paused, and the first eight of those that wait.
+  expect(tasks()).toHaveLength(13);
   data = serverDashboard({ ...data, jobs: [{ ...example, name: 'Updated sweep' }] });
   await act(async () => vi.advanceTimersByTimeAsync(10000));
-  expect(container.querySelectorAll('.drawer .array-elements-table tbody tr')).toHaveLength(1);
-  // The pane is named by how many elements it lists; its text leads with their states.
+  expect(tasks()).toHaveLength(1);
+  // The pane is named by how many tasks it lists.
   expect(container.querySelector('.array-detail')?.getAttribute('aria-label')).toBe(
     t('jobs.array.elements', { count: 1 }),
   );
-  expect(container.querySelector('.array-detail > .figures')?.textContent).toBe(
-    `${t('status.RUNNING')}1`,
+  expect(container.querySelector('.job-tasks summary')?.textContent).toBe(
+    t('jobs.run.running', { count: 1 }),
   );
   expect(container.querySelector('#detail-title')?.textContent).toContain('Updated sweep');
   data = serverDashboard({ ...data, jobs: [] });
@@ -385,47 +394,127 @@ it('restores the array drawer, follows live membership, and explains a missing a
   expect(vi.mocked(api).mock.calls.every(([, body]) => body === undefined)).toBe(true);
 });
 
-it('keeps tab and navigation counts in elements when the Jobs table groups arrays', async () => {
+it('tells whoever asked the search where the button for a job’s end is', async () => {
+  await render('/?demo=true#/jobs?state=running&remind=1');
+  expect(container.textContent).toContain(t('jobs.remind', { button: t('watch.job') }));
+});
+
+it('leads to the switch instead when no job runs or waits', async () => {
+  data = serverDashboard({ ...data, jobs: [], recent_failures: [] });
+  await render('/?demo=true#/jobs?remind=1');
+  expect(container.textContent).toContain(
+    t('jobs.remindRule', { rule: t('notify.tell.finished') }),
+  );
+  expect(container.querySelector('a[href="#/notify?rule=finished"]')).not.toBeNull();
+});
+
+it('counts a run once in the tabs, as the list shows it in one row', async () => {
   const example = data.jobs.find((item) => item.array_id)!;
+  const tasks = (state: (index: number) => string) =>
+    serverDashboard({
+      ...data,
+      sources: data.sources.filter((item) => item.id === example.source_id),
+      jobs: Array.from({ length: 3 }, (_, index) => ({
+        ...example,
+        id: `${example.cluster_id}:48300_${index}`,
+        state: state(index),
+      })),
+      recent_failures: [],
+    });
+  data = tasks(() => 'PENDING');
+  await render('/?demo=true#/jobs?state=pending');
+  expect(rows()).toHaveLength(1);
+  expect(tab()).toBe(`${t('status.PENDING')}1`);
+  // For queued jobs the heading says how many GPUs they ask for.
+  expect(container.querySelector('.job-rows h2')?.textContent).toBe(
+    t('jobs.gpusAsked', { count: 3 * example.gpu_count! }),
+  );
+  // With some of its tasks running the run stands there, one row that says both.
+  data = tasks((index) => (index === 2 ? 'PENDING' : 'RUNNING'));
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
+  // The task that still waits is listed under the queued ones, whose tab counts that row.
+  expect(rows()).toHaveLength(1);
+  expect(tab()).toBe(`${t('status.PENDING')}1`);
+  expect(container.querySelector('.job-rows h3')?.textContent).toBe(t('jobs.group.alsoQueued'));
+  // A search that finds only that one does not say as well that nothing matches.
+  await act(async () => setRouteParams({ q: '48300' }));
+  expect(rows()).toHaveLength(1);
+  expect(container.querySelector('.empty')).toBeNull();
+  await act(async () => setRouteParams({ q: null }));
+  await act(async () => setRouteParams({ state: 'running' }));
+  expect(runRows()).toHaveLength(1);
+  expect(runRows()[0].querySelector('.item-what')!.textContent).toBe(
+    `${t('jobs.run.on', { count: 2 })} · ${t('jobs.run.queued', { count: 1 })}`,
+  );
+  expect(tab()).toBe(`${t('status.RUNNING')}1`);
+});
+
+it('steps through every job of the page once, not only the card it was opened from', async () => {
+  await render('/?demo=true#/jobs');
+  const ids = new Set(rows().map((row) => row.dataset.detailId));
+  await act(async () => rows()[0].click());
+  await act(async () => vi.dynamicImportSettled());
+  const count = () => container.querySelector('.stepper .result-count')!.textContent;
+  // Failed rows that fold repeats stand for each of them.
+  const folded = rows().flatMap((row) => JSON.parse(row.dataset.detailMembers ?? '[]').slice(1));
+  expect(count()).toBe(t('step.position', { at: 1, total: ids.size + folded.length }));
+});
+
+it('closes the view dialog on Back and stays on the page', async () => {
+  await render('/?demo=true#/jobs?state=running');
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('.jobs-find .icon-button')!.click(),
+  );
+  await act(async () => vi.dynamicImportSettled());
+  const save = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent === t('views.save'),
+  )!;
+  await act(async () => save.click());
+  expect(document.querySelector('#view-name')).not.toBeNull();
+  await act(async () => {
+    window.history.back();
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(document.querySelector('#view-name')).toBeNull();
+  expect(routeParams().get('state')).toBe('running');
+});
+
+it('keeps the Paused tab under a filter that leaves no paused job, and says the count', async () => {
+  // A paused job of its own: the example's paused task stands in its run, with what runs.
+  const paused = data.jobs.find((item) => item.state === 'SUSPENDED')!;
   data = serverDashboard({
     ...data,
-    sources: data.sources.filter((item) => item.id === example.source_id),
-    jobs: Array.from({ length: 3 }, (_, index) => ({
-      ...example,
-      id: `${example.cluster_id}:48300_${index}`,
-      state: index === 2 ? 'PENDING' : 'RUNNING',
-    })),
+    jobs: data.jobs.map((item) =>
+      item === paused ? { ...item, array_id: null, array_index: null } : item,
+    ),
   });
-  await render('/?demo=true#/jobs?state=pending');
-  expect(container.querySelector('.jobs-table .array-row')).toBeNull();
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-    `${t('status.PENDING')}1`,
+  await render('/?demo=true#/jobs?q=vit-pretrain');
+  const tabs = [...container.querySelectorAll('[role="tab"]')].map((item) => item.textContent);
+  // Zero is what matches: the tabs keep their width, and the search box beside them its place.
+  expect(tabs).toContain(`${t('jobs.tab.paused')}0`);
+  expect(container.querySelector('main [role="status"].sr-only')?.textContent).toBe(
+    t('jobs.count', { count: 1 }),
   );
-  // The navigation carries no job count; the result count names the current view's elements,
-  // and for queued jobs the GPUs they ask for.
-  expect(container.querySelector('.result-count')?.textContent).toBe(
-    `${t('jobs.resultCount.one', { count: 1 })} · ${t('plan.request.noModel', { count: 1 })}`,
-  );
-  await act(async () => setRouteParams({ state: 'running' }));
-  expect(container.querySelectorAll('.jobs-table .array-row')).toHaveLength(1);
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-    `${t('status.RUNNING')}2`,
+  await input(container.querySelector<HTMLInputElement>('.search input')!, 'zzzz');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  // Once typing pauses the line says what History has of it.
+  expect(container.querySelector('main [role="status"].sr-only')?.textContent).toBe(
+    t('search.notInHistory', { date: recordStart(data.record_since)! }),
   );
 });
 
-it('keeps ordinary and array card titles unlabelled while labelling their facts', async () => {
+it('names every row and never shows a time without saying what it is', async () => {
   await render('/?demo=true#/jobs');
-  const rows = [...container.querySelectorAll<HTMLTableRowElement>('.jobs-table tbody tr')];
-  expect(rows.some((row) => row.classList.contains('array-row'))).toBe(true);
-  expect(rows.some((row) => !row.classList.contains('array-row'))).toBe(true);
-  for (const row of rows) {
-    expect(row.cells[0].hasAttribute('data-label')).toBe(false);
-    expect(row.cells[0].querySelector('strong')?.textContent).toBeTruthy();
-    expect([...row.cells].slice(1).every((cell) => cell.hasAttribute('data-label'))).toBe(true);
+  expect(runRows().length).toBeGreaterThan(0);
+  expect(rows().length).toBeGreaterThan(runRows().length);
+  for (const row of rows()) {
+    expect(row.querySelector('.item-name strong')?.textContent).toBeTruthy();
+    const time = row.querySelector('.item-end')?.textContent;
+    if (time) expect(time).toMatch(/ago|ends by|time limit|so far|starts|queued/i);
   }
 });
 
-it('keeps compact element resources, waiting reasons and stale tags', async () => {
+it('says why a queued task waits, and marks what a silent login last reported as old', async () => {
   const example = data.jobs.find((item) => item.array_id)!;
   const pending = {
     ...example,
@@ -433,49 +522,42 @@ it('keeps compact element resources, waiting reasons and stale tags', async () =
     array_index: '31',
     state: 'PENDING',
     gpu_count: null,
+    node: null,
     reason: 'Resources',
   };
+  const link = `/?demo=true#/jobs?array=${encodeURIComponent(`${example.cluster_id}:${example.array_id}`)}`;
+  data = serverDashboard({ ...data, jobs: [example, pending], recent_failures: [] });
+  await render(link);
+  expect(tasks()).toHaveLength(2);
+  const part = (task: HTMLElement, name: string) =>
+    task.querySelector(`.item-${name}`)?.textContent ?? '';
+  expect(tasks()[0].querySelector('small')!.textContent).toBe(example.node);
+  // The reason all queued tasks share is above them: no row says it again.
+  const reason = jobReason(pending, 'slurm')!;
+  expect(reason.label).toBe(t('job.short.resources'));
+  expect(tasks()[1].querySelector('.item-what')).toBeNull();
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  const held = { ...pending, id: `${pending.id}2`, array_index: '312', reason: 'JobHeldUser' };
+  data = serverDashboard({ ...data, jobs: [example, pending, held] });
+  await render(link);
+  // Where they differ each has its own, short: no raw code, no sentence.
+  expect(part(tasks()[1], 'what')).toBe(reason.label);
+  expect(part(tasks()[2], 'what')).toBe(jobReason(held, 'slurm')!.label);
+  expect(tasks()[1].textContent).not.toContain(reason.next);
+  data = serverDashboard({ ...data, jobs: [example, pending] });
+  await act(async () => root.unmount());
+  root = createRoot(container);
   data = serverDashboard({
     ...data,
     sources: data.sources.map((item) =>
       item.id === example.source_id ? { ...item, stale: true } : item,
     ),
-    jobs: [example, pending],
   });
-  await render(
-    `/?demo=true#/jobs?array=${encodeURIComponent(`${example.cluster_id}:${example.array_id}`)}`,
-  );
-  const rows = [
-    ...container.querySelectorAll<HTMLTableRowElement>('.drawer .array-elements-table tbody tr'),
-  ];
-  expect(rows).toHaveLength(2);
-  // Compact columns: Element, GPU, State, Node or reason, Time; one value per cell.
-  expect(rows[0].cells[1].textContent).toBe(String(example.gpu_count));
-  expect(rows[0].cells[3].textContent).toBe(example.node);
-  const stale = t('cloud.staleSince', { time: relativeTime(example.observed_at) });
-  expect(rows[0].cells[4].textContent).toBe(jobElapsed(example.elapsed));
-  // A queued element's request is muted, without a "requests" word; unknown stays a dash.
-  expect(rows[1].cells[1].querySelector('.requested')?.textContent).toBe(
-    `— ${t('jobs.gpu.requested')}`,
-  );
-  expect(rows[1].cells[1].textContent).not.toContain('requests');
-  // A queued element shows the short reason label only: no raw code, no sentence, no tooltip.
-  const reason = jobReason(pending, 'slurm')!;
-  expect(reason.label).toBe(t('job.short.resources'));
-  expect(rows[1].cells[3].textContent).toBe(reason.label);
-  expect(rows[1].cells[3].textContent).not.toContain(reason.summary);
-  expect(rows[1].cells[3].querySelector('.clamp')).not.toBeNull();
-  expect(rows[1].cells[3].querySelector('.clamp')!.hasAttribute('title')).toBe(false);
-  expect(rows[1].cells[4].textContent).toBe(jobWaiting(pending));
-  for (const row of rows) {
-    expect(row.classList.contains('stale-row')).toBe(true);
-    // The one exception a row flags sits with its state, not under its name.
-    const mark = row.cells[2].querySelector('.stale-mark')!;
-    expect(mark.getAttribute('title')).toBe(stale);
-    expect(mark.querySelector('.sr-only')!.textContent).toBe(stale);
-    expect(row.cells[0].textContent).not.toContain(stale);
-    expect(row.cells[4].textContent).not.toContain(stale);
-  }
+  await render(link);
+  const time = relativeTime(example.observed_at);
+  expect(part(tasks()[0], 'end')).toBe(t('jobs.runningAgo', { time }));
+  expect(part(tasks()[1], 'end')).toBe(t('jobs.queuedAgo', { time }));
 });
 
 it.each(['job.failed', 'job.started', 'job.finished', 'job.ended'])(
@@ -500,14 +582,14 @@ it.each(['job.failed', 'job.started', 'job.finished', 'job.ended'])(
     vi.mocked(api).mockImplementation(async (path, ...args) =>
       path.startsWith('/events') ? [event] : original(path, ...args),
     );
-    await render('/?demo=true#/overview');
+    await render('/?demo=true#/activity');
     const row = container.querySelector<HTMLButtonElement>('.activity-job')!;
     expect(row).not.toBeNull();
     await act(async () => row.click());
     expect(routeParams().get('event')).toBe('77');
     const drawer = container.querySelector('[role="dialog"]')!;
     expect(drawer.textContent).toContain(failed.name);
-    expect(drawer.textContent).toContain(t('event.recordedJob'));
+    // A record of the past draws no use as of now.
     expect(drawer.querySelector('.drawer-metrics')).toBeNull();
     if (type === 'job.ended')
       expect(drawer.textContent).toContain(
@@ -532,17 +614,13 @@ it('opens failure rows with no end time and only copies the inspection command',
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   await render('/?demo=true#/jobs?state=failed');
-  const row = [...container.querySelectorAll<HTMLElement>('tr.clickable')].find((item) =>
-    item.textContent?.includes(failure.name),
-  )!;
+  const row = rows().find((item) => item.textContent?.includes(failure.name))!;
   expect(row).toBeDefined();
-  await act(async () =>
-    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
-  );
+  await act(async () => row.click());
   expect(routeParams().get('failure')).toBe(failure.id);
   // The command is shown as a row; its copy action sits at the row's end.
   const button = container.querySelector<HTMLButtonElement>(
-    `.drawer .command-row button[aria-label="${t('failure.copyInspection')}"]`,
+    `.drawer .command button[aria-label="${t('job.command.copy', { what: t('job.command.accounting') })}"]`,
   )!;
   await act(async () => button.click());
   expect(writeText).toHaveBeenCalledOnce();
@@ -582,10 +660,10 @@ it.each(['en', 'zh-CN'] as const)(
       }
       await render('/?demo=true#/jobs?event=78');
       const drawer = container.querySelector('[role="dialog"]')!;
-      expect(drawer.querySelector('.drawer-header .status')?.textContent).toBe(
-        locale === 'zh-CN' ? '未知' : 'Unknown',
-      );
-      expect(drawer.querySelector('.drawer-header .status')?.classList.contains('gray')).toBe(true);
+      const answer = drawer.querySelector('.pane-answer')!;
+      expect(answer.textContent).toBe(t('job.outcomeUnknown'));
+      // Not knowing how it ended is not a failure: nothing marks it as one.
+      expect(answer.classList.contains('failed')).toBe(false);
       expect(drawer.textContent).toContain(
         t('event.lastSeenEnded', { time: relativeTime(lastSeen) }),
       );
@@ -609,12 +687,11 @@ it('keeps a live job with an optional null end on the live job route', async () 
   const live = { ...data.jobs[0], end: null };
   data = { ...data, jobs: [live] };
   await render('/?demo=true#/jobs?state=running');
-  const row = container.querySelector<HTMLElement>('tr.clickable')!;
-  await act(async () => row.click());
+  await act(async () => rows()[0].click());
   expect(routeParams().get('job')).toBe(live.id);
   expect(routeParams().get('failure')).toBeNull();
   expect(container.querySelector('#detail-title')?.textContent).toBe(live.name);
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(t('common.sampledAt'));
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(t('job.updated'));
 });
 
 it('announces that copying submit flags submitted nothing', async () => {
@@ -623,7 +700,8 @@ it('announces that copying submit flags submitted nothing', async () => {
   await render('/#/plan');
   await act(async () => container.querySelector<HTMLButtonElement>('.plan-submit button')!.click());
   expect(writeText).toHaveBeenCalledOnce();
-  expect(container.textContent).toContain(t('plan.submit.copiedAs', { name: 'bob' }));
+  // One login of the answer's cluster is connected, so there is no one to name.
+  expect(container.textContent).toContain(t('plan.submit.copied', { name: '' }));
   expect(vi.mocked(api).mock.calls.every(([, body]) => body === undefined)).toBe(true);
 });
 
@@ -652,7 +730,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     () => `jobs?group=${data.jobs[0].cluster_id}`,
     'jobs',
     () =>
-      expect(container.querySelector<HTMLSelectElement>('main select.chip')?.value).toBe(
+      expect(container.querySelector<HTMLSelectElement>('main .jobs-find select')?.value).toBe(
         data.jobs[0].cluster_id,
       ),
   ],
@@ -661,7 +739,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     () => `jobs?provider=${data.jobs[0].cluster_id}`,
     'jobs',
     () =>
-      expect(container.querySelector<HTMLSelectElement>('main select.chip')?.value).toBe(
+      expect(container.querySelector<HTMLSelectElement>('main .jobs-find select')?.value).toBe(
         data.jobs[0].cluster_id,
       ),
   ],
@@ -690,7 +768,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
       return `jobs?array=${encodeURIComponent(`${job.cluster_id}:${job.array_id}`)}`;
     },
     'jobs',
-    () => expect(container.querySelector('.array-elements-table')).not.toBeNull(),
+    () => expect(container.querySelector('.job-tasks .item')).not.toBeNull(),
   ],
   ['app event', () => 'activity?event=77', 'activity', () => detailTitle(data.jobs[0].name)],
   [
@@ -708,7 +786,11 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     'activity',
     () => {
       selected(t('activity.filter.failed'));
-      selected(t('activity.range.7d'));
+      expect(
+        container.querySelector<HTMLSelectElement>(
+          `main select[aria-label="${t('activity.range')}"]`,
+        )?.value,
+      ).toBe('7d');
       searchValue('train');
     },
   ],
@@ -746,12 +828,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     'cloud',
     () => selected(t('lowUse.filter', { minutes: data.low_use_settings?.window_minutes ?? 60 })),
   ],
-  [
-    'Cloud use unknown',
-    () => 'cloud?use=unknown',
-    'cloud',
-    () => selected(t('lowUse.unknownFilter')),
-  ],
+  ['Cloud use unknown', () => 'cloud?use=unknown', 'cloud', () => selected(t('cloud.notMeasured'))],
   [
     'Clusters nodes / documented Nodes link',
     () => 'resources?nodes=abnormal',
@@ -773,7 +850,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     'toolbox',
     () => {
       searchValue('example-1');
-      expect(container.querySelectorAll('.tool-tile')).toHaveLength(1);
+      expect(container.querySelectorAll('.installed .item')).toHaveLength(1);
     },
   ],
   [
@@ -783,7 +860,7 @@ const urlFixtures: [string, () => string, string, () => void][] = [
     () => {
       selected(t('toolbox.market'));
       searchValue('example-1');
-      expect(container.querySelectorAll('.tool-tile')).toHaveLength(1);
+      expect(container.querySelectorAll('.market .item')).toHaveLength(1);
     },
   ],
   [
@@ -924,7 +1001,7 @@ it.each([
   ).not.toBeNull();
 });
 
-it.each(['jobs?state=pending', 'cloud?q=box'])(
+it.each(['jobs?state=running', 'cloud?q=box'])(
   'beside navigation stays in the displayed list and preserves history: %s',
   async (route) => {
     const media = window.matchMedia('unused');
@@ -938,13 +1015,15 @@ it.each(['jobs?state=pending', 'cloud?q=box'])(
     ] as unknown as DOMRectList);
     await render(`/?demo=true#/${route}`);
     const rows = [...container.querySelectorAll<HTMLElement>('main [data-detail-key]')];
-    expect(rows).toHaveLength(route.startsWith('jobs') ? 3 : 2);
+    expect(rows).toHaveLength(route.startsWith('jobs') ? 5 : 2);
     // jsdom has no layout/scroll implementation; assert the requested reveal.
     rows.forEach((row) => {
       row.scrollIntoView = vi.fn();
     });
     const shown = rows.map((row) => ({ key: row.dataset.detailKey!, id: row.dataset.detailId! }));
-    if (route.startsWith('jobs')) expect(shown[2].key).toBe('array');
+    // A run is one step, like any other row.
+    if (route.startsWith('jobs'))
+      expect(shown.map((row) => row.key).sort()).toEqual(['array', 'job', 'job', 'job', 'job']);
     await act(async () => rows[0].click());
     await act(async () => {
       await vi.dynamicImportSettled();
@@ -985,3 +1064,79 @@ it.each(['jobs?state=pending', 'cloud?q=box'])(
     expect(document.activeElement).toBe(container.querySelector('main .search input'));
   },
 );
+
+it('steps through the rows History lists, not those folded away in a batch', async () => {
+  const [first, second] = data.recent_failures!;
+  const told = (job: typeof first, id: number): DeckEvent => ({
+    id,
+    type: 'job.failed',
+    at: new Date().toISOString(),
+    source_id: job.source_id,
+    data: { driver: 'slurm', outcome: 'failed', job },
+  });
+  // A batch, closed, and one job of its own.
+  const batch: DeckEvent = {
+    ...told(second, 3),
+    group: {
+      count: 2,
+      ids: [3, 2],
+      events: [told(second, 3), told(second, 2)],
+      names: [{ name: 'sweep', count: 2 }],
+      outcomes: { failed: 2 },
+      first_at: new Date().toISOString(),
+      last_at: new Date().toISOString(),
+    },
+  };
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, ...args) =>
+    path.startsWith('/events') ? [batch, told(first, 1)] : original(path, ...args),
+  );
+  await render('/?demo=true#/activity');
+  await act(async () => vi.dynamicImportSettled());
+  const open = () =>
+    [...container.querySelectorAll<HTMLElement>('main button.activity-job')].filter(
+      (row) => !row.closest('details:not([open])'),
+    );
+  expect(container.querySelectorAll('main button.activity-job')).toHaveLength(3);
+  expect(open()).toHaveLength(1);
+  await act(async () => open()[0].click());
+  await act(async () => vi.dynamicImportSettled());
+  // One row can be seen, so there is nothing to page through.
+  expect(container.querySelector('.stepper')).toBeNull();
+});
+
+it('finds a job by its number as a row writes it', async () => {
+  await render('/?demo=true#/jobs?q=%2348211');
+  expect(rows().map((row) => row.dataset.detailId)).toEqual(['example:cluster-b:48211']);
+  expect(container.querySelector('.item-name small')!.textContent).toMatch(/ · #48211$/);
+});
+
+it('asks History for what no current job answers, and leads there with the search', async () => {
+  const ended = {
+    id: 1,
+    type: 'job.finished',
+    at: '2026-10-19T09:00:00Z',
+    data: { outcome: 'failed', job: { id: 'example:cluster-a:47984', name: 'vision / baseline' } },
+  };
+  let late = () => {};
+  const base = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, ...rest) => {
+    if (!path.startsWith('/events')) return base(path, ...rest);
+    if (path.includes('q=47984&')) return [ended];
+    // The answer for what was typed first comes after the next word.
+    if (path.includes('q=first&')) return new Promise((done) => (late = () => done([ended])));
+    return [];
+  });
+  await render('/?demo=true#/jobs?q=first');
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  const search = container.querySelector<HTMLInputElement>('main .search input')!;
+  const empty = () => container.querySelector('main .empty')!;
+  await input(search, 'second');
+  await act(async () => late());
+  expect(empty().textContent).not.toContain(t('jobs.search.showHistory'));
+  await input(search, '#47984');
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  const link = empty().querySelector('a')!;
+  expect(link.textContent).toBe(t('jobs.search.showHistory'));
+  expect(link.getAttribute('href')).toBe('#/activity?range=30d&q=47984');
+});

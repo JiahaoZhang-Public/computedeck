@@ -14,11 +14,3 @@ export function focusReadingTarget(
   if (!target.matches('button, input, a[href], [tabindex]')) target.tabIndex = -1;
   target.focus({ preventScroll });
 }
-export function dismissErrorRow(button: HTMLElement, remove: () => void) {
-  const row = button.parentElement!;
-  if (row.contains(document.activeElement)) {
-    const next = row.nextElementSibling?.querySelector<HTMLElement>('button');
-    focusReadingTarget(next);
-  }
-  remove();
-}

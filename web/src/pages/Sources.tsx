@@ -1,215 +1,305 @@
-import { ClockText } from '../data/ClockText';
 import { useEffect } from 'react';
-import type { Source } from '../types';
-import type { Group } from '../groups';
-import { instanceGroupKey } from '../groups';
-import { localized, t } from '../i18n';
-import { driverInfo, fieldValue, primaryField } from '../drivers';
+import {
+  connectionItems,
+  machineState,
+  shutMachines,
+  standing,
+  toFixText,
+  alarm,
+  stateName,
+  stateOf,
+  type Standing,
+  type State,
+} from '../standing';
+import { ClockText } from '../data/ClockText';
 import { relativeTime } from '../domain';
-import { sourceState, statusRank, statusTone } from '../labels';
-import { routeHash } from '../routes';
-import { Empty, Panel, Status } from '../ui';
-import { SortHeader, useSort } from '../ui/SortHeader';
+import { instanceGroupKey, type Group } from '../groups';
+import { errorText, t } from '../i18n';
+import { marksYou } from '../jobFacts';
+import { causeText, connectionName, shutText, stillCosts } from '../sourceHelp';
+import type { Source } from '../types';
+import { Panel } from '../ui';
+import { joined } from './JobRows';
+import { TurnOn } from './machineParts';
+import { useRouteParam } from '../useRouteParam';
 import type { Ctx } from './shared';
+import { NotConnected } from './SetupGuide';
 import { RoutesPanel } from './RoutesPanel';
+import '../ui/board.css';
+import './sources.css';
 
-/**
- * One row a source: what it is, how it is reached and its state. What it reads, its errors and
- * its actions are in the pane the row opens.
- */
-function SourceRow({
-  source,
-  group,
-  routeColumn,
-  ctx,
-}: {
-  source: Source;
-  group: Group;
-  routeColumn: boolean;
-  ctx: Ctx;
-}) {
-  const info = driverInfo(ctx.drivers, source.driver, group.kind);
-  const primary = primaryField(info);
-  const reference = primary ? fieldValue(source, primary.key) : '';
-  // A cluster login is its username at an SSH host; an API account is its key reference.
-  const connection = [
-    reference,
-    primary?.key !== 'ssh_alias' && info.fields.some((field) => field.key === 'ssh_alias')
-      ? source.ssh_alias
-      : '',
-  ]
-    .filter(Boolean)
-    .join('@');
-  const name = group.kind === 'cluster' ? group.label : source.name;
-  const route = ctx.nodes.find((item) => item.id === source.node);
+/** How a connection signs in; its own name stands in the column before. */
+function loginOf(source: Source, sources: Source[]) {
+  const { username, options = {} } = source;
+  if (username)
+    return marksYou(username, source.cluster_id, sources)
+      ? t('connections.you', { name: username })
+      : username;
+  if (source.credential) return t('connections.apiKey');
+  // The AWS CLI signs in with its own profile.
+  if (source.driver === 'aws-ec2')
+    return t('connections.awsProfile', { name: options.profile || 'default' });
+  return source.ssh_alias || '—';
+}
+
+/** Errors lead, then what has only gone quiet. */
+const rank = (source: Source) => (source.error ? 0 : source.stale ? 1 : 2);
+
+type Entry = { source: Source; group: Group; standing: Standing };
+
+/** A connection that needs its reader: whose it is, why, and the one way to deal with it. */
+function Problem({ entry: { source }, ctx }: { entry: Entry; ctx: Ctx }) {
+  const name = connectionName(source, ctx.groups);
+  const login = name.includes(source.username) ? '' : source.username;
   return (
-    <tr
-      className="clickable"
-      tabIndex={0}
-      aria-label={t('attention.diagnosis', { name: reference ? `${name} · ${reference}` : name })}
-      onClick={() => ctx.diagnose(source)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' && event.target === event.currentTarget) ctx.diagnose(source);
-      }}
-    >
-      <td>
-        <strong>{name}</strong>
-      </td>
-      <td className="col-mid panel-hide phone-hide" data-label={t('sources.col.type')}>
-        {localized(info.label)}
-      </td>
-      <td className="mono" data-label={t('sources.col.connection')}>
-        {connection || '—'}
-      </td>
-      {routeColumn && (
-        <td
-          className={`col-low panel-hide ${source.node ? '' : 'no-value'}`}
-          data-label={t('sources.col.route')}
-        >
-          {source.node ? (route?.name ?? source.node) : '—'}
-        </td>
+    <li>
+      <i className={alarm(stateOf(source))} aria-hidden="true" />
+      <ClockText>
+        {() => (
+          <p>
+            <strong>{causeText(source, name, ctx.nodes)}</strong>
+            <span className="meta">
+              {joined([
+                login,
+                // A silent one already says how long in its sentence.
+                !source.error && source.stale
+                  ? ''
+                  : source.last_success
+                    ? t('connections.lastUpdate', { age: relativeTime(source.last_success) })
+                    : t('time.never'),
+              ])}
+            </span>
+          </p>
+        )}
+      </ClockText>
+      <button
+        type="button"
+        className="button"
+        aria-label={t('connections.fixNamed', { name })}
+        tabIndex={0}
+        data-detail-key="source"
+        data-detail-id={source.id}
+        onClick={() => ctx.diagnose(source)}
+      >
+        {t('connections.fix')}
+      </button>
+    </li>
+  );
+}
+
+/** What a row says of its last reading: the state where it is not as it should be, and the age. */
+function Read({ state, at }: { state: State; at: string | null | undefined }) {
+  const tone = alarm(state);
+  return (
+    <small>
+      {/* The column names are for the eye; a row says its own to a screen reader. */}
+      <span className="sr-only">{t('connections.read')} </span>
+      {/* A narrow row has each on a line of its own, without the dots. */}
+      {state !== 'ok' && (
+        <span className={`read-state ${tone ? `${tone}-text` : ''}`}>{stateName(state)}</span>
       )}
-      <td className="num" data-label={t('clusters.col.lastSuccess')}>
-        <ClockText>{() => relativeTime(source.last_success)}</ClockText>
-      </td>
-      <td data-label={t('clusters.col.state')}>
-        <Status state={sourceState(source)} />
-      </td>
-    </tr>
+      {state !== 'ok' && at && <span className="read-dot"> · </span>}
+      {at && (
+        <span className="nowrap">
+          <ClockText>{() => relativeTime(at)}</ClockText>
+        </span>
+      )}
+    </small>
   );
 }
 
 /** The one place where sources are added, checked and changed. */
 export function SourcesPage({ ctx }: { ctx: Ctx }) {
   const { groups, data } = ctx;
-  const collected = groups.filter((group) => group.sources.length);
+  const [route] = useRouteParam('route');
+  const [reading] = useRouteParam('source');
+  const [repairing] = useRouteParam('repair');
+  const [instance] = useRouteParam('instance');
+  // The row whose panel stands beside the list.
+  const opened = reading || repairing || instance;
+  const rowClass = (id: string, first: boolean) =>
+    [first && 'first', id === opened && 'selected'].filter(Boolean).join(' ') || undefined;
+  const entries: Entry[] = groups.flatMap((group) =>
+    group.sources.map((source) => ({ source, group, standing: standing(ctx.attention, source) })),
+  );
+  const broken = entries
+    .filter((entry) => entry.standing === 'broken')
+    .sort((a, b) => rank(a.source) - rank(b.source));
+  const hidden = [
+    ...entries
+      .filter((entry) => entry.standing === 'hidden')
+      .flatMap(({ source }) => [connectionItems(ctx.attention, source)]),
+    ...ctx.attention
+      .filter((item) => item.kind === 'instance_ssh_failed' && item.muted)
+      .map((item) => [item]),
+  ];
+  const showHidden = async () => {
+    const items = hidden.flat();
+    try {
+      for (const item of items) await ctx.muteAttention(item, 'clear');
+    } catch (reason) {
+      ctx.notify(errorText(reason, 'error.save'), 'error');
+    }
+  };
   const manual = groups.filter((group) => !group.sources.length);
-  const selected =
-    ctx.group === 'all' ? undefined : groups.find((group) => group.key === ctx.group);
-  const targetId = selected
-    ? selected.sources.length
-      ? `source-group:${selected.key}`
-      : 'source-manual'
-    : null;
+  const byHand = data.instances.filter((item) => item.manual);
+  // A machine that SSH cannot enter is put right like a login, so it is counted with them.
+  const machines = shutMachines(ctx.attention, data.instances);
+  const toFix = broken.length + machines.length;
+  const selected = ctx.group === 'all' ? '' : ctx.group;
   useEffect(() => {
-    if (targetId) document.getElementById(targetId)?.scrollIntoView({ block: 'start' });
-  }, [ctx.group, targetId]);
-  const sort = useSort<{ source: Source; group: Group }>('sort', {
-    name: ({ source, group }) => (group.kind === 'cluster' ? group.label : source.name),
-    type: ({ source, group }) =>
-      localized(driverInfo(ctx.drivers, source.driver, group.kind).label),
-    route: ({ source }) =>
-      source.node && (ctx.nodes.find((item) => item.id === source.node)?.name ?? source.node),
-    success: ({ source }) => Date.parse(source.last_success ?? ''),
-    state: ({ source }) => statusRank(sourceState(source)),
-  });
-  if (!collected.length && !manual.length)
+    if (selected)
+      document.getElementById(`source-group:${selected}`)?.scrollIntoView({ block: 'start' });
+  }, [selected]);
+  const routes = (ctx.nodes.length > 0 || !!route) && (
+    <RoutesPanel ctx={ctx} onChange={ctx.reload} />
+  );
+  if (!entries.length && !manual.length)
     return (
-      <>
-        <Panel>
-          <Empty
-            title={t('settings.noSources')}
-            action={
-              ctx.demo || ctx.readOnly ? undefined : (
-                <button className="button" onClick={() => ctx.configure()}>
-                  {t('source.add')}
-                </button>
-              )
-            }
-          />
-        </Panel>
-        <RoutesPanel ctx={ctx} onChange={ctx.reload} />
-      </>
+      <div className="connections">
+        <NotConnected
+          ctx={ctx}
+          need="any"
+          title={t('health.noSourcesConnected')}
+          text={t('setup.none.sources')}
+        />
+        {routes}
+      </div>
     );
-  // Until a column is chosen, problems lead: failed, then in need of a look, then the rest.
-  const trouble = (source: Source) =>
-    ['red', 'amber', 'green', 'gray'].indexOf(statusTone(sourceState(source)));
-  const worst = (group: Group) => Math.min(...group.sources.map(trouble));
-  const routeColumn = collected.some((group) => group.sources.some((source) => source.node));
-  const row = (source: Source, group: Group) => (
-    <SourceRow key={source.id} source={source} group={group} routeColumn={routeColumn} ctx={ctx} />
+  const lead = toFix
+    ? toFixText(broken.length, machines.length)
+    : hidden.length
+      ? t('connections.hiddenProblems', { count: hidden.length })
+      : entries.some((entry) => entry.standing === 'retrying') ||
+          // Not "everything is connected" of a machine that was never tried.
+          (entries.length > 0 && byHand.some(machineState))
+        ? t('connections.nothingNeeded')
+        : !entries.length
+          ? t('connections.machinesOnly')
+          : entries.every((entry) => entry.standing === 'paused')
+            ? t('connections.allPaused')
+            : entries.some((entry) => entry.standing === 'new')
+              ? t('status.configured')
+              : t('connections.allConnected');
+  const head = (
+    <div className="connections-lead">
+      <h2 className="figure">{lead}</h2>
+      <TurnOn several ctx={ctx} items={byHand} />
+      {!toFix && hidden.length > 0 && (
+        <button type="button" className="button" onClick={() => void showHidden()}>
+          {t('attention.unmute')}
+        </button>
+      )}
+    </div>
   );
   return (
-    <>
-      {collected.length > 0 && (
+    <div className="connections">
+      {toFix > 0 && (
         <Panel>
-          <div className="table-wrap">
-            <table className="table stack-on-phone meta-on-phone">
-              <thead>
-                <tr>
-                  <SortHeader sort={sort} column="name">
-                    {t('sources.col.name')}
-                  </SortHeader>
-                  <SortHeader sort={sort} column="type" className="col-mid panel-hide phone-hide">
-                    {t('sources.col.type')}
-                  </SortHeader>
-                  <th>{t('sources.col.connection')}</th>
-                  {routeColumn && (
-                    <SortHeader sort={sort} column="route" className="col-low panel-hide">
-                      {t('sources.col.route')}
-                    </SortHeader>
-                  )}
-                  <SortHeader sort={sort} column="success" first="desc" className="num">
-                    {t('clusters.col.lastSuccess')}
-                  </SortHeader>
-                  <SortHeader sort={sort} column="state">
-                    {t('clusters.col.state')}
-                  </SortHeader>
-                </tr>
-              </thead>
-              {sort.current ? (
-                // A sorted list is one body: its order runs across clusters and clouds.
-                <tbody>
-                  {sort
-                    .rows(
-                      collected.flatMap((group) =>
-                        group.sources.map((source) => ({ source, group })),
-                      ),
-                    )
-                    .map(({ source, group }) => row(source, group))}
-                </tbody>
-              ) : (
-                // A body a group: a link to one cluster or cloud scrolls to its rows.
-                [...collected]
-                  .sort((a, b) => worst(a) - worst(b))
-                  .map((group) => (
-                    <tbody
-                      key={group.key}
-                      id={`source-group:${group.key}`}
-                      className="source-group"
-                    >
-                      {[...group.sources]
-                        .sort((a, b) => trouble(a) - trouble(b))
-                        .map((source) => row(source, group))}
-                    </tbody>
-                  ))
-              )}
-            </table>
-          </div>
-        </Panel>
-      )}
-      {manual.length > 0 && (
-        <Panel id="source-manual" className="source-group" title={t('sources.manual')}>
-          <ul className="rows">
-            {manual.map((group) => (
-              <li key={group.key}>
-                <strong className="grow">{group.label}</strong>
-                <span className="muted">
-                  {t('overview.instances', {
-                    count: data.instances.filter(
-                      (item) => instanceGroupKey(item, data.sources) === group.key,
-                    ).length,
-                  })}
-                </span>
-                <a className="link" href={routeHash('cloud', group.key)}>
-                  {t('sources.manage')}
-                </a>
+          {head}
+          <ul className="problems" data-detail-list>
+            {broken.map((entry) => (
+              <Problem key={entry.source.id} entry={entry} ctx={ctx} />
+            ))}
+            {machines.map((machine) => (
+              <li key={machine.id}>
+                <i className="red" aria-hidden="true" />
+                <p>
+                  <strong>{shutText(machine.name, machine.ssh_error)}</strong>
+                  <span className="meta">{joined([stillCosts(machine), machine.platform])}</span>
+                </p>
+                <button
+                  type="button"
+                  className="button"
+                  aria-label={t('connections.fixNamed', { name: machine.name })}
+                  data-detail-key="instance"
+                  data-detail-id={machine.id}
+                  onClick={() => ctx.openInstance(machine)}
+                >
+                  {t('connections.fix')}
+                </button>
               </li>
             ))}
           </ul>
         </Panel>
       )}
-      <RoutesPanel ctx={ctx} onChange={ctx.reload} />
-    </>
+      {/* Every connection, also those above: a list without them reads as if they were gone. */}
+      {(entries.length > 0 || manual.length > 0) && (
+        <Panel>
+          {!toFix && head}
+          <div className="logins-head meta" aria-hidden="true">
+            <span>{t('connection.path')}</span>
+            <span>{t('connections.login')}</span>
+            <span>{t('connections.read')}</span>
+          </div>
+          <ul className="logins" data-detail-list>
+            {entries.map((entry, index) => {
+              const { source, group } = entry;
+              // A cluster is named once; its further logins stand under the name, and an
+              // account of a platform's by its own.
+              const first = entries[index - 1]?.group !== group;
+              const name = source.username ? group.label : source.name;
+              const named = first || name !== group.label;
+              return (
+                <li
+                  key={source.id}
+                  className={rowClass(source.id, named)}
+                  id={first ? `source-group:${group.key}` : undefined}
+                >
+                  <button
+                    type="button"
+                    tabIndex={0}
+                    data-detail-key="source"
+                    data-detail-id={source.id}
+                    onClick={() => ctx.diagnose(source)}
+                  >
+                    <strong className={named ? undefined : 'sr-only'}>{name}</strong>
+                    <span>
+                      <span className="sr-only">{t('connections.login')} </span>
+                      <span>
+                        {joined([
+                          loginOf(source, data.sources),
+                          entry.standing === 'hidden' && (
+                            <span className="meta">{t('connections.hidden')}</span>
+                          ),
+                        ])}
+                      </span>
+                    </span>
+                    <Read state={stateOf(source)} at={source.last_success} />
+                  </button>
+                </li>
+              );
+            })}
+            {manual.map((group) =>
+              data.instances
+                .filter((item) => instanceGroupKey(item, data.sources) === group.key)
+                .map((item, index) => (
+                  <li
+                    key={item.id}
+                    className={rowClass(item.id, true)}
+                    id={index ? undefined : `source-group:${group.key}`}
+                  >
+                    <button
+                      type="button"
+                      tabIndex={0}
+                      data-detail-key="instance"
+                      data-detail-id={item.id}
+                      onClick={() => ctx.openInstance(item)}
+                    >
+                      <strong>{item.name}</strong>
+                      <span>
+                        <span className="sr-only">{t('connections.login')} </span>
+                        <span>{joined([t('connections.byHand'), group.label])}</span>
+                      </span>
+                      <Read state={machineState(item) ?? 'ok'} at={item.observed_at} />
+                    </button>
+                  </li>
+                )),
+            )}
+          </ul>
+        </Panel>
+      )}
+      {routes}
+    </div>
   );
 }

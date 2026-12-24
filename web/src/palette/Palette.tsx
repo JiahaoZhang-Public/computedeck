@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
 import { Search } from 'lucide-react';
 import { t } from '../i18n';
+import { useJobViews } from '../jobViews';
 import { useLayer } from '../layers/stack';
-import { allJobsRow, paletteItems } from './items';
+import { recordStart, useEndedJobs } from '../record';
+import { allJobsRow, endedItems, paletteItems, requestRow } from './items';
 import type { PaletteHost, PaletteItem } from './items';
-import { highlight } from './match';
+import { highlight, matchText } from './match';
 import { readRecent, rememberRecent, searchItems } from './search';
 
 /**
@@ -38,24 +40,63 @@ export function Palette({
     },
     [typedRef, setQuery],
   );
+  const { views } = useJobViews(host.ctx);
   const [active, setActive] = useState(0);
   const [recent] = useState(readRecent);
   const list = useRef<HTMLDivElement>(null);
   // The palette is short-lived: what it offers is fixed when it opens.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const items = useMemo(() => paletteItems(host), []);
-  const groups = useMemo(
-    () => searchItems(items, query, recent, (query) => allJobsRow(host, query)),
+  const items = useMemo(() => paletteItems(host, views), []);
+  const shortcuts = items.find((item) => item.id === 'action:shortcuts');
+  const found = useMemo(
+    () =>
+      searchItems(
+        items,
+        query,
+        recent,
+        (query) => allJobsRow(host, query),
+        (query) => requestRow(host, query),
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [items, query, recent],
   );
+  const record = useEndedJobs(query, host.ctx.demo);
+  // What History holds arrives later, and is put under what there is.
+  const groups = useMemo(() => {
+    const ended = endedItems(host, record.events, query).map((item) => ({
+      item,
+      ranges: matchText(query, item.label)?.ranges ?? [],
+    }));
+    return ended.length ? [...found, { group: 'ended' as const, results: ended }] : found;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found, record.events]);
   const rows = groups.flatMap((group) => group.results);
   const position = Math.min(active, rows.length - 1);
   const current = rows[position];
 
+  // The list ends under a whole row, never through one or under a heading with nothing to it.
+  useLayoutEffect(() => {
+    const fit = () => {
+      const box = list.current!;
+      box.style.maxHeight = '';
+      if (box.scrollHeight <= box.clientHeight) return;
+      const end = [...box.querySelectorAll<HTMLElement>('[role="option"]')]
+        .map((row) => row.offsetTop + row.offsetHeight)
+        .filter((bottom) => bottom <= box.clientHeight)
+        .pop();
+      if (end) box.style.maxHeight = `${end}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [groups]);
+  // A new list starts at its first heading: scroll snapping would otherwise follow the old row.
+  useLayoutEffect(() => {
+    list.current!.scrollTop = 0;
+  }, [found]);
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [active, query]);
+  }, [active, groups]);
   // Back leaves the palette, as it leaves any other sheet.
   useEffect(() => {
     window.addEventListener('popstate', close);
@@ -67,7 +108,8 @@ export function Palette({
   }, [close]);
 
   const run = (item: PaletteItem) => {
-    rememberRecent(item.id);
+    // An ended job is asked for anew each time, so it is not among the recent choices.
+    if (item.group !== 'ended') rememberRecent(item.id);
     close();
     item.run();
   };
@@ -78,6 +120,14 @@ export function Palette({
   const starts = groups.map((_, at) =>
     groups.slice(0, at).reduce((sum, group) => sum + group.results.length, 0),
   );
+  const since = recordStart(host.ctx.data?.record_since);
+  const nothing = record.asking
+    ? [t('search.looking')]
+    : [
+        t('palette.empty', { query }),
+        record.none && since && t('search.notInHistory', { date: since }),
+        record.failed && t('activity.error'),
+      ].filter(Boolean);
   return (
     <dialog
       ref={ref as Ref<HTMLDialogElement>}
@@ -113,6 +163,8 @@ export function Palette({
             else if (event.key === 'Home' && !query) move(0);
             else if (event.key === 'End' && !query) move(rows.length - 1);
             else if (event.key === 'Enter' && current) run(current.item);
+            // The key named at the foot works here too, until something is typed.
+            else if (event.key === '?' && !query && shortcuts) run(shortcuts);
             else return;
             event.preventDefault();
           }}
@@ -156,7 +208,12 @@ export function Palette({
                       part.hit ? <mark key={key}>{part.text}</mark> : part.text,
                     )}
                   </span>
-                  {item.meta && <span className="palette-meta">{item.meta}</span>}
+                  {item.meta && (
+                    <span className="palette-meta">
+                      {item.tone && <i className={`dot ${item.tone}`} aria-hidden="true" />}{' '}
+                      {item.meta}
+                    </span>
+                  )}
                   {item.keys && (
                     <span className="palette-keys" aria-hidden="true">
                       {item.keys.map((key) => (
@@ -169,10 +226,16 @@ export function Palette({
             })}
           </div>
         ))}
-        {!rows.length && <p className="palette-empty">{t('palette.empty', { query })}</p>}
+        {!rows.length && (
+          <p className="meta palette-empty">
+            {nothing.map((line, at) => (
+              <span key={at}>{line}</span>
+            ))}
+          </p>
+        )}
       </div>
       <p className="sr-only" role="status">
-        {query && t('palette.count', { count: rows.length })}
+        {query && (rows.length ? t('palette.count', { count: rows.length }) : nothing.join(' '))}
       </p>
       <footer className="palette-foot" aria-hidden="true">
         <span>

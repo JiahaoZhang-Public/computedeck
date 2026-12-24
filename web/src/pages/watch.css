@@ -1,0 +1,17 @@
+/* The places "Tell me when it ends" can send to, under their question. */
+.watch-where {
+  display: grid;
+  min-width: 14rem;
+}
+.watch-where strong {
+  padding: 4px 12px;
+}
+.watch-where button {
+  display: grid;
+  padding: 6px 12px;
+  text-align: start;
+}
+.watch-where button:hover,
+.watch-where button:focus-visible {
+  background: var(--bg-hover);
+}

@@ -3,7 +3,8 @@ import { t } from './i18n';
 
 export type CopyKind = 'command' | 'link' | 'text';
 export type CopyOptions = { kind?: CopyKind; message?: string };
-export type Copy = (text: string, options?: CopyOptions) => Promise<void>;
+/** Resolves false where the text could not be copied; the message has already said so. */
+export type Copy = (text: string, options?: CopyOptions) => Promise<boolean | void>;
 
 /**
  * The Clipboard API exists only on https and localhost. A service opened over plain http from
@@ -41,8 +42,10 @@ export function createCopy(
     try {
       await write(example && kind === 'command' ? `${text}\n# example data` : text);
       notify(message ?? t('display.copied'));
+      return true;
     } catch {
       notify(t('toast.clipboard'), 'error');
+      return false;
     }
   };
 }

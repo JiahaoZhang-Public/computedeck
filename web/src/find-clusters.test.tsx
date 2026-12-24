@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import { FindClusters } from './FindClusters';
 import { setLocale, t } from './i18n';
+import { FocusView } from './layers/Surface';
 import { SetupGuide } from './pages/SetupGuide';
 import { onSourcesAdded } from './sourceActions';
 import { loadSshHosts } from './sshHosts';
@@ -48,6 +49,7 @@ const choices = {
     host('gpu-box'),
     host('old'),
     host('github.com', { code_host: true }),
+    host('web-server'),
   ],
   cloud: [],
 };
@@ -58,7 +60,7 @@ const found = [
     driver: null,
     cause: 'authentication',
     advice: { en: 'Check the key.', 'zh-CN': '检查密钥。' },
-    detail: 'Permission denied (publickey).',
+    detail: 'Permission denied (publickey,password).',
   }),
   row('gpu-box', { driver: 'ssh', username: '', gpus: [{ name: 'RTX 4090', count: 4 }] }),
 ];
@@ -96,13 +98,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const show = (onClose = vi.fn()) =>
+const show = (onClose = vi.fn(), sources: object[] = []) =>
   act(async () =>
     root.render(
       <FindClusters
         demo={false}
         where="this computer"
-        sources={[{ ssh_alias: 'old' } as never]}
+        sources={[{ ssh_alias: 'old' }, ...sources] as never}
         onClose={onClose}
       />,
     ),
@@ -116,13 +118,15 @@ const primary = () => container.querySelector<HTMLButtonElement>('button.primary
 const submit = () => act(async () => container.querySelector('form')!.requestSubmit());
 const posts = () => vi.mocked(api).mock.calls.filter((call) => call[1] !== undefined);
 
-it('connects nowhere until asked, and leaves Git servers and added hosts unticked', async () => {
+it('connects nowhere until asked, and leaves what is plainly no cluster unticked', async () => {
   await show();
   expect(posts()).toEqual([]);
-  expect(['cluster-a', 'down', 'gpu-box', 'old', 'github.com'].map((a) => box(a).checked)).toEqual([
+  const aliases = ['cluster-a', 'down', 'gpu-box', 'old', 'github.com', 'web-server'];
+  expect(aliases.map((alias) => box(alias).checked)).toEqual([
     true,
     true,
     true,
+    false,
     false,
     false,
   ]);
@@ -140,9 +144,14 @@ it('looks once, says what each host is and adds them with one click', async () =
   const text = container.textContent!;
   expect(text).toContain('Slurm · orion · alice');
   expect(text).toContain('GPU machine · 4 × RTX 4090');
-  expect(text).toContain(t('find.cause.authentication'));
+  // A host that failed says what happened and exactly what to do.
+  expect(text).toContain(t('find.cause.authentication', { alias: 'down' }));
+  expect(text).toContain(t('find.fix.authentication'));
+  expect([...container.querySelectorAll('code')].map((code) => code.textContent)).toContain(
+    'ssh-copy-id down',
+  );
   expect(text).toContain('Check the key.');
-  expect(text).toContain('Permission denied (publickey).');
+  expect(text).toContain('Permission denied (publickey,password).');
   expect(box('down').disabled).toBe(true);
   expect(document.activeElement).toBe(primary());
   expect(primary().textContent).toBe(t('find.add', { count: 2 }));
@@ -173,8 +182,58 @@ it('looks once, says what each host is and adds them with one click', async () =
     },
   ]);
   expect(added).toHaveBeenCalledWith(['orion-alice', 'gpu-box-ssh']);
-  expect(close).toHaveBeenCalled();
+  // The host that failed keeps the dialog open; what was added says so on its own row.
+  expect(close).not.toHaveBeenCalled();
+  expect(container.textContent!.split(t('find.added.reading'))).toHaveLength(3);
+  // It is done; another try at the host that failed is there, not in blue.
+  expect(primary().textContent).toBe(t('common.done'));
+  await submit();
+  expect(posts().at(-1)![1]).toEqual({ aliases: ['down'] });
   off();
+});
+
+it('says on the row what the first reading of an added connection found', async () => {
+  await show();
+  await submit();
+  await submit();
+  await show(vi.fn(), [
+    { id: 'orion-alice', name: 'orion', status: 'ok', last_attempt: 'x', last_success: 'x' },
+    {
+      id: 'gpu-box-ssh',
+      name: 'gpu-box',
+      status: 'error',
+      last_attempt: 'x',
+      error: { code: 'ssh_timeout' },
+    },
+  ]);
+  expect(container.textContent).toContain(t('find.added.read'));
+  expect(container.textContent).toContain(
+    t('find.added.failed', { reason: t('source.cause.timeout', { name: 'gpu-box' }) }),
+  );
+});
+
+it('says at the name what to do about a name already in use', async () => {
+  bulk = {
+    created: [{ id: 'gpu-box-ssh' }],
+    failed: [{ index: 0, error: { code: 'source_exists' } }],
+  };
+  await show();
+  await submit();
+  await submit();
+  const name = container.querySelector<HTMLInputElement>(
+    `[aria-label="${t('find.nameFor', { alias: 'cluster-a' })}"]`,
+  )!;
+  expect(name.getAttribute('aria-invalid')).toBe('true');
+  expect(container.querySelector('[role=alert]')!.textContent).toBe(t('find.nameTaken'));
+});
+
+it('closes once every host that was looked at is connected', async () => {
+  const close = vi.fn();
+  await show(close);
+  await act(async () => box('down').click());
+  await submit();
+  await submit();
+  expect(close).toHaveBeenCalled();
 });
 
 it('stays open and names the source that could not be added', async () => {
@@ -187,7 +246,7 @@ it('stays open and names the source that could not be added', async () => {
   await submit();
   await submit();
   expect(close).not.toHaveBeenCalled();
-  expect(container.textContent).toContain(t('msg.source_exists'));
+  expect(container.textContent).toContain(t('find.nameTaken'));
   // Only the one that failed is still offered.
   expect(primary().textContent).toBe(t('find.add', { count: 1 }));
 });
@@ -243,4 +302,103 @@ it.each([
     await act(async () => button.click());
     expect(configure).toHaveBeenCalledWith(undefined, { driver: 'find' });
   }
+});
+
+it('shows the key to send where the server takes only keys', async () => {
+  const down = found[1] as { detail?: string };
+  const before = down.detail;
+  down.detail = 'Permission denied (publickey).';
+  await show();
+  await submit();
+  down.detail = before;
+  // What to do and what ssh said, a line each: run together they read as one word.
+  expect([...container.querySelectorAll('details p')].map((line) => line.textContent)).toEqual([
+    'Check the key.',
+    'Permission denied (publickey).',
+  ]);
+  expect(container.textContent).toContain(t('help.sendKey'));
+  expect(container.querySelector('.command code')!.textContent).toBe('cat ~/.ssh/*.pub');
+  expect(container.textContent).not.toContain('ssh-copy-id');
+});
+
+it('says at the field that a command cannot be read, and looks at nothing until it can', async () => {
+  await show();
+  const field = container.querySelector<HTMLInputElement>('.find-other input')!;
+  const type = (value: string, inputType = 'insertText') =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+    });
+  const said = () => container.querySelector('.find-other')!.textContent;
+  // Pasted, it is whole and judged at once; typed, on leaving the field.
+  await type('ssh -o Port=2222 alice@login.example.org', 'insertFromPaste');
+  expect(said()).toContain(t('sshAddress.options'));
+  await type('alice@');
+  expect(said()).not.toContain(t('find.other.unread'));
+  await act(async () => field.focus());
+  await act(async () => field.blur());
+  expect(said()).toContain(t('find.other.unread'));
+  await type('alice @');
+  await act(async () => {
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  expect(container.querySelector('.find-other')!.textContent).toContain(t('find.other.unread'));
+  expect(container.querySelector<HTMLDetailsElement>('.find-other')!.open).toBe(true);
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(document.activeElement).toBe(field);
+  // The ticked hosts wait for it too: what was typed is not left behind in silence.
+  await submit();
+  expect(posts()).toEqual([]);
+  // A login that reads well but is in no list yet waits as well.
+  await type('ssh erin@login.example.org');
+  const seen = vi.fn();
+  field.scrollIntoView = seen;
+  await submit();
+  // The field may stand far above the button, out of sight.
+  expect(seen).toHaveBeenCalled();
+  expect(container.querySelector('.find-other')!.textContent).toContain(t('find.other.waiting'));
+  expect(posts()).toEqual([]);
+  await type('ssh cluster-a');
+  expect(container.textContent).not.toContain(t('find.other.unread'));
+  expect(container.textContent).not.toContain(t('find.other.waiting'));
+  await submit();
+  expect(posts()).not.toEqual([]);
+});
+
+it('still asks about a name after Back and another look', async () => {
+  const close = vi.fn();
+  await act(async () =>
+    root.render(
+      <FocusView labelledBy="modal-title" close={close}>
+        <FindClusters demo={false} where="this computer" sources={[]} onClose={close} />
+      </FocusView>,
+    ),
+  );
+  const escape = (target: Element) =>
+    act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+  const press = (text: string) =>
+    act(async () =>
+      [...container.querySelectorAll('button')].find((item) => item.textContent === text)!.click(),
+    );
+  await submit();
+  const name = container.querySelector<HTMLInputElement>(
+    `[aria-label="${t('find.nameFor', { alias: 'cluster-a' })}"]`,
+  )!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Ours');
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await press(t('common.back'));
+  // The button that was pressed is gone, and the focus with it.
+  await escape(document.body);
+  expect(container.textContent).toContain(t('form.discard'));
+  await press(t('form.keep'));
+  await submit();
+  await escape(primary());
+  expect(container.textContent).toContain(t('form.discard'));
+  expect(close).not.toHaveBeenCalled();
 });

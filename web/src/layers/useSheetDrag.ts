@@ -33,7 +33,6 @@ export function useSheetDrag(
       if (
         !event.isPrimary ||
         event.button !== 0 ||
-        sheet.scrollTop > 0 ||
         !window.matchMedia(phoneMedia).matches ||
         !target.closest(handle) ||
         target.closest(controls)

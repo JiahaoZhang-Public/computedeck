@@ -7,7 +7,7 @@ import {
   useSourceInFlight,
   onSourcesAdded,
 } from './sourceActions';
-import { dismissErrorRow, focusReadingTarget } from './layers/focus';
+import { focusReadingTarget } from './layers/focus';
 import { holdScroll } from './focusPlace';
 import { CopyContext, createCopy } from './copy';
 import { routeParams, setRouteParams } from './useRouteParam';
@@ -24,8 +24,6 @@ import { transitions } from './data/transitions';
 import { LocaleGate } from './app/LocaleGate';
 import { Frame } from './app/Frame';
 import { lazyView } from './app/lazyView';
-import { StatusLabel } from './ui/Status';
-import { Time } from './ui/Time';
 import { Toasts } from './layers/Toasts';
 import type { Toast, ToastAction } from './layers/Toasts';
 import { hasLayer } from './layers/stack';
@@ -38,12 +36,13 @@ import {
   openRowInTab,
 } from './layers/routes';
 import type { Modal, Detail } from './app/Layers';
-import { Routes } from './app/Routes';
+import { MissingPage, Routes } from './app/Routes';
 import { Loading } from './app/LoadState';
 import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -57,14 +56,15 @@ import type {
   DeckEvent,
   DriverInfo,
   Health,
+  Instance,
   Settings,
   Source,
   SSHConfig,
   Tool,
 } from './types';
-import { arrayLabel, listedJobs, uniqueJobs } from './domain';
+import { clusterNodes, inRun, listedJobs, runKey, uniqueJobs } from './domain';
 import { clientSSHConfig } from './connections';
-import { eventJob } from './events';
+import { eventJob } from './eventJob';
 import { api } from './api';
 import { groupsOf } from './groups';
 import {
@@ -80,9 +80,24 @@ import {
   t,
 } from './i18n';
 import type { Locale } from './i18n';
-import { canonicalHash, corePages, readOnlyView, readRoute, routeHash, useHash } from './routes';
+import {
+  canonicalHash,
+  corePages,
+  missingPage,
+  readOnlyView,
+  readRoute,
+  routeHash,
+  useHash,
+} from './routes';
 import type { Filter, Page } from './routes';
-import { activePlugins, buildTimePlugins, loadBundles, pagesOf, useWebPlugins } from './plugins';
+import {
+  activePlugins,
+  buildTimePlugins,
+  loadBundles,
+  pagesOf,
+  useBundlesSettled,
+  useWebPlugins,
+} from './plugins';
 import type { PluginProps } from './plugins';
 import type { SourcePreset } from './forms';
 import { TokenGate } from './TokenGate';
@@ -201,6 +216,8 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const [healthOpen, setHealthOpen] = useState(false);
   const [sshData, setSSHData] = useState<SSHConfig | null>(null);
   const [sourcePreset, setSourcePreset] = useState<SourcePreset | undefined>();
+  /** The connection's panel an edit was opened from: closing the edit returns there. */
+  const [editedFrom, setEditedFrom] = useState<Modal>(null);
   const params = routeParams(hash);
   const formKeys = getFormKeys(params);
   const sourceId = params.get('repair') || params.get('source');
@@ -217,7 +234,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     : params.get('section') === 'ssh' && sshData
       ? { kind: 'ssh', data: sshData }
       : editId && editedSource
-        ? { kind: 'source', source: editedSource }
+        ? { kind: 'source', source: editedSource, preset: sourcePreset }
         : editId && editedInstance
           ? { kind: 'instance', item: editedInstance }
           : editId && data
@@ -237,6 +254,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
     if (next.kind === 'ssh') setSSHData(next.data);
     if (next.kind === 'source') setSourcePreset(next.preset);
+    setEditedFrom(next.kind === 'source' && modal?.kind === 'diagnosis' ? modal : null);
     openLayer(
       {
         add:
@@ -322,12 +340,21 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const instance = params.get('instance')
     ? data?.instances.find((item) => item.id === params.get('instance'))
     : null;
-  const arrayJobs =
-    params.get('array') && data
-      ? listedJobs(data).jobs.filter(
-          (item) => item.array_id && `${item.cluster_id}:${item.array_id}` === params.get('array'),
+  // A node is one its cluster's logins still list.
+  const nodeId = params.get('node');
+  const cluster = nodeId ? data?.nodes.find((item) => item.id === nodeId)?.cluster_id : undefined;
+  const node = cluster
+    ? clusterNodes(data!, cluster).nodes.find((item) => item.id === nodeId)
+    : undefined;
+  // A run is its listed tasks and those that failed: one that only failed opens too.
+  const address = params.get('array');
+  const tasks =
+    address && data
+      ? uniqueJobs([...listedJobs(data).jobs, ...(data.recent_failures ?? [])]).filter(
+          (item) => runKey(item) === address.split('~')[0],
         )
       : [];
+  const arrayJobs = tasks.filter((item) => inRun(item, address!));
   const detail: Detail =
     historicalJob && selected
       ? { kind: 'job', item: historicalJob, event: selected }
@@ -340,11 +367,15 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
                 kind: 'array',
                 item: {
                   id: params.get('array')!,
-                  name: `${arrayJobs[0].name} ${arrayLabel(arrayJobs[0].array_id!)}`,
+                  // Titled as its row in the list is; the array id is in the panel's details.
+                  name: arrayJobs[0].name,
                   jobs: arrayJobs,
+                  of: arrayJobs.length < tasks.length ? tasks.length : undefined,
                 },
               }
-            : null;
+            : node
+              ? { kind: 'node', item: node }
+              : null;
   const setDetail = useCallback(
     (next: Detail) => {
       const failure =
@@ -367,7 +398,6 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     closeLayer([...detailKeys]);
   }, []);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [noticeErrors, setNoticeErrors] = useState<(Toast & { at: string })[]>([]);
   const toastId = useRef(0);
   const dismissToast = useCallback(
     (id?: number) =>
@@ -385,9 +415,20 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   );
   // Re-evaluate the requested route as plugin pages become available or disappear.
   const page = readRoute(knownPages, hash).page;
-  useEffect(() => {
-    loadBundles(tools.filter((tool) => tool.enabled && tool.web).map((tool) => tool.web as string));
-  }, [tools]);
+  // An error waits for its reader, but not on the next page, which it is not about.
+  const [toastPage, setToastPage] = useState(page);
+  if (page !== toastPage) {
+    setToastPage(page);
+    setToasts(toasts.filter((item) => item.tone !== 'error'));
+  }
+  const bundles = useMemo(
+    () => tools.filter((tool) => tool.enabled && tool.web).map((tool) => tool.web as string),
+    [tools],
+  );
+  useEffect(() => loadBundles(bundles), [bundles]);
+  // Said only once every page there could be is known.
+  const bundlesSettled = useBundlesSettled(bundles);
+  const missing = !toolsPending && bundlesSettled && missingPage(knownPages, hash);
   const [moreOpen, setMoreOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const toggleCollapsed = useCallback(() => {
@@ -422,14 +463,24 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   const followSources = useRef<string[] | null>(null);
   const latestCollecting = useRef<string[]>([]);
   const followLoaded = useRef(false);
-  const notify = useCallback((text: string, tone: 'ok' | 'error' = 'ok', action?: ToastAction) => {
-    const item = { id: ++toastId.current, text, tone, action, at: new Date().toISOString() };
-    setToasts((items) => [...items, item].slice(-3));
-    if (tone === 'error')
-      setNoticeErrors((items) =>
-        items.some((row) => row.text === text) ? items : [...items, item],
+  const notify = useCallback(
+    (text: string, tone: 'ok' | 'error' | 'info' = 'ok', action?: ToastAction) => {
+      const item = { id: ++toastId.current, text, tone, action };
+      // One message once: said again, it moves to the end. An earlier Undo stays, unless it was
+      // for the same thing: paused, then resumed.
+      setToasts((items) =>
+        [
+          ...items.filter((row) =>
+            action?.about && row.action?.about === action.about
+              ? false
+              : row.action?.undo || row.text !== text,
+          ),
+          item,
+        ].slice(-3),
       );
-  }, []);
+    },
+    [],
+  );
   const sshOpen = params.get('section') === 'ssh';
   useEffect(() => {
     if (!sshOpen || sshData || !data) return;
@@ -512,6 +563,36 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     },
     [],
   );
+
+  const showData = (next: boolean) => {
+    loadId.current += 1;
+    dashboardToken.current = undefined;
+    auxTokens.current = {};
+    lastAuxLoad.current = -Infinity;
+    setFollowUntil(0);
+    live.update({
+      data: null,
+      nodes: [],
+      loading: true,
+      announcement: { id: 0, text: '' },
+    });
+    // Leaving or entering example mode forgets dismissals made on the page.
+    setLocal({ demo: next, muted: {} });
+    setDemo(next);
+    setSSHData(null);
+    setToasts([]);
+    setHealthOpen(false);
+  };
+  // Back may lead to an address from before the example data was switched on or off.
+  const followAddress = useEffectEvent(() => {
+    const named = new URLSearchParams(window.location.search).get('demo') === 'true';
+    if (!readOnly && named !== demo) showData(named);
+  });
+  useEffect(() => {
+    const onMove = () => followAddress();
+    window.addEventListener('popstate', onMove);
+    return () => window.removeEventListener('popstate', onMove);
+  }, []);
 
   useEffect(() => {
     let previous = canonicalHash(window.location.hash);
@@ -673,7 +754,8 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
       onSourcesAdded((ids) => {
         followCollection(ids);
         void load();
-        notify(t('find.added', { count: ids.length }));
+        // How each reading went is on its own row.
+        notify(t('find.added', { count: ids.length }), 'info');
       }),
     [followCollection, load, notify],
   );
@@ -701,7 +783,15 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           sourceId ? { source_id: sourceId } : {},
         );
         followCollection(sourceId ? [sourceId] : null);
-        notify(result.status === 'running' ? t('toast.collecting') : t('toast.collectStarted'));
+        notify(
+          t(
+            result.status === 'running'
+              ? 'toast.collecting'
+              : result.status === 'idle'
+                ? 'toast.nothingToCollect'
+                : 'toast.collectStarted',
+          ),
+        );
       }
     } catch (reason) {
       failed(errorText(reason, 'error.refresh'));
@@ -733,9 +823,38 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     }
     // The refusal carries its own way out.
     if (demo)
-      notify(t('toast.demoReadOnly'), 'ok', { label: t('banner.demoOff'), run: toggleDemo });
+      notify(t('toast.demoReadOnly'), 'info', { label: t('banner.demoOff'), run: toggleDemo });
     return demo;
   };
+  async function readAutomatically(items: Instance[]) {
+    if (blockedAction()) return;
+    try {
+      for (const item of items)
+        // The service takes a whole machine: what it listed, with the one thing changed.
+        await mutate(
+          `/instances/${encodeURIComponent(item.id)}`,
+          {
+            platform: item.platform,
+            name: item.name,
+            external_id: item.external_id,
+            host: item.host,
+            port: item.port,
+            username: item.username,
+            identity_file: item.identity_file,
+            existing_alias: item.existing_alias,
+            gpu_count: item.gpu_count,
+            gpu_type: item.gpu_type,
+            hourly_cost: item.hourly_cost,
+            currency: item.currency,
+            monitoring: true,
+          },
+          'PUT',
+        );
+      notify(t('toast.readingOn'));
+    } catch (reason) {
+      notify(errorText(reason, 'error.save'), 'error');
+    }
+  }
   async function showSSH() {
     if (blockedAction()) return;
     try {
@@ -765,6 +884,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
       notify(t(source.enabled ? 'sources.paused' : 'sources.resumed'), 'ok', {
         label: t('layer.undo'),
         undo: true,
+        about: source.id,
         run: () => {
           void setSourcePaused(source, !source.enabled)
             .then(async () => void (await load()))
@@ -808,31 +928,16 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
   }
   const toggleDemo = () => {
     if (readOnly) return;
-    loadId.current += 1;
-    dashboardToken.current = undefined;
-    auxTokens.current = {};
-    lastAuxLoad.current = -Infinity;
-    setFollowUntil(0);
-    live.update({
-      data: null,
-      nodes: [],
-      loading: true,
-      announcement: { id: 0, text: '' },
-    });
-    const next = !demo;
-    // Leaving or entering example mode forgets dismissals made on the page.
-    setLocal({ demo: next, muted: {} });
     const url = new URL(window.location.href);
-    if (next) url.searchParams.set('demo', 'true');
-    else url.searchParams.delete('demo');
+    if (demo) url.searchParams.delete('demo');
+    else url.searchParams.set('demo', 'true');
     window.history.replaceState(null, '', url);
-    setDemo(next);
-    setSSHData(null);
-    setToasts([]);
-    setNoticeErrors([]);
-    setRouteParams(Object.fromEntries([...formKeys, ...detailKeys].map((key) => [key, null])));
-    setHealthOpen(false);
-    setRouteParams({ group: null, provider: null, q: null });
+    showData(!demo);
+    setRouteParams(
+      Object.fromEntries(
+        [...formKeys, ...detailKeys, 'group', 'provider', 'q'].map((key) => [key, null]),
+      ),
+    );
   };
 
   const groups = useMemo(
@@ -851,7 +956,10 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     } else if (item.action === 'instance') {
       const instance = data?.instances.find((instance) => instance.id === item.subject.id);
       if (instance) setDetail({ kind: 'instance', item: instance });
-    } else if (item.action === 'notify') navigate('notify');
+    } else if (item.action === 'notify')
+      window.location.assign(
+        `${routeHash('notify')}?channel=${encodeURIComponent(item.key.split(':').at(-1)!)}`,
+      );
     else if (item.action === 'toolbox') navigate('toolbox');
     else setHealthOpen(true);
   };
@@ -953,6 +1061,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
     openAttention,
     muteAttention,
     diagnose,
+    readAutomatically,
     changeLocale,
     navigate,
     reload: async () => void (await load()),
@@ -1013,7 +1122,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
         <Frame
           ctx={context}
           data={data}
-          page={page}
+          page={missing ? '' : page}
           moreOpen={moreOpen}
           setMoreOpen={setMoreOpen}
           healthOpen={healthOpen}
@@ -1027,27 +1136,11 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
           toggleCollapsed={toggleCollapsed}
           openPalette={() => setPaletteOpen(true)}
         >
-          <main className={`content page-${page}`} aria-busy={loading || refreshing}>
-            {noticeErrors.length > 0 && (
-              <section className="layer-errors" aria-label={t('layer.errors')}>
-                {noticeErrors.map((item) => (
-                  <div key={item.id}>
-                    <StatusLabel kind="error" label={item.text} />
-                    <Time value={item.at} />
-                    <button
-                      className="button"
-                      onClick={(event) =>
-                        dismissErrorRow(event.currentTarget, () =>
-                          setNoticeErrors((items) => items.filter((row) => row.id !== item.id)),
-                        )
-                      }
-                    >
-                      {t('common.dismiss')}
-                    </button>
-                  </div>
-                ))}
-              </section>
-            )}
+          <main
+            className={`content page-${missing ? 'missing' : page}`}
+            tabIndex={-1}
+            aria-busy={loading || refreshing}
+          >
             <PageBoundary page={page}>
               {needsToken ? (
                 <TokenGate
@@ -1060,6 +1153,8 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
                     await load();
                   }}
                 />
+              ) : missing ? (
+                <MissingPage />
               ) : activePluginPage ? (
                 activePluginPage.render(plugin)
               ) : !ctx ? (
@@ -1101,6 +1196,7 @@ function Application({ initialLocale }: { initialLocale: Locale }) {
               ctx={{ ...context, data }}
               modal={modal}
               setModal={setModal}
+              editedFrom={editedFrom}
               detail={detail}
               detailId={detailId}
               closeDetail={closeDetail}

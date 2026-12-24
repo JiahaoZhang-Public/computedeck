@@ -19,7 +19,9 @@ export function detailValues(values: Record<string, string | null> = {}) {
 export function openRowInTab(event: SyntheticEvent) {
   const native = event.nativeEvent as MouseEvent | KeyboardEvent;
   if (!(native.metaKey || native.ctrlKey) || ('key' in native && native.key !== 'Enter')) return;
-  const row = (event.target as Element).closest<HTMLElement>('[data-detail-id], a, button');
+  let row = (event.target as Element).closest<HTMLElement>('[data-detail-id], a, button');
+  // A table row whose name is the button names its subject on that button.
+  if (row?.matches('tr')) row = row.querySelector<HTMLElement>('[data-detail-key]');
   const { detailKey, detailId } = row?.dataset ?? {};
   if (!detailKey || !detailId) return;
   event.preventDefault();
@@ -48,6 +50,10 @@ function normalizedHash(hash: string, without: string[] = []) {
   return path + (query ? `?${query}` : '');
 }
 export function closeLayer(keys: string[]) {
+  // Closed on purpose: going back must not ask about what was typed. A form on the page under it
+  // is not being closed, and keeps what it knows.
+  for (const form of document.querySelectorAll<HTMLElement>('dialog form[data-edited]'))
+    delete form.dataset.edited;
   const state = window.history.state;
   if (
     typeof state?.layerBase === 'string' &&
@@ -56,6 +62,10 @@ export function closeLayer(keys: string[]) {
   )
     window.history.back();
   else setRouteParams(Object.fromEntries(keys.map((key) => [key, null])));
+}
+/** A node's panel: over a job it can be backed out of; from node to node it adds no Back stop. */
+export function openNode(id: string) {
+  openLayer(detailValues({ node: id }), routeParams().has('node'));
 }
 export function replaceLayer(values: Record<string, string | null>) {
   const state = window.history.state;

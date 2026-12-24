@@ -33,8 +33,11 @@ describe.each(['en', 'zh-CN'] as const)('formatting %s', (language) => {
       dateTime(date.toISOString()).length,
     );
     expect(calendarDate(date)).toBe(
-      new Intl.DateTimeFormat(language, { dateStyle: 'short' }).format(date),
+      new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(date),
     );
+    // The year is said only when it is not this one.
+    expect(calendarDate(date)).not.toContain('2026');
+    expect(calendarDate(new Date(2024, 0, 15))).toContain('2024');
     saveClock('12');
     expect(readClock()).toBe('12');
     expect(clockTime(date.getTime())).toContain('2:05');
@@ -48,7 +51,7 @@ describe.each(['en', 'zh-CN'] as const)('formatting %s', (language) => {
     expect(relativeTime('2026-01-15T13:59:00Z', now)).toBe(t('time.minutesAgo', { count: 1 }));
     expect(relativeTime('2026-01-15T13:00:00Z', now)).toBe(t('time.hoursAgo', { count: 1 }));
     expect(relativeTime('2026-01-14T14:00:00Z', now)).toBe(t('time.daysAgo', { count: 1 }));
-    expect(dateTime(null)).toBe('—');
+    expect(dateTime(null)).toBe(t('status.unknown'));
     expect(dateTime('invalid')).toBe('invalid');
   });
   it('formats durations without DurationFormat, including long table durations', () => {
@@ -60,8 +63,8 @@ describe.each(['en', 'zh-CN'] as const)('formatting %s', (language) => {
       `${t('cost.duration.hours', { count: 3 })} ${t('cost.duration.minutes', { count: 10 })}`,
     );
     expect(duration(0)).toBe(t('cost.duration.seconds', { count: 0 }));
-    expect(duration(-1)).toBe('—');
-    expect(duration(NaN)).toBe('—');
+    expect(duration(-1)).toBe(t('status.unknown'));
+    expect(duration(NaN)).toBe(t('status.unknown'));
   });
   it('keeps currencies separate and lower-bound rounding downward', () => {
     setLocale(language);
@@ -102,7 +105,7 @@ describe.each(['en', 'zh-CN'] as const)('duration boundaries in %s', (language) 
       expect([0, 59, 60, 11520].map((seconds) => duration(seconds))).toEqual(
         language === 'en'
           ? ['0 s', '59 s', '1 min', '3 h 12 min']
-          : ['0 秒', '59 秒', '1 分钟', '3 小时 12 分钟'],
+          : ['0\u00a0秒', '59\u00a0秒', '1\u00a0分钟', '3\u00a0小时 12\u00a0分钟'],
       );
       expect(Constructor).not.toHaveBeenCalled();
     },

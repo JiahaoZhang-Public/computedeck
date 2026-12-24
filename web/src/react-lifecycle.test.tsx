@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { absoluteTime } from './format';
+import { clockTime } from './format';
 import { serverDashboard, serverDemo } from './test-server';
 import { act, Profiler, StrictMode, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -10,10 +10,11 @@ import { Puzzle } from 'lucide-react';
 import App from './App';
 import { HealthPanel } from './HealthPanel';
 import { SourceDiagnosis } from './SourceDiagnosis';
-import { attentionText, computeHealth } from './health';
+import { attentionText, computeHealth, readAt } from './health';
 import { api } from './api';
 import { responseTokens } from './data/poll';
-import { ApiError, formatMessage, setLocale, t } from './i18n';
+import { ApiError, setLocale, t } from './i18n';
+import type { MessageKey } from './i18n';
 import { registerWebPlugin } from './plugins';
 import type { PluginProps } from './plugins';
 import { Chart } from './chart/Chart';
@@ -22,13 +23,12 @@ import { ChatPage } from './pages/Chat';
 import { JobsPage } from './pages/Jobs';
 import { dateTime, relativeTime } from './domain';
 import { driverInfo } from './drivers';
-import { groupsOf, sourceLabel } from './groups';
-import { sourceState, statusLabel } from './labels';
+import { groupsOf } from './groups';
+import { sourceState } from './labels';
 import { routeParams } from './useRouteParam';
-import { HistoryPanel } from './pages/HistoryPanel';
 import { UsagePage } from './pages/Usage';
 import { NotifyPage } from './pages/Notify';
-import { ActivityPage, ActivityTeaser } from './pages/Activity';
+import { ActivityPage } from './pages/Activity';
 import { SourcesPage } from './pages/Sources';
 import { EMPTY_RULE } from './notify';
 import { changeFieldLabel, OUTCOME_LABELS } from './events';
@@ -39,13 +39,10 @@ vi.mock('./api', () => ({ api: vi.fn(), upload: vi.fn(), download: vi.fn() }));
 const request = vi.mocked(api);
 const now = new Date('2026-10-13T12:00:00Z');
 
-/**
- * The shared attention count as the top bar shows it; the list heading carries none, and the
- * Overview has no tile that repeats it. A calm top bar shows no number.
- */
+/** The menu's count: connections only the reader can bring back. */
 function attentionCount() {
   expect(container.querySelector('#attention .count')).toBeNull();
-  return container.querySelector('.health-pill .health-count')?.textContent ?? '0';
+  return container.querySelector('.nav-count')?.firstChild?.textContent ?? '0';
 }
 
 let container: HTMLDivElement;
@@ -102,52 +99,50 @@ async function snooze(pane: string, until: '1h' | 'tomorrow') {
 }
 
 /** An attention item's row title, as the Overview shows it. */
-function activeRowTitle(item: NonNullable<Dashboard['attention']>[number]) {
-  return attentionText(item, []);
+const rowOf = (item: NonNullable<Dashboard['attention']>[number]) =>
+  `#attention li[data-attention="${item.key}"]`;
+
+/** The listed faults: what the reader can act on and has not hidden. */
+const activeRows = () => [...container.querySelectorAll('#attention .needs-card > ul > li')];
+const firstTitle = () => activeRows()[0].querySelector('.attention-title')!.textContent;
+/** The rows folded under the list; one or two are named, more are counted. */
+function assertHidden(count: number) {
+  const hidden = [...container.querySelectorAll('.attention-muted li')];
+  expect(hidden).toHaveLength(count);
+  const summary = container.querySelector('.attention-muted > summary')?.textContent;
+  if (count > 2) expect(summary).toBe(t('attention.acknowledged', { count }));
+  else expect(summary).toContain(t('attention.hidden', { names: '' }).trim());
 }
 
-/** The listed faults; failed jobs head the same list but are not counted items. */
-const activeRows = () => [
-  ...container.querySelectorAll('#attention > ul > li:not(.failed-jobs, .attention-all)'),
-];
-const mutedSummary = () => container.querySelector('.attention-muted > summary')?.textContent;
+/** The example with a login that answers late first in the list, and a machine hidden. */
+function attentionDemo() {
+  const data = serverDemo();
+  const late = data.attention!.find((item) => item.kind === 'source_stale')!;
+  const machine = data.attention!.find((item) => item.kind === 'instance_ssh_failed')!;
+  [late.muted, machine.muted] = [machine.muted, late.muted];
+  return data;
+}
 
-/** One active count: the top-bar pill says it, the list itself holds that many. */
-function assertCounts(count: number) {
-  expect(attentionCount()).toBe(String(count));
-  // No tile repeats the list that sits directly under the totals.
-  expect(
-    [...container.querySelectorAll('.stat-label')].map((label) => label.textContent),
-  ).not.toContain(t('overview.attention'));
-  // The pill follows the same count; with none left it is only the freshness.
-  const pill = container.querySelector('.health-pill')!;
-  expect(pill.querySelector('.health-count')?.textContent).toBe(count ? String(count) : undefined);
-  expect(pill.classList.contains('health-quiet')).toBe(count === 0);
+/** The rows "Needs you" lists now. */
+function assertListed(count: number) {
   expect(activeRows()).toHaveLength(count);
 }
 
 /** Dismiss the first active row; focus moves to the next row, or the section once none is left. */
 async function dismissFirst() {
-  const next = activeRows()[1]?.querySelector(
-    'li:not(.failed-jobs, .attention-all) > .attention-open',
-  );
-  await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
+  const next = activeRows()[1]?.querySelector('.attention-open');
+  await click('#attention .needs-card li .attention-dismiss');
   if (next) expect(document.activeElement).toBe(next);
   else expect(document.activeElement).toBe(container.querySelector('#attention'));
   expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
-    t('attention.acknowledgedToast'),
+    t('attention.hiddenToast', { name: '' }),
   );
 }
 
-/** Open an attention row's detail (diagnosis, drawer or page) by its title. */
-async function openAttentionRow(title: string) {
-  const rows = [
-    ...container.querySelectorAll<HTMLButtonElement>(
-      '#attention li:not(.failed-jobs, .attention-all) .attention-open',
-    ),
-  ];
-  const row = rows.find((button) => button.querySelector('strong')?.textContent === title);
-  expect(row).toBeDefined();
+/** Open an attention row's detail (diagnosis, drawer or page). */
+async function openAttentionRow(item: NonNullable<Dashboard['attention']>[number]) {
+  const row = container.querySelector<HTMLButtonElement>(`${rowOf(item)} .attention-open`);
+  expect(row).not.toBeNull();
   await act(async () => row!.click());
   await act(async () => {
     await vi.dynamicImportSettled();
@@ -175,15 +170,13 @@ async function toastAction(label: string) {
   });
 }
 
-/** Open a "not counted" marker; returns the listed sources and machines it opened. */
-async function openMarker(marker: Element | null) {
-  expect(marker).not.toBeNull();
-  await act(async () => (marker as HTMLButtonElement).click());
-  await act(async () => {
-    await vi.dynamicImportSettled();
-  });
-  expect(marker!.getAttribute('aria-expanded')).toBe('true');
-  return [...document.querySelectorAll<HTMLButtonElement>('.unmeasured-list button')];
+/** Add connection on Cloud and machines, then the machine entered by hand. */
+async function openMachineForm() {
+  await click(`button[aria-label="${t('source.add')}"]`);
+  const manual = [...container.querySelectorAll<HTMLElement>('.modal .choice')].find((choice) =>
+    choice.textContent!.includes(t('source.type.manual')),
+  )!;
+  await act(async () => manual.click());
 }
 
 async function click(selector: string) {
@@ -197,8 +190,7 @@ async function click(selector: string) {
 
 /** Between live and example data without leaving the page: the chip leaves, search enters. */
 async function switchMode() {
-  if (container.querySelector('.topbar .example-mode button'))
-    return click('.topbar .example-mode button');
+  if (container.querySelector('.example-mode button')) return click('.example-mode button');
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
   });
@@ -288,6 +280,7 @@ function context(id: string, enabled = true): Ctx {
   return {
     tools: [{ id, enabled }],
     demo: false,
+    data: { instances: [], summary: {} },
     notify: vi.fn(),
     copy: vi.fn(),
   } as unknown as Ctx;
@@ -318,99 +311,6 @@ afterEach(async () => {
 });
 
 describe('dashboard lifecycle', () => {
-  it('uses the server Jobs count and opens a named unmeasured machine', async () => {
-    const data = serverDemo();
-    data.summary.jobs.total = null;
-    data.summary.jobs.known = 2;
-    request.mockImplementation(async (path) => {
-      if (path.startsWith('/dashboard')) return data;
-      if (path === '/settings') return { language: 'en' };
-      if (path === '/health') return null;
-      return [];
-    });
-    await render(<App />);
-    // The navigation carries no job count; the Current jobs heading has the server's.
-    expect(container.querySelector('a[href="#/jobs"]')!.textContent).toBe(t('nav.jobs'));
-    expect(container.querySelector('.panel-header h2 .count')?.textContent).toBe('≥ 2');
-    // The partial number is the trigger; what it does not count is its name and tooltip.
-    // The first figure is the free GPUs of the clusters; the next is what is in use.
-    const marker = container.querySelectorAll<HTMLButtonElement>('.stat-value button.partial')[1];
-    const what = t('unmeasured.count', {
-      count: data.summary.unmeasured.length + data.summary.unmonitored,
-    });
-    expect(marker.textContent).toMatch(/^≥ \d+$/);
-    expect(marker.getAttribute('aria-label')).toBe(`${marker.textContent}, ${what}`);
-    expect(marker.getAttribute('title')).toBe(what);
-    const listed = await openMarker(marker);
-    expect(listed).toHaveLength(data.summary.unmeasured.length);
-    const missing = listed.find((button) => button.textContent?.includes('build-box'));
-    expect(missing).toBeDefined();
-    await act(async () => missing!.click());
-    await act(async () => {
-      await vi.dynamicImportSettled();
-    });
-    expect(marker.getAttribute('aria-expanded')).toBe('false');
-    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('build-box');
-  });
-
-  it.each(['en', 'zh-CN'] as const)(
-    'collapses each unmeasured hint to one marker that lists every source in %s',
-    async (locale) => {
-      const data = serverDemo();
-      const missing = ['first-login', 'second-login', 'third-login', 'fourth-login'].map(
-        (name) => ({
-          subject: { kind: 'source' as const, id: name, name },
-          reason: { code: 'summary_source_stale' },
-        }),
-      );
-      data.summary.unmeasured = missing;
-      data.summary.unmonitored = 0;
-      data.summary.queued_unmeasured = missing;
-      data.summary.jobs.missing_source_ids = missing.map((item) => item.subject.id);
-      data.summary.requested = null;
-      data.summary.running = null;
-      setLocale(locale);
-      request.mockImplementation(async (path) => {
-        if (path.startsWith('/dashboard')) return data;
-        if (path === '/settings') return { language: locale };
-        if (path === '/health') return null;
-        return [];
-      });
-      await render(<App />);
-      const what = t('unmeasured.count', { count: 4 });
-      const values = [...container.querySelectorAll<HTMLElement>('.stat-value')].slice(1, 4);
-      expect(values).toHaveLength(3);
-      // Each tile says once, beneath its figure, how many are left out; the names wait.
-      expect([...container.querySelectorAll('.stat-hint')].map((hint) => hint.textContent)).toEqual(
-        expect.arrayContaining([what]),
-      );
-      for (const value of values) {
-        // The number itself is the one trigger, with no caption or list of lines under it.
-        expect(value.querySelectorAll('button')).toHaveLength(1);
-        const marker = value.querySelector<HTMLButtonElement>('button.partial')!;
-        expect(marker.textContent).toBe(value.textContent);
-        expect(marker.textContent).toMatch(/^(≥ \d+|—)$/);
-        expect(marker.getAttribute('aria-label')).toBe(`${marker.textContent}, ${what}`);
-        expect(marker.getAttribute('title')).toBe(what);
-        expect(marker.getAttribute('aria-haspopup')).toBe('dialog');
-        expect(marker.getAttribute('aria-expanded')).toBe('false');
-        marker.focus();
-        const listed = await openMarker(marker);
-        expect(listed.map((button) => button.textContent)).toEqual(
-          missing.map(({ subject }) => `${subject.name}${t('msg.summary_source_stale')}`),
-        );
-        // Focus moves into the list and comes back to the marker on Escape.
-        expect(document.activeElement?.closest('.layer-popover')).not.toBeNull();
-        await act(async () => {
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-        });
-        expect(document.querySelector('.unmeasured-list')).toBeNull();
-        expect(marker.getAttribute('aria-expanded')).toBe('false');
-        expect(document.activeElement).toBe(marker);
-      }
-    },
-  );
-
   it.each(['en', 'zh-CN'] as const)(
     'matches Jobs tab rows and counts for plugin state aliases in %s',
     async (locale) => {
@@ -453,7 +353,7 @@ describe('dashboard lifecycle', () => {
         expect(
           container.querySelector('[role="tab"][aria-selected="true"] span')?.textContent,
         ).toBe(String(states.length));
-        const rows = [...container.querySelectorAll('tr.clickable')];
+        const rows = [...container.querySelectorAll('.job-rows .item-open')];
         expect(rows).toHaveLength(states.length);
         for (const state of states)
           expect(rows.some((row) => row.textContent?.includes(`train-${state}`))).toBe(true);
@@ -463,7 +363,7 @@ describe('dashboard lifecycle', () => {
       expect(container.querySelector('[role="tab"][aria-selected="true"] span')?.textContent).toBe(
         '2',
       );
-      expect(container.querySelectorAll('tr.clickable')).toHaveLength(2);
+      expect(container.querySelectorAll('.job-rows .item-open')).toHaveLength(2);
     },
   );
 
@@ -480,10 +380,10 @@ describe('dashboard lifecycle', () => {
     await render(<App />);
     await switchMode();
     await act(async () => demo.resolve(dashboard('Example cluster')));
-    expect(container.textContent).toContain('Example cluster');
+    expect(container.textContent).toMatch(/Example\scluster/);
     await act(async () => live.resolve(dashboard('Live cluster')));
-    expect(container.textContent).not.toContain('Live cluster');
-    expect(container.textContent).toContain('Example cluster');
+    expect(container.textContent).not.toMatch(/Live\scluster/);
+    expect(container.textContent).toMatch(/Example\scluster/);
   });
 
   it.each([
@@ -541,9 +441,7 @@ describe('dashboard lifecycle', () => {
       await render(<App />);
       await click('[data-plugin-counter]');
       const counter = container.querySelector('[data-plugin-counter]');
-      const links = [id, 'notify', 'chat'].map((page) =>
-        container.querySelector(`a[href="#/${page}"]`),
-      );
+      const links = [id, 'chat'].map((page) => container.querySelector(`a[href="#/${page}"]`));
       links.forEach((link) => expect(link).not.toBeNull());
       mounted.mockClear();
       unmounted.mockClear();
@@ -569,8 +467,10 @@ describe('dashboard lifecycle', () => {
   it('resolves a plugin deep link after registration and hides it when disabled', async () => {
     window.history.replaceState(null, '', '/#/example-tool');
     let tools = [{ id: 'example-tool', enabled: true }] as Tool[];
+    const read = dashboard('Cluster A');
+    read.sources[0].last_success = '2026-01-15T12:00:00Z';
     request.mockImplementation(async (path) => {
-      if (path.startsWith('/dashboard')) return dashboard('Cluster A');
+      if (path.startsWith('/dashboard')) return read;
       if (path === '/settings') return { language: 'en' };
       if (path === '/health') return null;
       if (path === '/toolbox') return tools;
@@ -596,7 +496,8 @@ describe('dashboard lifecycle', () => {
     tools = [{ id: 'example-tool', enabled: false }] as Tool[];
     await act(async () => vi.advanceTimersByTimeAsync(10000));
     expect(container.textContent).not.toContain('Example plugin page');
-    expect(container.querySelector('h1')?.textContent).toBe('Overview');
+    // The page went with its add-on: the address says so instead of passing for Overview.
+    expect(container.querySelector('h1')?.textContent).toBe(t('page.notFound'));
     await act(async () => {
       window.history.replaceState(null, '', '/#/jobs');
       window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -625,27 +526,31 @@ describe('history lifecycle', () => {
     const data = dashboard('Cluster A');
     return { data, groups: groupsOf(data), demo, locale: 'en' } as Ctx;
   }
+  const lines = () => container.querySelectorAll('.chart-plot .bucket-line');
+  const period = (index: number) => click(`.cost-period [role="tab"]:nth-child(${index})`);
+  const busy = () => container.querySelector('.cost-lead')!.getAttribute('aria-busy');
+  const press = async (plot: Element, key: string) =>
+    act(async () => {
+      plot.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+
   it('ignores a previous range response and resets errors when selecting another range', async () => {
     const day = deferred<ReturnType<typeof historyResult>>();
     const week = deferred<ReturnType<typeof historyResult>>();
     request.mockImplementation((path) => (path.includes('hours=24') ? day.promise : week.promise));
+    window.history.replaceState(null, '', '/#/usage?range=24h');
     await render(<UsagePage ctx={usageContext()} />);
-    await click('[role="tab"]:nth-child(2)');
+    await period(2);
     await act(async () => week.resolve(historyResult([sample(2), sample(3)])));
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
+    expect(lines()).toHaveLength(2);
     await act(async () => day.reject(new Error('Old request failed')));
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
-    await click('[role="tab"]:nth-child(1)');
-    expect(container.textContent).toContain(t('chart.failed'));
-    await click('[role="tab"]:nth-child(2)');
+    expect(lines()).toHaveLength(2);
     expect(container.textContent).not.toContain(t('chart.failed'));
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
+    await period(1);
+    expect(container.textContent).toContain(t('chart.failed'));
+    await period(2);
+    expect(container.textContent).not.toContain(t('chart.failed'));
+    expect(lines()).toHaveLength(2);
   });
 
   it('does not display history from the previous demo mode while the new range loads', async () => {
@@ -654,94 +559,71 @@ describe('history lifecycle', () => {
       path.includes('demo=true') ? demo.promise : historyResult([sample(2)]),
     );
     await render(<UsagePage ctx={usageContext()} />);
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      1,
-    );
-    await click('[role="tab"]:nth-child(2)');
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      1,
-    );
-    await click('[role="tab"]:nth-child(2)');
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      1,
-    );
+    expect(lines()).toHaveLength(1);
+    await period(1);
+    expect(lines()).toHaveLength(1);
     await render(<UsagePage ctx={usageContext(true)} />);
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      0,
-    );
+    expect(lines()).toHaveLength(0);
     expect(container.textContent).toContain(t('chart.loading'));
     await act(async () => demo.resolve(historyResult([sample(3), sample(4)])));
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
-  });
-
-  it('presents supplied points, empty text and note without fetching or range controls', async () => {
-    await render(<HistoryPanel empty={t('chart.loading')} note={t('chart.noData')} />);
-    expect(container.querySelector('.chart-empty')?.textContent).toBe(t('chart.loading'));
-    expect(container.textContent).toContain(t('chart.noData'));
-    expect(container.querySelector('[role="tab"]')).toBeNull();
-    expect(request).not.toHaveBeenCalled();
-    await render(<HistoryPanel data={chartFixture([sample(2)])} />);
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      1,
-    );
+    expect(lines()).toHaveLength(2);
   });
 
   it('keeps plot focus while a range loads and after its buckets arrive', async () => {
     request.mockResolvedValue(historyResult([sample(2)]));
     await render(<UsagePage ctx={usageContext()} />);
-    expect(request.mock.calls.map(([path]) => path)).toEqual([
-      '/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false',
-      '/history?hours=168&rollup=1&demo=false',
-      '/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false',
-      '/history?hours=168&rollup=1&demo=false',
-    ]);
+    // One request per load: once, and again as the effects are replayed.
+    expect(new Set(request.mock.calls.map(([path]) => path))).toEqual(
+      new Set([
+        '/history?hours=168&rollup=1&breakdown=1&chart=1&demo=false',
+        // The seven days before, to compare with.
+        '/history?hours=336&rollup=1&demo=false',
+      ]),
+    );
     const plot = container.querySelector<HTMLDivElement>('.chart-plot')!;
     plot.focus();
     const pending = deferred<ReturnType<typeof historyResult>>();
     request.mockReturnValue(pending.promise);
-    await act(async () =>
-      plot.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true })),
-    );
+    await press(plot, '1');
     expect(document.activeElement).toBe(plot);
-    expect(container.querySelector('.usage-trend')!.getAttribute('aria-busy')).toBe('true');
-    const week = historyResult([sample(2), sample(3)]);
-    week.chart.bucket_seconds = 3600;
-    await act(async () => pending.resolve(week));
+    expect(busy()).toBe('true');
+    const day = historyResult([sample(2), sample(3)]);
+    await act(async () => pending.resolve(day));
     expect(container.querySelector('.chart-plot')).toBe(plot);
     expect(document.activeElement).toBe(plot);
-    expect(container.querySelector('.usage-trend')!.getAttribute('aria-busy')).toBe('false');
-    await act(async () =>
-      plot.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true })),
-    );
-    expect(window.location.hash).toContain('range=30d');
-    expect(document.activeElement).toBe(plot);
+    expect(busy()).toBe('false');
+    await press(plot, '4');
+    expect(window.location.hash).toContain('range=lastweek');
+    // Nothing was recorded then, so the plot is gone: its place in the page is kept.
+    expect(container.querySelector('.chart-plot')).toBeNull();
+    expect(document.activeElement!.textContent).toBe(t('usage.lastWeek'));
   });
 
   it.each(['next', 'latest'] as const)(
-    'moves focus before %s returns to the current window',
+    'keeps focus on the plot when %s returns to the current window',
     async (action) => {
       const end = new Date(now.getTime() - 24 * 3600000).toISOString();
-      window.history.replaceState(null, '', `/#/usage?end=${encodeURIComponent(end)}`);
+      window.history.replaceState(null, '', `/#/usage?range=24h&end=${encodeURIComponent(end)}`);
       const historical = historyResult([sample(26)]);
       historical.chart.end = end;
       historical.chart.start = new Date(Date.parse(end) - 24 * 3600000).toISOString();
       request.mockResolvedValue(historical);
       await render(<UsagePage ctx={usageContext()} />);
-      expect(request.mock.calls.slice(0, 2).map(([path]) => path)).toEqual([
+      expect(request.mock.calls[0][0]).toBe(
         `/history?hours=24&rollup=1&breakdown=1&chart=1&demo=false&end=${encodeURIComponent(end)}`,
-        '/history?hours=168&rollup=1&demo=false',
-      ]);
-      const previous = container.querySelector<HTMLButtonElement>('.chart-tools button')!;
-      const label = action === 'latest' ? t('chart.latest') : t('chart.nextHours', { count: 24 });
-      const control = [...container.querySelectorAll('button')].find(
-        (b) => (b.getAttribute('aria-label') ?? b.textContent) === label,
-      )!;
-      control.focus();
+      );
+      const plot = container.querySelector<HTMLDivElement>('.chart-plot')!;
       request.mockResolvedValue(historyResult([sample(2)]));
-      await act(async () => control.click());
-      expect(document.activeElement).toBe(previous);
+      if (action === 'next') {
+        plot.focus();
+        await press(plot, ']');
+      } else {
+        const latest = container.querySelector<HTMLButtonElement>('.cost-window button')!;
+        expect(latest.textContent).toBe(t('chart.latest'));
+        latest.focus();
+        await act(async () => latest.click());
+      }
+      expect(document.activeElement).toBe(plot);
       expect(window.location.hash).not.toContain('end=');
     },
   );
@@ -749,15 +631,17 @@ describe('history lifecycle', () => {
   it('refreshes only the chart at bucket boundaries and preserves the loaded rollups', async () => {
     request.mockResolvedValue(historyResult([sample(2)]));
     await render(<UsagePage ctx={usageContext()} />);
+    const hourly = historyResult([sample(2)]);
+    expect(hourly.chart.bucket_seconds).toBe(300);
     const before = request.mock.calls.length;
-    const rollups = container.querySelector('.usage-history')!.innerHTML;
+    const lead = container.querySelector('.cost-lead')!.innerHTML;
     await act(async () => vi.advanceTimersByTimeAsync(60000));
     expect(request).toHaveBeenCalledTimes(before);
     request.mockResolvedValueOnce({ chart: chartFixture([sample(1)]) });
     await act(async () => vi.advanceTimersByTimeAsync(4 * 60000));
     expect(request).toHaveBeenCalledTimes(before + 1);
-    expect(request.mock.calls.at(-1)?.[0]).toBe('/history?hours=24&chart=1&demo=false');
-    expect(container.querySelector('.usage-history')!.innerHTML).toBe(rollups);
+    expect(request.mock.calls.at(-1)?.[0]).toBe('/history?hours=168&chart=1&demo=false');
+    expect(container.querySelector('.cost-lead')!.innerHTML).toBe(lead);
     await render(<UsagePage ctx={usageContext(true)} />);
     const demoCalls = request.mock.calls.length;
     await act(async () => vi.advanceTimersByTimeAsync(60000));
@@ -771,19 +655,15 @@ describe('history lifecycle', () => {
     const old = deferred<{ chart: ReturnType<typeof chartFixture> }>();
     request.mockImplementation((path) =>
       path.includes('rollup=')
-        ? Promise.resolve(historyResult([sample(1), sample(0)]))
+        ? Promise.resolve(historyResult([sample(1), sample(0.5)]))
         : old.promise,
     );
     await act(async () => vi.advanceTimersByTimeAsync(5 * 60000));
     ctx.data.history = [sample(0)];
     await render(<UsagePage ctx={ctx} />);
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
+    expect(lines()).toHaveLength(2);
     await act(async () => old.resolve({ chart: chartFixture([sample(3)]) }));
-    expect(container.querySelectorAll('.chart-multiple:nth-of-type(2) .bucket-line')).toHaveLength(
-      2,
-    );
+    expect(lines()).toHaveLength(2);
   });
 
   it('keeps the last chart on a failed refresh and shows the reason and failure time', async () => {
@@ -798,19 +678,17 @@ describe('history lifecycle', () => {
     expect(container.querySelector('.chart-plot')).toBe(plot);
     expect(container.textContent).toContain('Collection unavailable');
     expect(container.textContent).toContain(t('chart.failed'));
-    expect(container.textContent).toContain(absoluteTime(now.toISOString()));
+    expect(container.textContent).toContain(clockTime(now.getTime()));
   });
 
-  it('keeps server bucket geometry fixed while only the shared age label ticks', async () => {
+  it('keeps server bucket geometry fixed as time passes, and leaves no timer behind', async () => {
     const data = chartFixture([sample(23.999)]);
-    await render(<Chart data={data} />);
+    await render(<Chart data={data} title="GPU use" />);
     const svg = container.querySelector('svg')!;
     const geometry = svg.innerHTML;
-    const readout = container.querySelector('.chart-readout')!.textContent;
     await act(async () => vi.advanceTimersByTimeAsync(60000));
     expect(container.querySelector('svg')).toBe(svg);
     expect(svg.innerHTML).toBe(geometry);
-    expect(container.querySelector('.chart-readout')!.textContent).not.toBe(readout);
     await render(null);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -968,6 +846,8 @@ it.each(['en', 'zh-CN'] as const)(
     data.as_of = new Date(now.getTime() - 8 * 60000).toISOString();
     data.sources[0].failures = 2;
     data.sources[0].next_due_at = now.toISOString();
+    data.refreshing = true;
+    data.collecting = [data.sources[1].id];
     const pending = deferred<{ status: string }>();
     request.mockImplementation(async (path) => {
       if (path.startsWith('/dashboard')) return data;
@@ -987,18 +867,12 @@ it.each(['en', 'zh-CN'] as const)(
     expect(container.querySelector('.banner.red[role="alert"]')?.textContent).toContain(
       t('health.collectorFault'),
     );
+    // A stopped service takes the place of the age, which stays in the tooltip.
     const pill = container.querySelector<HTMLButtonElement>('.health-pill')!;
-    expect(pill.textContent).toContain(t('time.minutesAgo', { count: 8 }));
-    expect(pill.title).toContain(dateTime(data.as_of));
-    expect(pill.title).not.toContain(data.as_of);
+    expect(pill.textContent).toBe(t('health.collectorFault'));
+    expect(pill.title).toBe(dateTime(readAt(data)));
     expect(pill.getAttribute('aria-label')).toBe(
-      t('health.accessible', {
-        title: t('health.title'),
-        status: t('health.withAge', {
-          label: t('health.collectorFault'),
-          age: t('time.minutesAgo', { count: 8 }),
-        }),
-      }),
+      t('health.accessible', { title: t('health.title'), status: t('health.collectorFault') }),
     );
     // Collection in progress is the Refresh button's busy state and tooltip, not a text count.
     const refresh = container.querySelector<HTMLButtonElement>(
@@ -1012,7 +886,9 @@ it.each(['en', 'zh-CN'] as const)(
     expect(refresh.title).toBe(t('health.collecting', { count: 1 }));
     expect(refresh.disabled).toBe(false);
     await click(`button[aria-label="${t('topbar.refresh')}"]`);
-    expect(refresh.disabled).toBe(true);
+    // It says that it is busy and keeps the focus, which a disabled button would lose.
+    expect(refresh.getAttribute('aria-disabled')).toBe('true');
+    expect(refresh.disabled).toBe(false);
     await act(async () => pending.resolve({ status: 'running' }));
     expect(refresh.disabled).toBe(false);
     pill.focus();
@@ -1020,13 +896,12 @@ it.each(['en', 'zh-CN'] as const)(
     const panel = container.querySelector('[role="dialog"]')!;
     expect(panel.textContent).toContain(t('health.unreadable', { count: 2 }));
     expect(panel.textContent).toContain('schedule failed');
-    expect(panel.textContent).toContain(t('health.backoff', { count: 2 }));
-    // Sources that need a look are listed first, so the row is found by its own name.
-    const retry = panel.querySelector<HTMLButtonElement>(
-      `button[aria-label="${t('health.retrySource', { name: sourceLabel(groupsOf(data), data.sources[0]) })}"]`,
-    )!;
-    await act(async () => retry.click());
-    expect(request).toHaveBeenCalledWith('/refresh', { source_id: data.sources[0].id });
+    // The panel says what is wrong and links to where it is dealt with.
+    expect(panel.querySelector('a[href="#/sources"]')?.textContent).toBe(t('nav.sources'));
+    const reads = () => request.mock.calls.filter(([path]) => path === '/refresh').length;
+    const before = reads();
+    await act(async () => panel.querySelector<HTMLButtonElement>('footer button')!.click());
+    expect(reads()).toBe(before + 1);
     // Escape closes the panel; the notification goes by Escape once nothing else is open.
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(container.querySelector('[role="dialog"]')).toBeNull();
@@ -1057,11 +932,9 @@ it('panel collection actions only reload example data', async () => {
   });
   await render(<App />);
   await click('.health-pill');
-  for (const button of container.querySelectorAll<HTMLButtonElement>(
-    '.health-panel .link, .health-panel > .button',
-  )) {
-    await act(async () => button.click());
-  }
+  const actions = container.querySelectorAll<HTMLButtonElement>('.health-panel button.button');
+  expect(actions.length).toBeGreaterThan(0);
+  for (const button of actions) await act(async () => button.click());
   expect(request.mock.calls.some(([, body]) => body !== undefined)).toBe(false);
 });
 
@@ -1089,48 +962,39 @@ it.each(['en', 'zh-CN'] as const)(
 );
 
 describe.each(['en', 'zh-CN'] as const)('health panel details in %s', (locale) => {
-  it.each([null, '2026-10-13T10:00:00Z'])(
-    'shows pending sources as queued with prior attempt %s',
-    async (lastAttempt) => {
-      setLocale(locale);
-      const data = serverDemo();
-      data.sources = [{ ...data.sources[0], status: 'ready', last_attempt: lastAttempt }];
-      data.collecting = [data.sources[0].id];
-      const close = vi.fn();
-      const panel = () => (
-        <HealthPanel
-          state={computeHealth(data, null, null, false, false)}
-          data={data}
-          busy={false}
-          refresh={vi.fn()}
-          close={close}
-        />
-      );
-      await render(panel());
-      expect(container.textContent).toContain(t('health.queued'));
-      expect(container.textContent).not.toContain(
-        t('health.collectingSince', { time: dateTime(lastAttempt) }),
-      );
-      data.sources[0].status = 'syncing';
-      data.sources[0].last_attempt = now.toISOString();
-      await render(panel());
-      expect(container.textContent).toContain(
-        t('health.collectingSince', { time: dateTime(now.toISOString()) }),
-      );
-      expect(container.textContent).not.toContain(t('health.queued'));
-      await act(async () => {
-        container
-          .querySelector('.health-panel')!
-          .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-        document.body.click();
-      });
-      expect(close).not.toHaveBeenCalled();
-      await act(async () =>
-        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
-      );
-      expect(close).toHaveBeenCalledOnce();
-    },
-  );
+  it('says how many connections are being updated, and closes only on a press outside', async () => {
+    setLocale(locale);
+    const data = serverDemo();
+    data.sources = [{ ...data.sources[0], status: 'ready' }];
+    data.collecting = [data.sources[0].id];
+    const close = vi.fn();
+    const panel = () => (
+      <HealthPanel
+        state={computeHealth(data, null, null, false, false)}
+        data={data}
+        busy={false}
+        refresh={vi.fn()}
+        close={close}
+      />
+    );
+    const updating = () => t('health.collecting', { count: 1 });
+    await render(panel());
+    expect(container.textContent).toContain(updating());
+    await act(async () => {
+      container
+        .querySelector('.health-panel')!
+        .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      document.body.click();
+    });
+    expect(close).not.toHaveBeenCalled();
+    await act(async () =>
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    data.collecting = [];
+    await render(panel());
+    expect(container.textContent).not.toContain(updating());
+  });
 
   it.each([false, true])(
     'labels retained nodes with the oldest age or unknown (missing time: %s)',
@@ -1227,28 +1091,16 @@ it.each(['en', 'zh-CN'] as const)(
     });
     await render(<App />);
     expect(attentionCount()).toBe('1');
-    expect(
-      container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
-    ).toHaveLength(1);
-    // One line: what, then a relative age; the cause and times are in the detail it opens.
-    const row = container.querySelector(
-      '#attention li:not(.failed-jobs, .attention-all) .attention-open',
-    )!;
-    expect(row.querySelector('strong')?.textContent).toBe(attentionText(data.attention![0], []));
-    expect(row.querySelector('.attention-age')?.textContent).toBe(
-      relativeTime(source.last_success ?? source.last_attempt),
-    );
-    expect(
-      container.querySelector('#attention li:not(.failed-jobs, .attention-all) small'),
-    ).toBeNull();
-    // What and when only: the cause is not in the row at all, not even as a tooltip or
-    // screen-reader text; it is one click away in the diagnosis.
-    const item = container.querySelector('#attention li:not(.failed-jobs, .attention-all)')!;
+    expect(activeRows()).toHaveLength(1);
+    // One sentence: whose login, and what is wrong; the rest is one click away.
+    const item = activeRows()[0];
+    const row = item.querySelector('.attention-open')!;
+    const title = t('source.cause.timeout', { name: `${source.name} · ${source.username}` });
+    expect(row.querySelector('.attention-title')?.textContent).toBe(title);
+    expect(row.textContent).toContain(t('overview.fix'));
+    expect(item.querySelector('small')).toBeNull();
     const line = item.textContent;
-    expect(line).not.toContain(t('summary.more', { count: 1 }));
     expect(line).not.toContain('second detail');
-    // The row says why in one line; the remote's own words stay in the diagnosis.
-    expect(line).toContain(formatMessage(source.error));
     expect(line).not.toContain(dateTime(source.next_due_at));
     expect(row.hasAttribute('title')).toBe(false);
     expect(item.querySelector('.sr-only')).toBeNull();
@@ -1256,22 +1108,25 @@ it.each(['en', 'zh-CN'] as const)(
     // One control: dismiss, named after the row it dismisses.
     const dismiss = item.querySelectorAll<HTMLButtonElement>('button.attention-dismiss');
     expect(dismiss).toHaveLength(1);
-    expect(dismiss[0].getAttribute('aria-label')).toBe(
-      t('attention.dismiss', { title: attentionText(data.attention![0], []) }),
-    );
+    expect(dismiss[0].getAttribute('aria-label')).toBe(t('attention.dismiss', { title }));
     expect(item.querySelectorAll('button')).toHaveLength(2);
-    await click('#attention li:not(.failed-jobs, .attention-all) button');
+    await click('#attention .attention-open');
     // The row opens the source's reading pane, named after the source.
     expect(routeParams().get('source')).toBe(source.id);
     expect(routeParams().get('repair')).toBeNull();
-    const dialog = container.querySelector('.source-diagnosis')!;
-    expect(dialog.querySelector('h2#modal-title')?.textContent).toBe(source.name);
-    expect(container.querySelector('.modal-close')).toBeNull();
-    // The cause leads; the absolute next try is one of its figures.
-    expect(dialog.querySelector('.callout.red p.lead')?.textContent).toBe(
-      formatMessage(source.error),
+    const dialog = container.querySelector('.drawer:has(.connection-panel)')!;
+    expect(dialog.querySelector('h2#modal-title')?.textContent).toBe(
+      [source.name, source.username].filter(Boolean).join(' · '),
     );
-    expect(dialog.querySelector('dl.figures')?.textContent).toContain(dateTime(source.next_due_at));
+    expect(container.querySelector('.modal-close')).toBeNull();
+    // The cause is the answer, under a heading that already names the login; the absolute next
+    // try waits in the schedule.
+    expect(dialog.querySelector('.connection-answer .figure')?.textContent).toBe(
+      t('source.cause.timeout', { name: source.name }),
+    );
+    expect(dialog.querySelector('.folds dl.kv')?.textContent).toContain(
+      dateTime(source.next_due_at),
+    );
     expect(dialog.querySelector('form')).toBeNull();
     expect(request.mock.calls.filter(([path]) => path.endsWith('/check'))).toHaveLength(0);
     const test = dialog.querySelector<HTMLButtonElement>('.drawer-actions .button.primary')!;
@@ -1318,23 +1173,16 @@ it('keeps service attention visible before any sources are connected', async () 
   });
   await render(<App />);
   // The row names the service fault in one line; its cause is in the health panel it opens.
-  expect(
-    container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
-  ).toHaveLength(1);
-  expect(
-    container.querySelector(
-      '#attention li:not(.failed-jobs, .attention-all) .attention-open strong',
-    )?.textContent,
-  ).toBe(attentionText(data.attention![0], []));
+  expect(activeRows()).toHaveLength(1);
+  expect(activeRows()[0].querySelector('.attention-title')?.textContent).toBe(
+    attentionText(data.attention![0], []),
+  );
   // A service fault cannot be dismissed: the row's only button opens it.
   expect(container.querySelector('#attention .attention-dismiss')).toBeNull();
-  expect(
-    container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all) button'),
-  ).toHaveLength(1);
-  expect(
-    container.querySelector('#attention li:not(.failed-jobs, .attention-all) button')?.className,
-  ).toBe('attention-open');
-  await click('#attention li:not(.failed-jobs, .attention-all) button');
+  expect(activeRows()[0].querySelectorAll('button')).toHaveLength(1);
+  // With nothing connected the page still says how to start.
+  expect(container.querySelector('.first-start')).not.toBeNull();
+  await click('#attention .attention-open');
   expect(container.querySelector('.health-panel')).not.toBeNull();
 });
 
@@ -1347,23 +1195,21 @@ it.each(['en', 'zh-CN'] as const)('keeps example diagnosis read-only in %s', asy
   expect(button.textContent).toBe(t('sources.testConnection'));
   // What is wrong comes before what to press.
   expect(
-    container.querySelector('.callout')!.compareDocumentPosition(button) &
+    container.querySelector('.connection-answer')!.compareDocumentPosition(button) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  // No dead control: the button answers with why nothing runs, and nothing is sent.
-  expect(button.disabled).toBe(false);
-  expect(container.textContent).not.toContain(t('toast.demoReadOnly'));
-  await act(async () => button.click());
-  expect(container.querySelector('[role="status"]')?.textContent).toBe(t('toast.demoReadOnly'));
-  expect(request).not.toHaveBeenCalled();
+  // As in a machine's panel: grey, with the reason in sight, and nothing is sent.
+  expect(button.disabled).toBe(true);
+  expect(container.querySelector('.drawer-actions')!.textContent).toContain(
+    t('instance.offInDemo'),
+  );
+  // Only whether the service reads on its own is asked; nothing is run.
+  expect(request.mock.calls.filter(([path]) => path !== '/health')).toEqual([]);
 });
 
-it.each(['en', 'zh-CN'] as const)('labels failed SSH checks as Checked in %s', async (locale) => {
+it.each(['en', 'zh-CN'] as const)('says a failed SSH check with its fix in %s', async (locale) => {
   const data = serverDemo();
   const item = data.attention!.find((entry) => entry.kind === 'instance_ssh_failed')!;
-  expect(item.since).toBeNull();
-  expect(item.observed_at).not.toBeNull();
-  // An active (not snoozed) row shows its age; a snoozed one shows until when instead.
   delete item.muted;
   request.mockImplementation(async (path) => {
     if (path.startsWith('/dashboard')) return data;
@@ -1372,19 +1218,11 @@ it.each(['en', 'zh-CN'] as const)('labels failed SSH checks as Checked in %s', a
     return [];
   });
   await render(<App />);
-  const params = { age: relativeTime(item.observed_at) };
-  const row = [
-    ...container.querySelectorAll('#attention li:not(.failed-jobs, .attention-all)'),
-  ].find((li) => li.querySelector('strong')?.textContent?.startsWith(item.subject.name));
-  expect(row).toBeDefined();
-  // One line: the age of the failed check, without a "Checked"/"Last seen" caption.
-  expect(row!.querySelector('small')).toBeNull();
-  expect(row!.querySelector('.attention-age')?.textContent).toBe(params.age);
-  const text = row!.textContent;
-  expect(text).not.toContain(`Checked ${params.age}`);
-  expect(text).not.toContain(`Last seen ${params.age}`);
-  // One relative time inline; the absolute time lives in the detail it opens.
-  expect(text).not.toContain(dateTime(item.observed_at));
+  const row = container.querySelector(rowOf(item))!;
+  expect(row.textContent).toContain(t('source.cause.key', { name: item.subject.name }));
+  expect(row.textContent).toContain(t('overview.fix'));
+  // No clock in the line; the times are in the detail it opens.
+  expect(row.textContent).not.toContain(dateTime(item.observed_at));
 });
 
 it.each(['en', 'zh-CN'] as const)(
@@ -1392,26 +1230,23 @@ it.each(['en', 'zh-CN'] as const)(
   async (locale) => {
     setLocale(locale);
     const source = { ...serverDemo().sources[0], username: '', last_success: null };
+    Object.assign(source, { error: null, stale: false });
     const driver = {
       ...driverInfo([], source.driver),
       label: { en: 'Example scheduler', 'zh-CN': '示例调度器' },
     };
     await render(<SourceDiagnosis source={source} demo={false} drivers={[driver]} />);
-    // The first chip is the localized driver label; no login chip without a login.
-    const chips = [...container.querySelectorAll('.drawer-chips code.drawer-id')];
-    expect(chips.map((chip) => chip.textContent)).toEqual([driver.label[locale]]);
-    // Never collected: the state says so and the last success is an honest unknown.
+    // Never collected: the state says so and the last update is an honest never.
     expect(sourceState(source)).toBe('configured');
-    expect(container.querySelector('.drawer-title .status')?.textContent).toBe(
-      statusLabel('configured'),
+    expect(container.querySelector('.connection-answer .figure')!.textContent).toBe(
+      t('status.configured'),
     );
-    const lastSuccess = [...container.querySelectorAll('dl.figures > div')].find(
-      (fact) => fact.querySelector('dt')?.textContent === t('clusters.col.lastSuccess'),
+    // The localized driver leads the quiet line; without a login, nothing stands for one.
+    expect(container.querySelector('.connection-answer .meta')!.textContent).toBe(
+      [driver.label[locale], source.credential, t('time.never')].filter(Boolean).join(' · '),
     );
-    expect(lastSuccess?.querySelector('dd')?.textContent).toBe('—');
-    expect(container.textContent).not.toContain('Last successful collection: —');
     expect(container.textContent).not.toContain('{');
-    expect(request).not.toHaveBeenCalled();
+    expect(request.mock.calls.filter(([path]) => path !== '/health')).toEqual([]);
   },
 );
 
@@ -1449,43 +1284,6 @@ it.each(['instance', 'toolbox'] as const)('opens the %s attention target', async
     );
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   }
-});
-
-it('opens diagnosis from an unmeasured login in the GPUs-in-use hint', async () => {
-  const data = serverDemo();
-  const source = data.sources[0];
-  data.summary.unmeasured = [
-    {
-      subject: { kind: 'source', id: source.id, name: source.name },
-      reason: { code: 'summary_source_stale' },
-    },
-  ];
-  request.mockImplementation(async (path) => {
-    if (path.startsWith('/dashboard')) return data;
-    if (path === '/settings') return { language: 'en' };
-    if (path === '/health') return null;
-    return [];
-  });
-  await render(<App />);
-  // The GPUs-in-use number itself opens what it does not count.
-  const tile = [...container.querySelectorAll('.stat')].find(
-    (element) => element.querySelector('.stat-label')?.textContent === t('overview.allocated'),
-  );
-  const marker = tile!.querySelector<HTMLButtonElement>('.stat-value button.partial');
-  expect(marker?.textContent).toBe(tile!.querySelector('.stat-value')!.textContent);
-  const [link] = await openMarker(marker);
-  await act(async () => link.click());
-  await act(async () => {
-    await vi.dynamicImportSettled();
-  });
-  expect(routeParams().get('source')).toBe(source.id);
-  const dialog = container.querySelector('.source-diagnosis')!;
-  expect(dialog.querySelector('h2#modal-title')?.textContent).toBe(source.name);
-  expect(dialog.querySelector('form')).toBeNull();
-  expect(request.mock.calls.some(([path]) => path.endsWith('/check'))).toBe(false);
-  // The list closed before the diagnosis opened, so only one layer is open.
-  expect(document.querySelector('.unmeasured-list')).toBeNull();
-  expect(marker!.getAttribute('aria-expanded')).toBe('false');
 });
 
 describe('visible dashboard polling', () => {
@@ -1563,7 +1361,8 @@ describe('visible dashboard polling', () => {
     expect(request).toHaveBeenCalledWith('/dashboard?demo=false&since=live-token');
     for (const path of ['/health', '/toolbox', '/nodes?demo=false'])
       expect(request).toHaveBeenCalledWith(path);
-    expect(container.textContent).toContain('Cluster A');
+    // The page stays: an unchanged answer does not send it back to loading.
+    expect(container.querySelector('.history-bar')).not.toBeNull();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     request.mockClear();
     await act(async () => {
@@ -1630,11 +1429,11 @@ describe('visible dashboard polling', () => {
       mockDashboard(data);
       if (action !== 'refresh') window.history.replaceState(null, '', '/#/cloud');
       await render(<App />);
-      if (action === 'probe') await click('tr.clickable');
-      if (action === 'add') await click(`button[aria-label="${t('cloud.add')}"]`);
+      if (action === 'probe') await click('.item-open');
+      if (action === 'add') await openMachineForm();
       request.mockRejectedValueOnce(new Error('Request failed'));
       if (action === 'refresh') await click(`button[aria-label="${t('topbar.refresh')}"]`);
-      if (action === 'probe') await click('.drawer .button.primary');
+      if (action === 'probe') await click('.drawer-actions > button.button');
       if (action === 'add') {
         await act(async () => {
           container
@@ -1774,7 +1573,7 @@ describe('visible dashboard polling', () => {
   });
 });
 
-it('announces health without clock chatter and gives retry buttons source-specific names', async () => {
+it('announces health without clock chatter and names each link in the health panel', async () => {
   const data = serverDemo();
   request.mockImplementation(async (path) => {
     if (path.startsWith('/dashboard')) return data;
@@ -1790,27 +1589,30 @@ it('announces health without clock chatter and gives retry buttons source-specif
   await act(async () => vi.advanceTimersByTimeAsync(60000));
   expect(live.textContent).toBe(before);
   await click('.health-pill');
-  const retries = [...container.querySelectorAll<HTMLButtonElement>('.health-row .link')];
-  // One per source, except a source that is being collected right now.
-  expect(retries.length).toBe(data.sources.filter((source) => source.status !== 'syncing').length);
-  expect(new Set(retries.map((button) => button.getAttribute('aria-label'))).size).toBe(
-    retries.length,
-  );
-  for (const retry of retries)
-    expect(retry.getAttribute('aria-label')).toContain(t('common.retry'));
+  const links = [...container.querySelectorAll<HTMLAnchorElement>('.health-panel li a')];
+  expect(links.length).toBeGreaterThan(1);
+  expect(new Set(links.map((link) => link.textContent)).size).toBe(links.length);
+  for (const link of links) expect(link.getAttribute('href')).toContain('#/sources?source=');
 });
 
 it('keeps real host identifiers out of example collection-machine text', async () => {
-  window.history.replaceState(null, '', '/?demo=true#/sources');
+  const data = serverDemo();
+  window.history.replaceState(
+    null,
+    '',
+    `/?demo=true#/sources?source=${encodeURIComponent(data.sources[0].id)}`,
+  );
   request.mockImplementation(async (path) => {
-    if (path.startsWith('/dashboard')) return serverDemo();
+    if (path.startsWith('/dashboard')) return data;
     if (path === '/health')
       return { status: 'ok', server_host: 'private-host-fixture', polling: true };
     return [];
   });
   await render(<App />);
   expect(container.textContent).not.toContain('private-host-fixture');
-  expect(container.querySelector('.route-path')?.textContent).toContain(t('routes.here'));
+  expect(container.querySelector('.drawer:has(.connection-panel)')?.textContent).toContain(
+    t('connection.client'),
+  );
 });
 
 it.each(['queued', 'syncing'])(
@@ -1829,21 +1631,17 @@ it.each(['queued', 'syncing'])(
       return [];
     });
     await render(<App />);
-    const next = t('health.nextAttempt', { time: dateTime(source.next_due_at) });
-    // The row keeps one relative age; neither the next try nor "overdue" is inlined.
+    const next = dateTime(source.next_due_at);
+    // The row keeps one relative age; the next try is not inlined.
     expect(container.querySelector('#attention')?.textContent).not.toContain(next);
-    expect(container.querySelector('#attention')?.textContent).not.toContain(
-      t('health.overdue', { time: dateTime(source.next_due_at) }),
-    );
     await click('#attention li:not(.failed-jobs, .attention-all) button');
-    const dialog = container.querySelector('.source-diagnosis')!;
-    // The pane gives the next try as a figure, and no overdue reason while it is collecting.
-    const nextTry = [...dialog.querySelectorAll('dl.figures > div')].find(
+    const dialog = container.querySelector('.drawer:has(.connection-panel)')!;
+    // The schedule keeps the next try, and does not call it late while it is collecting.
+    const nextTry = [...dialog.querySelectorAll('.folds dl.kv > div')].find(
       (fact) => fact.querySelector('dt')?.textContent === t('sources.nextTry'),
     );
     expect(nextTry?.querySelector('dd')?.textContent).toBe(dateTime(source.next_due_at));
-    expect(dialog.textContent).not.toContain(t('health.overdueReason'));
-    expect(dialog.querySelector('.callout.red')).toBeNull();
+    expect(dialog.querySelector('.red-text')).toBeNull();
   },
 );
 
@@ -1860,7 +1658,7 @@ it.each(['en', 'zh-CN'] as const)(
       log: [],
       ai_ready: false,
     });
-    await render(<NotifyPage ctx={{ ...context('notify'), groups: [] }} />);
+    await render(<NotifyPage ctx={{ ...context('notify'), groups: [], attention: [] }} />);
     const add = Array.from(container.querySelectorAll('button')).find((button) =>
       button.textContent?.includes(t('notify.addRule')),
     );
@@ -1876,6 +1674,9 @@ it.each(['en', 'zh-CN'] as const)(
     )!;
     request.mockResolvedValueOnce({ subject: 'Preview', body: 'Sample', example: true });
     await act(async () => previewButton.click());
+    expect(container.textContent).toContain(t('notify.preview.example'));
+    // Of the AI model only where the rule asks one.
+    expect(container.textContent).not.toContain(t('notify.preview.plain'));
     expect(request).toHaveBeenCalledWith(
       '/plugins/notify/rules/preview',
       expect.objectContaining({ events: ['job.finished'], outcomes: EMPTY_RULE.outcomes }),
@@ -1883,6 +1684,8 @@ it.each(['en', 'zh-CN'] as const)(
     finished.checked = true;
     const outcomes = container.querySelectorAll<HTMLInputElement>('input[name="outcomes"]');
     expect(outcomes).toHaveLength(10);
+    // Nothing preset: a new rule about jobs that end is about every outcome.
+    expect([...outcomes].filter((checkbox) => checkbox.checked)).toEqual([]);
     for (const checkbox of outcomes) checkbox.checked = checkbox.value === 'timeout';
     container.querySelector<HTMLInputElement>('input[name="name"]')!.value = 'Timeouts';
     await act(async () =>
@@ -1898,13 +1701,21 @@ it.each(['en', 'zh-CN'] as const)(
   },
 );
 
-it.each(['en', 'zh-CN'] as const)('shows saved Notify outcome filters in %s', async (language) => {
+it.each(['en', 'zh-CN'] as const)('words saved Notify outcome filters in %s', async (language) => {
   setLocale(language);
+  const rule = (id: string, outcomes = EMPTY_RULE.outcomes) => ({
+    ...EMPTY_RULE,
+    id,
+    name: id,
+    channels: ['team'],
+    outcomes,
+  });
   request.mockResolvedValue({
     channels: [{ id: 'team', name: 'Team', kind: 'webhook', config: {} }],
     rules: [
-      { ...EMPTY_RULE, id: 'failures', name: 'Failures', channels: ['team'] },
-      { ...EMPTY_RULE, id: 'all', name: 'All', channels: ['team'], outcomes: [] },
+      rule('failures'),
+      rule('all', []),
+      rule('both', [...EMPTY_RULE.outcomes!, 'completed']),
     ],
     kinds: [],
     event_types: ['job.finished'],
@@ -1912,15 +1723,25 @@ it.each(['en', 'zh-CN'] as const)('shows saved Notify outcome filters in %s', as
     log: [],
     ai_ready: false,
   });
-  await render(<NotifyPage ctx={{ ...context('notify'), groups: [] }} />);
-  const summaries = Array.from(container.querySelectorAll('.rows .sub')).map(
-    (row) => row.textContent,
+  await render(<NotifyPage ctx={{ ...context('notify'), groups: [], attention: [] }} />);
+  // The idle rule's own line leads to Settings, where its limits are set.
+  const summaries = Array.from(container.querySelectorAll('.notify-list li .meta'))
+    .filter((row) => !row.querySelector('a'))
+    .map((row) => row.textContent);
+  const label = t('notify.tell.ended');
+  const both = [...EMPTY_RULE.outcomes!, 'completed']
+    .map((outcome) => t(OUTCOME_LABELS[outcome]))
+    .join(t('common.listSeparator'));
+  // The rule that answers "A job fails" says where only; its question says the rest.
+  expect(container.querySelector('.notify-list li strong')!.textContent).toBe(
+    t('notify.tell.failed'),
   );
-  const label = t('notify.event.finished');
-  expect(summaries).toContain(
-    `${t('notify.rule.filteredOutcomes', { event: label, outcomes: EMPTY_RULE.outcomes!.map((outcome) => t(OUTCOME_LABELS[outcome])).join(t('common.listSeparator')) })} → Team`,
-  );
-  expect(summaries).toContain(`${label} → Team`);
+  expect(summaries.slice(0, 3)).toEqual([
+    '→\u00a0Team',
+    `${label} →\u00a0Team`,
+    // Success is in it too, so "A job fails" alone would not be the whole truth.
+    `${t('notify.rule.filteredOutcomes', { event: label, outcomes: both })} →\u00a0Team`,
+  ]);
 });
 
 it.each([
@@ -1963,30 +1784,39 @@ it.each([
   ]);
   await render(<ActivityPage ctx={activityContext()} />);
   expect(request).toHaveBeenCalledWith(
-    '/events?demo=false&group=1&include=changes&delivery=true&range=24h&limit=30',
+    '/events?demo=false&group=1&delivery=true&range=24h&category=jobs&limit=30',
   );
   const summary = container.querySelector('summary')!;
-  expect(summary.textContent).toContain(`sweep ×${count}`);
-  expect(summary.textContent).toContain(t('notify.event.finished'));
-  expect(summary.querySelector('.dot.red')).not.toBeNull();
+  expect(summary.textContent).toContain(`sweep\u00a0· ${t('jobs.run.tasks', { count })}`);
+  expect(summary.textContent).toContain(t('job.state.ended'));
   expect(container.querySelector('details')!.open).toBe(false);
   await click('summary');
   expect(container.querySelector('details')!.open).toBe(true);
-  expect(container.querySelectorAll('details li')).toHaveLength(capped ? 51 : 3);
+  // A long group shows its first ten and a button for the rest.
+  expect(container.querySelectorAll('details li')).toHaveLength(capped ? 11 : 3);
+  const rest = container.querySelector<HTMLButtonElement>('.history-rest button');
   if (capped) {
-    expect(container.querySelector('details li:last-child')!.textContent).toBe(
-      t('event.more', { count: 10 }),
+    expect(rest!.textContent).toBe(t('history.showRest', { count: 50 }));
+    // The others are read from the log by the ids the batch names.
+    request.mockResolvedValue(
+      Array.from({ length: 10 }, (_, index) => ({ ...children[0], id: 60 - index })),
     );
+    await act(async () => rest!.click());
+    expect(request).toHaveBeenLastCalledWith(
+      '/events?demo=false&delivery=true&include=changes&limit=200&before_id=61',
+    );
+    expect(container.querySelectorAll('details li')).toHaveLength(60);
+    expect(container.querySelector('.history-rest')).toBeNull();
   } else {
-    expect(container.textContent).not.toContain(t('event.more', { count: 0 }));
+    expect(rest).toBeNull();
   }
   for (let index = 0; index < 3; index++) {
     expect(container.querySelectorAll('details li')[index].textContent).toContain(
       `sweep [100_${index}]`,
     );
   }
-  for (const outcome of ['completed', 'failed', 'unknown']) {
-    expect(container.querySelector('details')!.textContent).toContain(t(OUTCOME_LABELS[outcome]));
+  for (const outcome of [OUTCOME_LABELS.completed, OUTCOME_LABELS.failed, 'job.outcomeUnknown']) {
+    expect(container.querySelector('details')!.textContent).toContain(t(outcome as MessageKey));
   }
   expect(summary.textContent).toContain(
     t('event.between', {
@@ -2058,12 +1888,17 @@ it.each(['en', 'zh-CN'] as const)(
         { id: 4, at: now.toISOString(), status: 'failed', channel: 'team', count: 5 },
       ],
     });
-    await render(<NotifyPage ctx={{ ...context('notify'), groups: [] }} />);
+    await render(<NotifyPage ctx={{ ...context('notify'), groups: [], attention: [] }} />);
+    const all = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === t('notify.showAll', { count: 4 }),
+    )!;
+    await act(async () => all.click());
     expect(container.textContent).not.toContain(t('notify.groupCount', { count: 3 }));
     expect(container.textContent).toContain(t('notify.groupCount', { count: 4 }));
     expect(container.textContent).toContain(t('notify.groupCount', { count: 5 }));
-    const zeroMessage = container.querySelectorAll('tbody tr')[1].querySelectorAll('td')[0];
-    expect(zeroMessage.textContent).toBe('—');
+    // The list of what was sent comes last; a row without a subject says so with a dash.
+    const sent = [...container.querySelectorAll('.notify-list')].at(-1)!.querySelectorAll('li');
+    expect(sent[1].querySelector('.grow > span')!.textContent).toBe('—');
   },
 );
 
@@ -2093,30 +1928,16 @@ it.each(['en', 'zh-CN'] as const)(
       },
     ];
     request.mockResolvedValue(rows);
-    await render(<ActivityTeaser ctx={activityContext()} />);
-    expect(container.querySelectorAll('.activity > li')).toHaveLength(2);
-    expect(container.querySelectorAll('.activity .event-state.kind')).toHaveLength(2);
-    expect(container.querySelector('.activity .dot')).toBeNull();
-    expect(container.querySelector('.activity button')).toBeNull();
-    // Rows say what happened in a few words; the period is in the row's details.
-    expect(container.textContent).toContain(language === 'en' ? 'not observed' : '未被观测');
-    expect(container.textContent).toContain(t('event.short.sourceGap', { source: 'Cluster A' }));
-    expect(container.textContent).toContain(t('event.short.serviceGap'));
-    expect(container.textContent).not.toContain(
-      language === 'en' ? 'computer was asleep' : '电脑处于睡眠状态',
-    );
-    expect(container.textContent).not.toContain(dateTime(rows[0].data.unobserved_from));
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    // The Activity page's row details carry the full sentence with the period.
+    // The Activity page lists gaps under their own filter; a row's details carry the period.
+    window.history.replaceState(null, '', '/#/activity?type=gaps');
     await render(<ActivityPage ctx={activityContext()} />);
     const details = [...container.querySelectorAll('.activity-detail-text')].map(
       (node) => node.textContent,
     );
     expect(details).toHaveLength(2);
-    expect(details[0]).toContain(language === 'en' ? 'was not observed' : '未被观测');
+    expect(details[0]).toContain(language === 'en' ? 'No data from' : '的数据');
     expect(details[0]).toContain(dateTime(rows[0].data.unobserved_from));
-    expect(details[1]).toContain(language === 'en' ? 'computer was asleep' : '电脑处于睡眠状态');
+    expect(details[1]).toContain(language === 'en' ? 'computer was asleep' : '电脑在休眠');
     expect(details[1]).toContain(dateTime(rows[1].data.from));
   },
 );
@@ -2155,24 +1976,19 @@ it.each(['en', 'zh-CN'] as const)(
       ...ctx,
       data: { ...ctx.data, sources },
     });
-    await render(<ActivityTeaser ctx={withSources([source])} />);
-    expect(request).toHaveBeenCalledWith(
-      '/events?demo=false&include=changes&group=1&delivery=true&limit=50&after_id=0',
-    );
-    expect(container.querySelectorAll('.activity a')).toHaveLength(1);
-    expect(container.querySelector('.activity a')?.getAttribute('href')).toBe(
-      '#/sources?group=cluster-a',
-    );
-    expect(container.querySelectorAll('.activity .event-state.kind')).toHaveLength(3);
-    expect(container.querySelector('.activity .dot')).toBeNull();
-    expect(container.querySelector('.activity button')).toBeNull();
-    expect(container.querySelector('.activity small')).toBeNull();
+    const links = () =>
+      [...container.querySelectorAll('.activity button')].map((button) => button.textContent);
+    window.history.replaceState(null, '', '/#/activity?type=changes');
+    await render(<ActivityPage ctx={withSources([source])} />);
+    expect(links()).toEqual([t('activity.openSource')]);
+    // Your own change is an entry, not a state: nothing marks it.
+    expect(container.querySelector('.activity .item-what')).toBeNull();
     expect(container.textContent).toContain(
-      language === 'en' ? 'You paused Cluster A' : '你暂停了 Cluster A 的采集',
+      language === 'en' ? 'You paused Cluster A' : '你暂停了“Cluster A”',
     );
     // A dashboard poll removes the link even if the Activity rows did not change.
-    await render(<ActivityTeaser ctx={withSources([])} />);
-    expect(container.querySelector('.activity a')).toBeNull();
+    await render(<ActivityPage ctx={withSources([])} />);
+    expect(links()).toEqual([]);
     expect(container.querySelectorAll('.activity > li')).toHaveLength(3);
   },
 );
@@ -2182,7 +1998,7 @@ it.each(['en', 'zh-CN'] as const)(
   async (language) => {
     setLocale(language);
     const tools = [
-      { ...context('notify').tools[0], name: { en: 'Notifications', 'zh-CN': '任务提醒' } },
+      { ...context('notify').tools[0], name: { en: 'Notifications', 'zh-CN': '提醒' } },
       { ...context('chat').tools[0], name: { en: 'Team messages', 'zh-CN': '团队留言' } },
     ];
     const rows: DeckEvent[] = [...tools, { id: 'removed', name: { en: 'Old tool' } }].map(
@@ -2198,9 +2014,11 @@ it.each(['en', 'zh-CN'] as const)(
     await render(<ActivityPage ctx={{ ...activityContext(), tools }} />);
     for (const name of language === 'en'
       ? ['Notifications', 'Team messages', 'Old tool']
-      : ['任务提醒', '团队留言', 'Old tool']) {
+      : ['提醒', '团队留言', 'Old tool']) {
+      const said = t('event.change.tool.on', { name });
+      // A Chinese name stands against the Chinese before it, with no space between.
       expect(container.querySelector('.activity')?.textContent).toContain(
-        t('event.change.tool.on', { name }),
+        /^[A-Z]/.test(name) ? said : said.replace(' ', ''),
       );
     }
     // A removed tool keeps its recorded name without needing a new Activity poll.
@@ -2211,12 +2029,13 @@ it.each(['en', 'zh-CN'] as const)(
   },
 );
 
-it('scrolls only the selected Sources group without hiding other groups', async () => {
+it('scrolls only the selected group of connections without hiding the others', async () => {
   const data = serverDemo();
   const ctx = {
     ...context('sources'),
     data,
     groups: groupsOf(data),
+    attention: [],
     nodes: [],
     drivers: [],
     demo: true,
@@ -2224,22 +2043,18 @@ it('scrolls only the selected Sources group without hiding other groups', async 
   const scroll = vi.mocked(Element.prototype.scrollIntoView);
   const first = ctx.groups.find((group) => group.key === 'example:cluster-b')!;
   const second = ctx.groups.find((group) => group.key === 'example:cluster-d')!;
+  const row = (key: string) => document.getElementById(`source-group:${key}`);
   await render(<SourcesPage ctx={{ ...ctx, group: first.key }} />);
-  const panel = document.getElementById(`source-group:${first.key}`);
-  // One table for every source: a group is a body of rows in it.
-  expect(panel?.tagName).toBe('TBODY');
+  expect(row(first.key)).not.toBeNull();
   expect(scroll).toHaveBeenCalledWith({ block: 'start' });
-  expect(scroll.mock.contexts.every((element) => element === panel)).toBe(true);
-  expect(container.querySelectorAll('.source-group')).toHaveLength(
-    ctx.groups.filter((group) => group.sources.length).length + 1,
-  );
+  expect(scroll.mock.contexts.every((element) => element === row(first.key))).toBe(true);
   scroll.mockClear();
   // Updating dashboard data with the same group must not yank the user's scroll position.
   await render(<SourcesPage ctx={{ ...ctx, groups: [...ctx.groups], group: first.key }} />);
   expect(scroll).not.toHaveBeenCalled();
   await render(<SourcesPage ctx={{ ...ctx, group: second.key }} />);
   expect(scroll).toHaveBeenCalledTimes(1);
-  expect(scroll.mock.contexts[0]).toBe(document.getElementById(`source-group:${second.key}`));
+  expect(scroll.mock.contexts[0]).toBe(row(second.key));
   for (const group of ['all', 'missing']) {
     scroll.mockClear();
     await render(<SourcesPage ctx={{ ...ctx, group }} />);
@@ -2249,7 +2064,7 @@ it('scrolls only the selected Sources group without hiding other groups', async 
   }
   const manual = ctx.groups.find((group) => !group.sources.length)!;
   await render(<SourcesPage ctx={{ ...ctx, group: manual.key }} />);
-  expect(scroll.mock.contexts).toEqual([document.getElementById('source-manual')]);
+  expect(scroll.mock.contexts).toEqual([row(manual.key)]);
 });
 
 it.each(['en', 'zh-CN'] as const)(
@@ -2281,23 +2096,6 @@ it.each(['en', 'zh-CN'] as const)(
       row('change.import', 'imported', ['credential']),
       row('change.source', 'edited', []),
     ].map((event, id) => ({ ...event, id }));
-    // Overview rows are one line: changed fields are not repeated under them.
-    // It shows five rows at most, so every row gets its turn in a batch of five.
-    for (let start = 0; start < rows.length; start += 5) {
-      const batch = rows.slice(start, start + 5);
-      request.mockResolvedValue(batch);
-      await render(<ActivityTeaser key={start} ctx={activityContext()} />);
-      const lines = [...container.querySelectorAll('.activity > li')];
-      expect(lines).toHaveLength(batch.length);
-      for (const line of lines) {
-        expect(line.querySelector('small')).toBeNull();
-        expect(line.textContent).not.toContain(changeFieldLabel('credential'));
-      }
-      expect(container.textContent).not.toContain('secret-value');
-      expect(container.textContent).not.toContain('private-region');
-    }
-    await act(async () => root.unmount());
-    root = createRoot(container);
     request.mockResolvedValue(rows);
     // The Activity page's row details name only the fields that matter.
     await render(<ActivityPage ctx={activityContext()} />);
@@ -2325,7 +2123,7 @@ it.each(['en', 'zh-CN'] as const)(
 it.each(['en', 'zh-CN'] as const)(
   'acknowledges, snoozes and unmutes attention with shared counts in %s',
   async (locale) => {
-    const data = serverDemo();
+    const data = attentionDemo();
     // Failed jobs have their own rows and are not dismissed; the quiet line needs none.
     data.recent_failures = [];
     setLocale(locale);
@@ -2357,21 +2155,20 @@ it.each(['en', 'zh-CN'] as const)(
     // Before anything is dismissed the top bar counts what the list shows.
     expect(healthBefore).toMatchObject({
       level: 'error',
-      count: 5,
+      count: 6,
       quiet: false,
-      label: t('health.attention', { count: 5 }),
+      label: t('health.attention', { count: 6 }),
     });
     await render(<App />);
     const writes = () => request.mock.calls.filter(([path]) => path.startsWith('/attention/'));
-    assertCounts(5);
+    assertListed(5);
+    expect(attentionCount()).toBe('2');
     // Each active row opens its detail or is dismissed: one control, named after the row.
     for (const row of activeRows()) {
-      const title = row.querySelector('.attention-open strong')!.textContent!;
+      const title = row.querySelector('.attention-title')!.textContent!;
       const buttons = row.querySelectorAll('button');
       expect(buttons).toHaveLength(2);
-      expect(buttons[0].matches('li:not(.failed-jobs, .attention-all) > .attention-open')).toBe(
-        true,
-      );
+      expect(buttons[0].matches('.attention-open')).toBe(true);
       expect(buttons[1].matches('.icon-button.attention-dismiss')).toBe(true);
       expect(buttons[1].getAttribute('aria-label')).toBe(t('attention.dismiss', { title }));
       expect(buttons[1].getAttribute('title')).toBe(t('attention.dismiss', { title }));
@@ -2379,7 +2176,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(container.querySelector('#attention [aria-haspopup="menu"]')).toBeNull();
     expect(container.querySelector('#attention-demo-note')).toBeNull();
     expect(container.querySelector<HTMLDetailsElement>('.attention-muted')!.open).toBe(false);
-    expect(mutedSummary()).toBe(t('attention.acknowledged', { count: 2 }));
+    assertHidden(1);
     expect(container.querySelector('.attention-muted')?.textContent).toContain(
       t('attention.snoozedUntil', {
         time: dateTime(
@@ -2389,22 +2186,28 @@ it.each(['en', 'zh-CN'] as const)(
     );
     // A dismissed row has one Restore instead.
     for (const row of container.querySelectorAll('.attention-muted li')) {
-      const restore = row.querySelectorAll('button.button.small.quiet');
+      const restore = row.querySelectorAll('button.button.small');
       expect(restore).toHaveLength(1);
       expect(restore[0].textContent).toBe(t('attention.unmute'));
+      expect(restore[0].getAttribute('aria-label')).toBe(
+        t('attention.unmuteNamed', {
+          title: row.querySelector('.attention-title')!.textContent!,
+        }),
+      );
       expect(row.querySelector('.attention-dismiss')).toBeNull();
     }
     const key = data.attention![0].key;
     const fingerprint = data.attention![0].fingerprint;
-    const firstTitle = activeRows()[0].querySelector('strong')!.textContent;
+    const title = firstTitle();
     await dismissFirst();
     expect(request).toHaveBeenCalledWith(
       `/attention/${encodeURIComponent(key)}`,
       { action: 'acknowledge', until: undefined, fingerprint },
       'PUT',
     );
-    assertCounts(4);
-    expect(mutedSummary()).toBe(t('attention.acknowledged', { count: 3 }));
+    assertListed(4);
+    expect(attentionCount()).toBe('1');
+    assertHidden(2);
     // Undo in the toast restores it at once.
     await toastAction(t('layer.undo'));
     expect(writes().at(-1)).toEqual([
@@ -2412,38 +2215,38 @@ it.each(['en', 'zh-CN'] as const)(
       { action: 'clear', until: undefined },
       'PUT',
     ]);
-    assertCounts(5);
-    expect(mutedSummary()).toBe(t('attention.acknowledged', { count: 2 }));
-    expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
+    assertListed(5);
+    assertHidden(1);
+    expect(firstTitle()).toBe(title);
     // Restore in the Dismissed disclosure does the same later.
     await dismissFirst();
-    assertCounts(4);
+    assertListed(4);
     await click('.attention-muted summary');
     const restored = container.querySelector('.attention-muted li:first-child')!;
-    expect(restored.querySelector('strong')?.textContent).toBe(firstTitle);
+    expect(restored.querySelector('.attention-title')?.textContent).toBe(title);
     const nextMuted = container.querySelector('.attention-muted li:nth-child(2) .attention-open');
-    await click('.attention-muted li:first-child button.button.small.quiet');
+    await click('.attention-muted li:first-child button.button.small');
     expect(writes().at(-1)).toEqual([
       `/attention/${encodeURIComponent(key)}`,
       { action: 'clear', until: undefined },
       'PUT',
     ]);
-    assertCounts(5);
+    assertListed(5);
     expect(document.activeElement).toBe(nextMuted);
     expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
       t('attention.unmutedToast'),
     );
-    expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
+    expect(firstTitle()).toBe(title);
     // Snoozing lives in the detail each row opens: the source pane for a source, the drawer for
     // a machine. Their "⋯" menu offers both durations.
     const lowUse = data.attention!.find((item) => item.action === 'instance' && !item.muted)!;
     const snoozeLabels = [t('attention.oneHour'), t('attention.tomorrow')];
     for (const [until, item, pane, heading] of [
-      ['1h', data.attention![0], '.source-diagnosis', '#modal-title'],
+      ['1h', data.attention![0], '.drawer:has(.connection-panel)', '#modal-title'],
       ['tomorrow', lowUse, '.drawer', '#detail-title'],
     ] as const) {
-      await openAttentionRow(activeRowTitle(item));
-      expect(container.querySelector(`${pane} ${heading}`)?.textContent).toBe(
+      await openAttentionRow(item);
+      expect(container.querySelector(`${pane} ${heading}`)?.textContent).toContain(
         [...data.sources, ...data.instances].find((entry) => entry.id === item.subject.id)!.name,
       );
       const trigger = moreTrigger(pane);
@@ -2457,7 +2260,7 @@ it.each(['en', 'zh-CN'] as const)(
       });
       // Opening the menu writes nothing; focus moves to its first item.
       expect(writes()).toHaveLength(before);
-      assertCounts(until === '1h' ? 5 : 4);
+      assertListed(until === '1h' ? 5 : 4);
       const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
       // Both durations are offered, in order, wherever the pane's other actions sit.
       const snoozes = items.filter((entry) => snoozeLabels.includes(entry.textContent ?? ''));
@@ -2475,7 +2278,7 @@ it.each(['en', 'zh-CN'] as const)(
       expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
         t('attention.snoozedToast'),
       );
-      assertCounts(until === '1h' ? 4 : 3);
+      assertListed(until === '1h' ? 4 : 3);
       // A snoozed item has nothing left to snooze; the menu keeps its other entries.
       const after = (await openMore(pane)).map((entry) => entry.textContent);
       expect(after.length).toBeGreaterThan(0);
@@ -2483,25 +2286,15 @@ it.each(['en', 'zh-CN'] as const)(
       await act(async () => moreTrigger(pane).click());
       await closePane(pane);
     }
-    await dismissFirst();
-    assertCounts(2);
-    await dismissFirst();
-    assertCounts(1);
-    await dismissFirst();
-    assertCounts(0);
-    // Nothing left: one quiet line, no heading, and the Dismissed disclosure.
-    const quiet = container.querySelector('#attention')!;
-    expect(quiet.matches('section.attention-quiet')).toBe(true);
-    expect(quiet.querySelector('h2')).toBeNull();
-    expect(quiet.querySelectorAll(':scope > p')).toHaveLength(1);
-    expect(quiet.querySelector(':scope > p')?.textContent).toBe(t('overview.attention.none'));
-    expect(container.querySelector('#attention > ul')).toBeNull();
-    expect(mutedSummary()).toBe(t('attention.acknowledged', { count: data.attention!.length }));
-    expect(computeHealth(data, null, null, false, false)).toMatchObject({
-      count: 0,
-      quiet: true,
-      faults: [],
-    });
+    for (const left of [2, 1, 0]) {
+      await dismissFirst();
+      assertListed(left);
+    }
+    // Nothing left to do: no card and no heading, only the way back to what is hidden.
+    expect(container.querySelector('#attention .needs-card')).toBeNull();
+    expect(container.querySelector('#attention h2')).toBeNull();
+    assertHidden(6);
+    expect(computeHealth(data, null, null, false, false)).toMatchObject({ count: 1 });
   },
 );
 
@@ -2510,7 +2303,7 @@ it.each(['en', 'zh-CN'] as const)(
   async (locale) => {
     setLocale(locale);
     window.history.replaceState(null, '', '/?demo=true');
-    const data = serverDemo();
+    const data = attentionDemo();
     request.mockImplementation(async (path) => {
       if (path.startsWith('/dashboard')) return structuredClone(data);
       if (path === '/settings') return { language: locale };
@@ -2523,71 +2316,69 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => {
       await vi.dynamicImportSettled();
     });
-    assertCounts(5);
+    assertListed(5);
     expect(container.querySelector('#attention-demo-note')).toBeNull();
     const controls = container.querySelectorAll<HTMLButtonElement>('#attention .attention-dismiss');
     expect(controls).toHaveLength(5);
     for (const control of controls) expect(control.disabled).toBe(false);
-    const firstTitle = activeRows()[0].querySelector('strong')!.textContent;
+    const title = firstTitle();
     // Dismiss, then Undo in the toast.
     await dismissFirst();
-    assertCounts(4);
-    expect(mutedSummary()).toBe(t('attention.acknowledged', { count: 3 }));
-    expect(container.querySelector('.attention-muted li:first-child strong')?.textContent).toBe(
-      firstTitle,
-    );
+    assertListed(4);
+    assertHidden(2);
+    expect(
+      container.querySelector('.attention-muted li:first-child .attention-title')?.textContent,
+    ).toBe(title);
     await toastAction(t('layer.undo'));
-    assertCounts(5);
-    expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
+    assertListed(5);
+    expect(firstTitle()).toBe(title);
     // Dismiss, then Restore from the Dismissed disclosure.
     await dismissFirst();
-    assertCounts(4);
+    assertListed(4);
     await click('.attention-muted summary');
-    await click('.attention-muted li:first-child button.button.small.quiet');
-    assertCounts(5);
+    await click('.attention-muted li:first-child button.button.small');
+    assertListed(5);
     expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
       t('attention.unmutedToast'),
     );
     // Snoozing from a machine's drawer is local too.
     const lowUse = data.attention!.find((item) => item.action === 'instance' && !item.muted)!;
-    await openAttentionRow(activeRowTitle(lowUse));
+    await openAttentionRow(lowUse);
     await snooze('.drawer', 'tomorrow');
-    assertCounts(4);
+    assertListed(4);
     expect(container.querySelector('.toasts[role="status"]')?.textContent).toContain(
       t('attention.snoozedToast'),
     );
     await closePane('.drawer');
     const midnight = new Date();
     midnight.setHours(24, 0, 0, 0);
-    const snoozed = [...container.querySelectorAll('.attention-muted li')].find(
-      (row) => row.querySelector('strong')?.textContent === activeRowTitle(lowUse),
-    );
+    const snoozed = container.querySelector(`.attention-muted ${rowOf(lowUse).split(' ')[1]}`);
     expect(snoozed?.textContent).toContain(
       t('attention.snoozedUntil', { time: dateTime(midnight.toISOString()) }),
     );
     await dismissFirst();
-    assertCounts(3);
+    assertListed(3);
     expect(sent()).toHaveLength(0);
     // Leaving and re-entering example mode starts over.
     await switchMode();
     await switchMode();
     expect(new URLSearchParams(window.location.search).get('demo')).toBe('true');
-    assertCounts(5);
-    expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
+    assertListed(5);
+    expect(firstTitle()).toBe(title);
     // So does a reload.
     await dismissFirst();
-    assertCounts(4);
+    assertListed(4);
     await act(async () => root.unmount());
     root = createRoot(container);
     await render(<App />);
-    assertCounts(5);
-    expect(activeRows()[0].querySelector('strong')?.textContent).toBe(firstTitle);
+    assertListed(5);
+    expect(firstTitle()).toBe(title);
     expect(sent()).toHaveLength(0);
   },
 );
 
 it('keeps a failed acknowledgement visible and reports the error', async () => {
-  const data = serverDemo();
+  const data = attentionDemo();
   request.mockImplementation(async (path) => {
     if (path.startsWith('/dashboard')) return data;
     if (path.startsWith('/attention/')) throw new Error('Save failed');
@@ -2595,25 +2386,24 @@ it('keeps a failed acknowledgement visible and reports the error', async () => {
     return [];
   });
   await render(<App />);
-  const title = activeRows()[0].querySelector('strong')!.textContent;
-  await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
+  const title = firstTitle();
+  await click('#attention .needs-card li .attention-dismiss');
   expect(request.mock.calls.some(([path]) => path.startsWith('/attention/'))).toBe(true);
-  expect(attentionCount()).toBe('5');
+  expect(attentionCount()).toBe('2');
   expect(container.textContent).toContain('Save failed');
-  expect(container.textContent).not.toContain(t('attention.acknowledgedToast'));
+  expect(container.textContent).not.toContain(t('attention.hiddenToast', { name: '' }));
   // The row stays where it was, its one control usable again.
-  expect(activeRows()[0].querySelector('strong')?.textContent).toBe(title);
+  expect(firstTitle()).toBe(title);
   expect(
-    container.querySelector<HTMLButtonElement>(
-      '#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss',
-    )?.disabled,
+    container.querySelector<HTMLButtonElement>('#attention .needs-card li .attention-dismiss')
+      ?.disabled,
   ).toBe(false);
 });
 
 it.each(['en', 'zh-CN'] as const)(
   'reloads changed attention after failed actions and keeps the error in %s',
   async (locale) => {
-    const data = serverDemo();
+    const data = attentionDemo();
     let reads = 0;
     request.mockImplementation(async (path, body) => {
       if (path.startsWith('/dashboard')) {
@@ -2626,10 +2416,8 @@ it.each(['en', 'zh-CN'] as const)(
         // The cause changed on the server; the row's one line names what is now affected.
         data.attention![0].fingerprint = `changed-${reads}`;
         data.attention![0].details = [`Changed cause ${reads}`];
-        data.attention![0].subject = {
-          ...data.attention![0].subject,
-          name: `Changed cause ${reads}`,
-        };
+        data.sources.find((source) => source.id === data.attention![0].subject.id)!.username =
+          `Changed cause ${reads}`;
         if ((body as { action: string }).action === 'clear') throw new Error('Save failed');
         throw new ApiError(409, { code: 'attention_changed' });
       }
@@ -2640,21 +2428,21 @@ it.each(['en', 'zh-CN'] as const)(
       const before = reads;
       const current = data.attention![0].fingerprint;
       if (action === 'acknowledge') {
-        await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-dismiss');
+        await click('#attention .needs-card li .attention-dismiss');
       } else if (action === 'snooze') {
         // Snooze is in the source pane the row opens.
-        await click('#attention > ul > li:not(.failed-jobs, .attention-all) .attention-open');
-        await snooze('.source-diagnosis', '1h');
+        await click('#attention .needs-card li .attention-open');
+        await snooze('.drawer:has(.connection-panel)', '1h');
         // It sends the fingerprint of the cause the page reloaded after the first conflict.
         const writes = request.mock.calls.filter(([path]) => path.startsWith('/attention/'));
         expect(writes.at(-1)?.slice(1)).toEqual([
           { action: 'snooze', until: '1h', fingerprint: current },
           'PUT',
         ]);
-        await closePane('.source-diagnosis');
+        await closePane('.drawer:has(.connection-panel)');
       } else {
         await click('.attention-muted summary');
-        await click('.attention-muted li:first-child button.button.small.quiet');
+        await click('.attention-muted li:first-child button.button.small');
       }
       expect(reads).toBeGreaterThan(before);
       expect(container.querySelector('#attention')?.textContent).toContain(
@@ -2663,7 +2451,7 @@ it.each(['en', 'zh-CN'] as const)(
       expect(container.textContent).toContain(
         action === 'clear' ? 'Save failed' : t('msg.attention_changed'),
       );
-      expect(attentionCount()).toBe('5');
+      expect(attentionCount()).toBe('2');
     }
   },
 );
@@ -2722,14 +2510,8 @@ it.each(['en', 'zh-CN'] as const)(
       { ...row, delivery: ['failed', 'sent', 'grouped', 'suppressed'] },
       { ...row, id: 2 },
     ]);
-    // Overview rows are one line: delivery outcomes are not repeated under them.
-    await render(<ActivityTeaser ctx={activityContext()} />);
-    const lines = container.querySelectorAll('.activity > li');
-    expect(lines).toHaveLength(2);
-    for (const line of lines) expect(line.textContent).not.toContain(t('notify.status.sent'));
-    await act(async () => root.unmount());
-    root = createRoot(container);
     // The Activity page's row details list every linked outcome and invent none.
+    window.history.replaceState(null, '', '/#/activity?type=sources');
     await render(<ActivityPage ctx={activityContext()} />);
     const shown = container.querySelectorAll('.activity > li');
     expect(shown).toHaveLength(2);
@@ -2755,49 +2537,18 @@ it.each(['en', 'zh-CN'] as const)(
       return [];
     });
     await render(<App />);
-    const title = t('msg.attention_notification_failed', { channel: 'Team alerts' });
-    const warnings = [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        'li:not(.failed-jobs, .attention-all) > .attention-open',
-      ),
-    ].filter((item) => item.querySelector('strong')?.textContent === title);
-    expect(warnings).toHaveLength(1);
-    const warning = warnings[0];
-    // The row names the channel and why; the full log is in the Notifications page it opens.
-    expect(warning.textContent).toContain(t('msg.send_timeout', { seconds: 30 }));
+    const warning = container.querySelector<HTMLButtonElement>(
+      '#attention li[data-attention^="notification_failed"] .attention-open',
+    )!;
+    // The row names the channel; why and the log are on the Notifications page it opens.
+    expect(warning.querySelector('.attention-title')?.textContent).toBe(
+      t('overview.need.alerts', { name: 'Team alerts' }),
+    );
     expect(warning.textContent).not.toContain('send_timeout');
     expect(warning.textContent).not.toContain('{');
     expect(warning.querySelector('.dot.amber')).not.toBeNull();
     await act(async () => warning.click());
-    expect(window.location.hash).toBe('#/notify');
-  },
-);
-
-it.each(['en', 'zh-CN'] as const)(
-  'offers Add source in an empty health panel in %s',
-  async (locale) => {
-    setLocale(locale);
-    const data = { ...serverDemo(), sources: [] };
-    const refresh = vi.fn();
-    const close = vi.fn();
-    const addSource = vi.fn();
-    await render(
-      <HealthPanel
-        state={computeHealth(data, null, null, false, false)}
-        data={data}
-        busy={false}
-        refresh={refresh}
-        close={close}
-        addSource={addSource}
-      />,
-    );
-    expect(container.textContent).toContain(t('health.noSources'));
-    expect(container.textContent).not.toContain(t('health.collectAll'));
-    const button = container.querySelector<HTMLButtonElement>('.health-panel > button.button')!;
-    expect(button.textContent).toBe(t('source.add'));
-    await act(async () => button.click());
-    expect(addSource).toHaveBeenCalledOnce();
-    expect(refresh).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('#/notify?channel=team');
   },
 );
 
@@ -2818,12 +2569,12 @@ it.each(['probe', 'add'] as const)(
     await render(<App />);
     request.mockClear();
     if (action === 'probe') {
-      await click('tr.clickable');
-      await click('.drawer .button.primary');
+      await click(`.item [data-detail-id="${data.instances[0].id}"]`);
+      await click('.drawer-actions > button.button');
       expect(request.mock.calls.some(([path]) => path.endsWith('/probe'))).toBe(true);
       expect(container.querySelector('.drawer')?.textContent).toContain('Probed machine');
     } else {
-      await click(`button[aria-label="${t('cloud.add')}"]`);
+      await openMachineForm();
       await act(async () => {
         container
           .querySelector('form')!
@@ -2843,6 +2594,7 @@ it.each(['probe', 'add'] as const)(
 it.each([false, true])(
   'reloads a saved source without duplicate reads (enabled: %s)',
   async (enabled) => {
+    window.history.replaceState(null, '', '/#/sources');
     const source = { ...dashboard('Cluster A').sources[0], enabled };
     let data: Dashboard = { ...dashboard('Cluster A'), sources: [] };
     request.mockImplementation(async (path) => {
@@ -2859,9 +2611,8 @@ it.each([false, true])(
       return [];
     });
     await render(<App />);
-    await click('.health-pill');
-    await click('.health-panel > button.button');
-    await click('.modal .type-card');
+    await click('.first-start .button.primary');
+    await click('.modal .choice');
     if (!enabled) await click('input[name="enabled"]');
     request.mockClear();
     await act(async () => {
@@ -2897,13 +2648,16 @@ it.each([false, true])('stops following the completed collection (scoped: %s)', 
     }
     return [];
   });
+  if (scoped)
+    window.history.replaceState(null, '', `/#/sources?source=${encodeURIComponent(target)}`);
   await render(<App />);
   if (scoped) {
-    await click('.health-pill');
-    const retry = container.querySelector(
-      `.health-row button[aria-label="${t('health.retrySource', { name: sourceLabel(groupsOf(data), data.sources[0]) })}"]`,
-    )!;
-    await act(async () => (retry as HTMLButtonElement).click());
+    const again = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '.connection-panel + .drawer-actions button',
+      ),
+    ].find((button) => button.textContent === t('topbar.refresh'))!;
+    await act(async () => again.click());
     expect(request).toHaveBeenCalledWith('/refresh', { source_id: target });
   } else {
     await click(`button[aria-label="${t('topbar.refresh')}"]`);
@@ -2951,36 +2705,24 @@ it('does not stop a new follow-up using a dashboard requested before Refresh', a
   expect(reads).toBe(initialReads + 3);
 });
 
-it.each(['en', 'zh-CN'] as const)(
-  'opens the add-source dialog directly from the empty health panel in %s',
-  async (locale) => {
-    setLocale(locale);
-    const data = { ...dashboard('Cluster A'), sources: [] };
-    request.mockImplementation(async (path) => {
-      if (path.startsWith('/dashboard')) return data;
-      if (path === '/settings') return { language: locale };
-      return [];
-    });
-    await render(<App />);
-    await click('.health-pill');
-    expect(container.querySelector('.health-panel')).not.toBeNull();
-    await click('.health-panel > button.button');
-    expect(container.querySelector('.health-panel')).toBeNull();
-    expect(container.querySelector('#modal-title')?.textContent).toBe(t('source.add'));
-    expect(request.mock.calls.some(([path]) => path === '/refresh')).toBe(false);
-  },
-);
+it('leaves the age and the refresh out of the bar until something is connected', async () => {
+  request.mockImplementation(async (path) =>
+    path.startsWith('/dashboard') ? { ...dashboard('Cluster A'), sources: [], instances: [] } : [],
+  );
+  await render(<App />);
+  expect(container.querySelector('.first-start')).not.toBeNull();
+  expect(container.querySelector('.topbar .health-pill')).toBeNull();
+});
 
-it('hides the empty health panel add action in example mode', async () => {
+it('offers nothing to refresh in an empty health panel', async () => {
   window.history.replaceState(null, '', '/?demo=true');
   const data = { ...serverDemo(), sources: [] };
   request.mockImplementation(async (path) => (path.startsWith('/dashboard') ? data : []));
   await render(<App />);
   await click('.health-pill');
   const panel = container.querySelector('.health-panel')!;
-  expect(panel.textContent).toContain(t('health.noSources'));
-  expect(panel.textContent).not.toContain(t('source.add'));
-  expect(panel.textContent).not.toContain(t('health.collectAll'));
+  expect(panel.textContent).toContain(t('health.noSourcesConnected'));
+  expect(panel.querySelector('footer')).toBeNull();
 });
 
 describe.each(['en', 'zh-CN'] as const)('unknown source inventory in %s', (locale) => {
@@ -2998,16 +2740,13 @@ describe.each(['en', 'zh-CN'] as const)('unknown source inventory in %s', (local
     });
     await render(<App />);
     const pill = container.querySelector<HTMLButtonElement>('.health-pill')!;
-    // Nothing needs attention: the pill is only the known freshness.
-    expect(pill.classList.contains('health-quiet')).toBe(true);
-    expect(pill.querySelector('.health-fresh')!.textContent).toBe(relativeTime(data.as_of));
-    expect(pill.querySelector('.health-fresh')!.textContent).not.toBe(t('health.unknown'));
+    // Nothing is wrong: the pill is only the known freshness.
+    expect(pill.textContent).toBe(t('health.updated', { time: relativeTime(data.as_of) }));
+    expect(pill.textContent).not.toBe(t('health.unknown'));
     needsToken = true;
     await act(async () => vi.advanceTimersByTimeAsync(60000));
     expect(container.querySelector('.token-gate')).not.toBeNull();
-    expect(pill.querySelector('.health-label')!.textContent).toBe(t('health.unknown'));
-    expect(pill.querySelector('.health-age')!.textContent).toBe(t('health.unknown'));
-    expect(pill.title).toBe(t('health.unknown'));
+    expect(pill.textContent).toBe(t('health.unknown'));
     expect(pill.getAttribute('aria-label')).toBe(
       t('health.accessible', { title: t('health.title'), status: t('health.unknown') }),
     );
@@ -3032,14 +2771,186 @@ describe.each(['en', 'zh-CN'] as const)('unknown source inventory in %s', (local
       if (state === 'token gate') expect(container.querySelector('.token-gate')).not.toBeNull();
       await click('.health-pill');
       const panel = container.querySelector('.health-panel')!;
-      expect(panel.textContent).not.toContain(t('health.noSources'));
+      expect(panel.textContent).not.toContain(t('health.noSourcesConnected'));
       expect(panel.textContent).not.toContain(t('source.add'));
       expect(panel.textContent).not.toContain(t('health.collectAll'));
       expect(request.mock.calls.some(([, body]) => body !== undefined)).toBe(false);
       if (state === 'loading') {
         await act(async () => pending.resolve({ ...dashboard('Cluster A'), sources: [] }));
-        expect(panel.textContent).toContain(t('source.add'));
+        expect(panel.textContent).toContain(t('health.noSourcesConnected'));
       }
     },
   );
 });
+
+it('brings the page to its top and focuses it from the skip link', async () => {
+  request.mockImplementation(async (path) =>
+    path.startsWith('/dashboard') ? dashboard('Cluster A') : [],
+  );
+  await render(<App />);
+  const main = container.querySelector('main')!;
+  const focus = vi.spyOn(main, 'focus');
+  await click('.skip-link');
+  expect(window.scrollTo).toHaveBeenLastCalledWith(0, 0);
+  // Without scrolling again, which would put the first control under the header.
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(document.activeElement).toBe(main);
+});
+
+/** The visible button that says exactly this. */
+const buttonSaying = (text: string, within = 'body') =>
+  [...document.querySelectorAll<HTMLButtonElement>(`${within} button`)].find(
+    (button) => button.textContent === text,
+  );
+const press = async (text: string, within?: string) => {
+  const button = buttonSaying(text, within);
+  expect(button, text).toBeDefined();
+  await act(async () => button!.click());
+  await act(async () => {
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(100);
+  });
+};
+
+it('lists cloud accounts only under “Add cloud account”, until something else is asked', async () => {
+  request.mockImplementation(async (path) => {
+    if (path.startsWith('/dashboard')) return dashboard('Cluster A');
+    if (path === '/drivers')
+      return [
+        driverInfo([], 'slurm'),
+        driverInfo([], 'runpod', 'cloud'),
+        driverInfo([], 'ssh', 'cloud'),
+      ];
+    return [];
+  });
+  window.history.replaceState(null, '', '/#/cloud');
+  await render(<App />);
+  await press(t('setup.cloud'), 'main');
+  // The form is its own chunk.
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  const offered = () =>
+    [...container.querySelectorAll('.modal .choice strong')].map((name) => name.textContent);
+  expect(container.querySelector('.modal h2')!.textContent).toBe(t('setup.cloud'));
+  expect(offered()).toEqual(['runpod']);
+  await press(t('source.type.all'), '.modal');
+  expect(container.querySelector('.modal h2')!.textContent).toBe(t('source.add'));
+  expect(offered().sort()).toEqual(['runpod', 'slurm', 'ssh', t('source.type.manual')].sort());
+});
+
+/** One connected cluster whose connection the reader can pause, resume and edit. */
+function editableCluster() {
+  let data = dashboard('Cluster A');
+  request.mockImplementation(async (path, body) => {
+    if (path.startsWith('/dashboard')) return data;
+    if (path === '/drivers') return [driverInfo([], 'slurm')];
+    if (path === '/sources/cluster-a') {
+      const { enabled } = body as { enabled: boolean };
+      data = serverDashboard({ ...data, sources: [{ ...data.sources[0], enabled }] });
+      return data.sources[0];
+    }
+    return [];
+  });
+  window.history.replaceState(null, '', '/#/sources?source=cluster-a');
+}
+const sourcePane = '.drawer:has(.connection-panel)';
+
+it('leaves one message, not two, after a connection is paused and then resumed', async () => {
+  editableCluster();
+  await render(<App />);
+  const messages = () =>
+    [...container.querySelectorAll('.toasts .toast')].map((toast) => toast.textContent);
+  const pause = (await openMore(sourcePane)).find(
+    (item) => item.textContent === t('sources.pause'),
+  )!;
+  await act(async () => pause.click());
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(messages()).toHaveLength(1);
+  expect(messages()[0]).toContain(t('sources.paused'));
+  await press(t('sources.resume'), sourcePane);
+  expect(messages()).toHaveLength(1);
+  expect(messages()[0]).toContain(t('sources.resumed'));
+});
+
+it('takes an error off the next page, which it is not about, but not an Undo', async () => {
+  editableCluster();
+  const answer = request.getMockImplementation()!;
+  await render(<App />);
+  const messages = () => container.querySelectorAll('.toasts .toast').length;
+  const choose = async (label: string) => {
+    const item = (await openMore(sourcePane)).find((row) => row.textContent === label)!;
+    await act(async () => item.click());
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+  };
+  const leave = (page: string) =>
+    act(async () => {
+      window.location.hash = `#/${page}`;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+  request.mockImplementation(async (path, body) => {
+    if (path === '/sources/cluster-a') throw new Error('offline');
+    return answer(path, body);
+  });
+  await choose(t('sources.pause'));
+  expect(container.querySelector('.toast.error')).not.toBeNull();
+  await leave('jobs');
+  expect(messages()).toBe(0);
+  request.mockImplementation(answer);
+  await leave('sources?source=cluster-a');
+  await choose(t('sources.pause'));
+  await leave('jobs');
+  expect(messages()).toBe(1);
+});
+
+it.each(['Escape', '×'])(
+  'leaves an edit form by %s for the connection’s panel, asking first once text is typed',
+  async (way) => {
+    editableCluster();
+    await render(<App />);
+    const form = () => container.querySelector('dialog form');
+    const leave = async () => {
+      await act(async () => {
+        if (way === '×') container.querySelector<HTMLButtonElement>('.modal-close')!.click();
+        else
+          form()!
+            .querySelector('input')!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+    };
+    // Nothing typed: straight back.
+    await press(t('common.edit'), sourcePane);
+    expect(form()).not.toBeNull();
+    await leave();
+    expect(form()).toBeNull();
+    expect(container.querySelector(sourcePane)).not.toBeNull();
+    // Something typed: asked first, and nothing is lost by saying no.
+    await press(t('common.edit'), sourcePane);
+    const field = form()!.querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        field,
+        'Cluster renamed',
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await leave();
+    expect(document.body.textContent).toContain(t('form.discard'));
+    await press(t('form.keep'));
+    expect(form()).not.toBeNull();
+    expect(field.value).toBe('Cluster renamed');
+    await leave();
+    await press(t('form.discardYes'));
+    expect(form()).toBeNull();
+    expect(container.querySelector(sourcePane)).not.toBeNull();
+  },
+);

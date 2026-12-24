@@ -1,0 +1,165 @@
+/* One card a cluster: what is free, a cell a GPU, and the reader's own line. */
+.cluster-cards,
+.content .cluster-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.cluster-head,
+.cluster-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 24px;
+}
+.cluster-head > div {
+  min-width: 0;
+}
+.cluster-head h2,
+.cluster-top h2 {
+  font: var(--type-heading);
+  overflow-wrap: anywhere;
+}
+/* A card can be narrow on a wide screen: beside an open panel. */
+.content .cluster-card {
+  container-type: inline-size;
+}
+/* Name over hardware, free over the rest: the same two lines at the same heights on every card.
+   A narrow card reads them as one column, so a long name never squeezes the figure. */
+@container (min-width: 30rem) {
+  .cluster-top {
+    display: grid;
+    grid-template: auto auto / minmax(0, 1fr) auto;
+    grid-auto-flow: column;
+    align-items: baseline;
+    column-gap: 24px;
+  }
+  .cluster-free {
+    display: contents;
+  }
+  .cluster-free > p {
+    justify-self: end;
+    text-align: end;
+  }
+  /* The same place on every card, however long the line beside it. */
+  .cluster-foot {
+    flex-wrap: nowrap;
+  }
+  .cluster-views {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+}
+.cluster-foot {
+  align-items: center;
+  row-gap: 12px;
+}
+.cluster-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.cluster-card > :is(.chips, .link) {
+  justify-self: start;
+}
+.cluster-limits > span {
+  display: inline-block;
+  margin-right: 16px;
+}
+.node-table td:last-child,
+.cluster-accounts-table td {
+  white-space: normal;
+}
+/* A phone makes a card of a login: its name, then each figure after its label. */
+@container (max-width: 36em) {
+  .cluster-accounts-table thead {
+    display: none;
+  }
+  .cluster-accounts-table,
+  .cluster-accounts-table :is(tbody, tr) {
+    display: block;
+  }
+  /* The hairline starts and ends with the text. */
+  .cluster-accounts-table tr {
+    margin-inline: 12px;
+    padding-block: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .cluster-accounts-table tr:last-child {
+    border-bottom: 0;
+  }
+  .table.cluster-accounts-table td {
+    display: block;
+    padding: 0 !important;
+    border: 0;
+    text-align: start;
+  }
+  .cluster-accounts-table td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--fg-muted);
+  }
+  .cluster-accounts-table td:last-child::before {
+    display: block;
+  }
+}
+/* Squares keep their size and wrap, where a narrow card would press them into hairlines;
+   every filter stays in sight. */
+@container (max-width: 30rem) {
+  .cluster-card > .chips {
+    flex-wrap: wrap;
+  }
+  /* Narrow cells, so that two nodes of eight share a line. */
+  .cluster-card .cells:not(.bar) {
+    --cell-w: 12px;
+    flex-wrap: wrap;
+  }
+  .cluster-card .cells i {
+    flex-shrink: 0;
+  }
+}
+/* A narrow card, as on a phone: a node's name and state, then what is free on it. */
+@container (max-width: 28rem) {
+  .node-table thead {
+    display: none;
+  }
+  .node-table,
+  .node-table tbody {
+    display: block;
+  }
+  .node-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 16px;
+    margin-inline: 12px;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .node-table tr:last-child {
+    border-bottom: 0;
+  }
+  .node-table tr::after {
+    content: '';
+    flex-basis: 100%;
+  }
+  .table.node-table tr td {
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .node-table td:first-child {
+    flex: auto;
+    order: -1;
+  }
+  .node-table td.num {
+    order: 1;
+  }
+  .node-table td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--fg-muted);
+  }
+}

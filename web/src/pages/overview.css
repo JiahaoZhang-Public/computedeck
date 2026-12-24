@@ -1,0 +1,131 @@
+/* The Overview: the free GPUs lead, jobs follow, and what is the reader's to do stands beside them. */
+.home {
+  container: home / inline-size;
+}
+.home,
+.home-grid,
+.home-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+/* In one column what needs the reader comes first, for the Tab key too; an opened panel leaves the
+   row it was opened from in place. */
+.home-grid {
+  reading-flow: grid-order;
+}
+@container home (max-width: 60rem) {
+  .app-shell:not(:has(.context-panel)) .needs {
+    order: -1;
+  }
+}
+/* Beside the jobs stands what needs the reader, then the money; both columns end on one line. */
+@container home (min-width: 60rem) {
+  .home-grid:has(> .home-main > .panel):has(> :not(.home-main):not(:empty)) {
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+    grid-template-rows: auto 1fr;
+  }
+  .home-main {
+    grid-area: 1 / 1 / span 2;
+    align-content: stretch;
+  }
+  .home-grid:has(> .home-main > .panel) > :not(.home-main) {
+    grid-column: 2;
+  }
+}
+
+/* The free card: the answer and the button at the left, the places at the right. */
+.free-card {
+  display: grid;
+  gap: 12px 32px;
+}
+.free-count {
+  font: var(--type-heading);
+  white-space: nowrap;
+}
+@container home (min-width: 34rem) {
+  .free-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .free-card > :is(.free-places, .data-line) {
+    grid-column: 1 / -1;
+  }
+  .free-card > .button {
+    grid-area: 1 / 2;
+  }
+}
+/* Room for the places beside the answer without squeezing their cells. */
+@container home (min-width: 60rem) {
+  .free-card {
+    grid-template-columns: minmax(17rem, 1fr) minmax(0, 3fr);
+    grid-template-rows: auto 1fr;
+    align-items: stretch;
+  }
+  .free-card > .free-places {
+    grid-area: 1 / 2 / span 2;
+  }
+  .free-card > .button {
+    grid-area: 2 / 1;
+    place-self: start;
+  }
+  .free-card > .data-line {
+    grid-area: 3 / 1 / auto / span 2;
+  }
+}
+
+button.attention-open small {
+  white-space: normal;
+}
+/* The dot stands on the first line, and the buttons are one width. */
+.attention-open .grow {
+  padding-inline-start: 1rem;
+}
+.attention-open .dot {
+  position: absolute;
+  margin: 0.4375rem 0 0 -1rem;
+}
+.attention-open .button {
+  min-width: 4rem;
+}
+/* What is hidden starts where the names above it do. */
+.attention-muted > summary {
+  gap: 5px;
+}
+@media (max-width: 37.49em) {
+  /* The model stands in the name there, and is not cut. */
+  .free-card .item-name strong {
+    white-space: normal;
+  }
+}
+
+.free-card .item-what {
+  container-type: inline-size;
+}
+/* Until there is room for all three, the cells have a line as long as the card, as on a phone. */
+@container home (34rem <= width < 60rem) {
+  .free-card .free-places .item-open {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    padding-block: 12px;
+  }
+  .free-card .item-what {
+    grid-area: 2 / 1 / auto / span 2;
+  }
+}
+/* A queue's name under a count takes a second line on a phone before any of it is cut. */
+@media (max-width: 37.49em) {
+  .free-card .item-end small {
+    white-space: normal;
+  }
+}
+
+/* Wide: fixed columns, so that the middle one starts at one place down a card. A phone has one
+   line under each name, and the words hidden elsewhere join it. */
+@media (min-width: 37.5em) {
+  .free-card .item-open {
+    grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) auto;
+    min-height: 4.5rem;
+  }
+}

@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { desktopSidebarMedia } from './breakpoints';
 import App from './App';
 import { api } from './api';
-import { goKeys, pageTitles, tabItems } from './app/nav';
+import { goKeys, pageTitles, sectionOf, tabItems } from './app/nav';
+import type { CorePage } from './routes';
 import { setLocale, t } from './i18n';
+import { recordStart } from './record';
+import { toFixText } from './standing';
 import { registerWebPlugin } from './plugins';
 import { serverDemo } from './test-server';
 import { routeParams } from './useRouteParam';
@@ -104,6 +107,16 @@ const options = () => [...container.querySelectorAll('.palette [role="option"]')
 const labels = () => options().map((row) => row.querySelector('.palette-label')!.textContent);
 const active = () => container.querySelector('.palette [aria-selected="true"] .palette-label');
 const title = () => container.querySelector('h1')?.textContent;
+/** The page on show: the title names its section, the marked tab its page. */
+const place = () =>
+  [title(), container.querySelector('.page-nav [aria-current="page"]')?.textContent].filter(
+    Boolean,
+  );
+const placeOf = (page: CorePage) => {
+  const section = sectionOf(page);
+  const tab = section?.pages.find(({ id }) => id === page);
+  return section && tab ? [t(section.label), t(tab.label)] : [t(pageTitles[page])];
+};
 
 describe('command palette', () => {
   it.each(['ctrlKey', 'metaKey'])('opens and closes with %s+K, from a field too', async (mod) => {
@@ -114,7 +127,7 @@ describe('command palette', () => {
     expect(document.activeElement).toBe(field);
     expect(field.getAttribute('aria-activedescendant')).toBe('palette-0');
     // Before anything is typed: every page, then the actions.
-    expect(labels().slice(0, 3)).toEqual(['Overview', 'Where to run', 'Jobs']);
+    expect(labels().slice(0, 3)).toEqual(['Overview', 'Jobs', 'History']);
     expect(
       options()
         .find((row) => row.textContent?.includes(t('palette.here')))
@@ -131,20 +144,22 @@ describe('command palette', () => {
     expect(active()?.textContent).toBe(labels().at(-1));
     await key('ArrowDown');
     await key('ArrowDown');
-    expect(active()?.textContent).toBe('Where to run');
+    expect(active()?.textContent).toBe('Jobs');
     await type('usage');
-    expect(active()?.textContent).toBe('Usage & cost');
-    expect(active()?.querySelector('mark')?.textContent).toBe('Usage');
+    // The page's name before 4.0 still finds it.
+    expect(active()?.textContent).toBe('Cost');
+    await type('cos');
+    expect(active()?.querySelector('mark')?.textContent).toBe('Cos');
     expect(container.querySelector('.palette [role="status"]')?.textContent).toBe(
       t('palette.count', { count: options().length }),
     );
     await key('Enter');
     expect(palette()).toBeNull();
-    expect(title()).toBe('Usage & cost');
+    expect(title()).toBe('Cost');
     // The choice leads the list the next time.
     await key('k', { ctrlKey: true });
     expect(container.querySelector('.palette-group')?.textContent).toBe(t('palette.group.recent'));
-    expect(labels()[0]).toBe('Usage & cost');
+    expect(labels()[0]).toBe('Cost');
     await key('Escape');
     expect(palette()).toBeNull();
   });
@@ -168,9 +183,12 @@ describe('command palette', () => {
     await key('k', { ctrlKey: true });
     await type('qqqqzz');
     expect(options()).toHaveLength(0);
-    expect(container.querySelector('.palette-empty')?.textContent).toBe(
-      t('palette.empty', { query: 'qqqqzz' }),
-    );
+    // History is asked once typing pauses; then both say that there is no such thing.
+    const empty = () => container.querySelector('.palette-empty')?.textContent;
+    expect(empty()).toBe(t('search.looking'));
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(empty()).toContain(t('palette.empty', { query: 'qqqqzz' }));
+    expect(empty()).toContain(t('search.notInHistory', { date: recordStart(data.record_since)! }));
     await key('Enter');
     expect(palette()).not.toBeNull();
     // A phone has no Escape key: Cancel closes it, and so does going back.
@@ -190,6 +208,79 @@ describe('command palette', () => {
         t('palette.option', { name: t('settings.language'), value: '中文' }),
       );
       await key('k', { ctrlKey: true });
+    }
+  });
+
+  it('understands the state words Slurm prints in the Chinese interface', async () => {
+    setLocale('zh-CN');
+    await render();
+    for (const [word, label] of [
+      ['failed', t('palette.failed')],
+      ['running', t('palette.running')],
+      ['pending', t('palette.queued')],
+    ]) {
+      await key('k', { ctrlKey: true });
+      await type(word);
+      expect(labels()[0]).toBe(label);
+      await key('Escape');
+    }
+  });
+
+  it('finds jobs by state and by cause, nodes, and where a request would run', async () => {
+    await render();
+    const search = async (words: string) => {
+      await key('k', { ctrlKey: true });
+      await type(words);
+      return labels();
+    };
+    expect((await search('failed'))[0]).toBe('Failed jobs');
+    await key('Enter');
+    expect([title(), routeParams().get('state')]).toEqual(['Jobs', 'failed']);
+    // A time limit and lost memory are failures too.
+    expect(await search('failed')).toEqual(
+      expect.arrayContaining(['vision / baseline', 'llm-sft / long context', 'train-sweep']),
+    );
+    await key('Escape');
+    expect(await search('oom')).toContain('llm-sft / long context');
+    await key('Escape');
+    // The words of the row itself.
+    expect(await search('stopped')).toEqual(expect.arrayContaining(['train-sweep']));
+    await key('Escape');
+    expect(await search('b-gpu-02')).toContain('b-gpu-02');
+    // A node opens its own panel.
+    await key('Enter');
+    expect(routeParams().get('node')).toBe('example:cluster-b:b-gpu-02');
+    // The cluster that has the model, for someone who types only the model.
+    expect(await search('h100')).toContain('Cluster B');
+    await key('Escape');
+    expect((await search('4 h100'))[0]).toBe('Where to run 4 × H100');
+    await key('Enter');
+    expect(title()).toBe('Where to run');
+    expect([routeParams().get('gpus'), routeParams().get('model')]).toEqual(['4', 'H100']);
+    // A model nobody has is not a request.
+    expect(await search('4 zz9')).toEqual([]);
+  });
+
+  it('ends the list under a whole row, never through one or under a lone heading', async () => {
+    // jsdom measures nothing: rows of 36px, headings between them, in a box of 100px.
+    const sizes: Record<string, (this: HTMLElement) => number> = {
+      offsetTop() {
+        return (
+          [...this.closest('.palette-list')!.querySelectorAll('[role="option"]')].indexOf(this) * 36
+        );
+      },
+      offsetHeight: () => 36,
+      clientHeight: () => 100,
+      scrollHeight: () => 500,
+    };
+    for (const [name, get] of Object.entries(sizes))
+      Object.defineProperty(HTMLElement.prototype, name, { get, configurable: true });
+    try {
+      await render();
+      await key('k', { ctrlKey: true });
+      expect(container.querySelector<HTMLElement>('.palette-list')!.style.maxHeight).toBe('72px');
+    } finally {
+      for (const name of Object.keys(sizes)) delete (HTMLElement.prototype as never)[name];
     }
   });
 
@@ -220,10 +311,8 @@ describe('command palette', () => {
     await key('Enter');
     expect(title()).toBe(t('nav.overview'));
     expect(document.documentElement.lang).toBe('zh-CN');
-    // The button is named by the words it shows, in the language now chosen.
-    const trigger = container.querySelector('.palette-trigger')!;
-    expect(trigger.getAttribute('aria-label')).toBeNull();
-    expect(trigger.querySelector('.label')?.textContent).toBe(t('search.placeholder'));
+    // An icon is named in the language now chosen.
+    expect(container.querySelector('.palette-trigger')?.getAttribute('aria-label')).toBe('搜索');
   });
 });
 
@@ -233,7 +322,7 @@ describe('keyboard shortcuts', () => {
     for (const [letter, page] of Object.entries(goKeys)) {
       await key('g');
       await key(letter);
-      expect(title()).toBe(t(pageTitles[page]));
+      expect(place()).toEqual(placeOf(page));
     }
     // The second key has to follow promptly.
     await key('g');
@@ -255,7 +344,7 @@ describe('keyboard shortcuts', () => {
     (document.activeElement as HTMLElement).blur();
     await key('g');
     await key('u');
-    expect(title()).toBe('Usage & cost');
+    expect(title()).toBe('Cost');
     await key('/');
     expect(document.activeElement).toBe(container.querySelector('.palette input'));
   });
@@ -334,7 +423,7 @@ describe('keyboard shortcuts', () => {
 
   it('moves along a row of tabs with the arrow keys', async () => {
     await render('jobs');
-    const tabs = [...container.querySelectorAll<HTMLElement>('.page-tabs [role="tab"]')];
+    const tabs = [...container.querySelectorAll<HTMLElement>('.jobs-bar [role="tab"]')];
     const chosen = () => tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
     tabs[0].focus();
     await key('ArrowRight');
@@ -350,7 +439,7 @@ describe('keyboard shortcuts', () => {
 
   it('steps through rows that open a dialog too, such as sources', async () => {
     await render('sources');
-    const rows = [...container.querySelectorAll<HTMLElement>('main tr.clickable[tabindex]')];
+    const rows = [...container.querySelectorAll<HTMLElement>('main [data-detail-key][tabindex]')];
     expect(rows.length).toBeGreaterThan(1);
     await key('j');
     await key('j');
@@ -376,11 +465,13 @@ describe('sidebar and tab bar', () => {
       [...group.querySelectorAll('a')].map((link) => link.getAttribute('href')),
     );
     expect(groups).toEqual([
-      ['overview', 'jobs', 'plan', 'resources', 'cloud', 'usage', 'activity'].map(
-        (id) => `#/${id}`,
-      ),
-      ['#/sources', '#/toolbox'],
+      ['overview', 'jobs', 'plan', 'resources', 'usage'].map((id) => `#/${id}`),
     ]);
+    expect(
+      [...container.querySelectorAll('.sidebar-footer a.nav-item')].map((link) =>
+        link.getAttribute('href'),
+      ),
+    ).toEqual(['#/sources', '#/settings', '#/help']);
     const toggle = container.querySelector<HTMLElement>('.sidebar-toggle')!;
     expect(toggle.getAttribute('aria-label')).toBe(t('nav.collapse'));
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
@@ -423,7 +514,12 @@ describe('sidebar and tab bar', () => {
     );
     expect(tabs.querySelector('[aria-current="page"]')?.textContent).toContain('Jobs');
     const more = tabs.querySelector<HTMLElement>('button')!;
-    expect(more.textContent).toBe(t('nav.more'));
+    // What waits behind it is counted on it: a login, and a machine that SSH cannot enter.
+    expect(more.querySelector('.nav-count')!.firstChild!.textContent).toBe('2');
+    // A screen reader hears the sentence alone, not "2 2 connections".
+    const heard = more.cloneNode(true) as HTMLElement;
+    heard.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+    expect(heard.textContent).toBe(`${t('nav.more')} ${toFixText(1, 1)}`);
     expect(more.getAttribute('aria-expanded')).toBe('false');
   });
 });
@@ -437,7 +533,7 @@ describe('as links and as an app', () => {
       act(async () => {
         target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
       });
-    await press(row.querySelector('td')!, { metaKey: true });
+    await press(row.querySelector('.item-name')!, { metaKey: true });
     await press(row, { ctrlKey: true });
     row.focus();
     await key('Enter', { ctrlKey: true });

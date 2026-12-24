@@ -7,7 +7,8 @@ import type {
   QosLimit,
   Source,
 } from './types';
-import { directSSHCommand, routeJump } from './connections';
+import { directSCPCommand, directSSHCommand, routeJump } from './connections';
+import { sameModel } from './format';
 import { reasonCode, reasonKind } from './jobFacts';
 import {
   freeGpuIndexes,
@@ -20,6 +21,7 @@ import {
   qosUsedTres,
   sourceHasData,
   uniqueNodes,
+  freeMemory,
 } from './domain';
 
 /** What the user wants to run. */
@@ -29,6 +31,9 @@ export interface PlanRequest {
   gpuType: string;
   /** Expected run time, or null when unknown. */
   hours: number | null;
+  /** CPU memory in GB and CPU cores for the whole job, taken from the job this one repeats. */
+  memory?: number | null;
+  cpus?: number | null;
 }
 
 /**
@@ -37,10 +42,12 @@ export interface PlanRequest {
  *   rule could not be checked. A personal-limit wait that fits the collected room
  *   also caps likely at possible.
  * - behind: your eligible queued GPUs leave too little headroom (an estimate, not FIFO).
- * - busy: not enough visible free GPUs right now, or the QoS's shared GPUs are taken.
+ * - busy: not enough visible free GPUs right now, on nodes with the memory asked for, or the
+ *   QoS's shared GPUs are taken.
  * - limit: your QoS limit is used up, or the request breaks a QoS rule.
  * - wall: the run is longer than the QoS allows.
- * - unknown: no node data and no limit.
+ * - unknown: no node data and no limit, or a run time the queue may not allow.
+ * - memory: no node in service is large enough for the memory asked for.
  * - none: the collected nodes have no GPUs of the requested model at all.
  */
 export type Verdict =
@@ -51,6 +58,7 @@ export type Verdict =
   | 'limit'
   | 'wall'
   | 'unknown'
+  | 'memory'
   | 'none'
   | 'unavailable'
   | 'denied';
@@ -81,12 +89,18 @@ export interface PlanOption {
   qos: string | null;
   /** Unallocated GPUs of the requested model on healthy visible nodes. */
   freeGpus: number | null;
+  /** Those a job asking for this memory could use: all of them where it asks for none. */
+  roomGpus: number | null;
+  /** No node in service is large enough for its share of the memory: waiting would not help. */
+  memoryTooLarge: boolean;
   /** On-demand GPUs of the requested model; null when the count or model is unknown. */
   onDemandGpus: number | null;
   /** Free GPUs are a lower bound because matching capacity is partly unmeasured. */
   freeGpusPartial: boolean;
   /** The most free GPUs of that model on one node; fewer than requested means multi-node. */
   largestNodeFree: number | null;
+  /** Enough are free, but not together: neither on one node nor, for more, on whole ones. */
+  scattered: boolean;
   matchingNodes: number;
   limit: number | null;
   used: number | null;
@@ -100,6 +114,8 @@ export interface PlanOption {
   reasons: string[] | null;
   /** A personal-limit wait that disagrees with the collected GPU or job-count room. */
   contradiction: { job: string; reason: string } | null;
+  /** The reader's job that already waits for a slot among their jobs; a new one would too. */
+  jobLimit: Job | null;
   maxWallHours: number | null;
   nodesObservedAt: string | null;
   /** The collected nodes are complete enough to say none has a GPU of the requested model. */
@@ -142,6 +158,7 @@ const ORDER: Verdict[] = [
   'limit',
   'wall',
   'unknown',
+  'memory',
   'none',
   'unavailable',
   'denied',
@@ -155,6 +172,7 @@ export function verdictRank(verdict: Verdict) {
 /** Slurm walltime: minutes ("2880"), or [D-]HH:MM:SS ("1-00:00:00"). */
 export function wallHours(value: string | null | undefined): number | null {
   if (!value) return null;
+  if (value === 'UNLIMITED') return Infinity;
   if (/^\d+$/.test(value)) return Number(value) / 60;
   const match = /^(?:(\d+)-)?(\d+):(\d+)(?::(\d+))?$/.exec(value);
   if (!match) return null;
@@ -162,7 +180,37 @@ export function wallHours(value: string | null | undefined): number | null {
   return Number(days) * 24 + Number(hours) + Number(minutes) / 60 + Number(seconds) / 3600;
 }
 
-function models(value: string | null | undefined) {
+/**
+ * A run time as a person or a scheduler writes it, in hours: "12", "1,5", "12h", "2 days",
+ * "12:30" (hours and minutes), "1-12" or "1-12:00:00". Null where it cannot be read.
+ */
+export function readHours(text: string): number | null {
+  const typed = text.normalize('NFKC').trim().toLowerCase();
+  // Three digits after a comma may be thousands, so only one or two are a fraction.
+  const amount =
+    /^(\d+(?:\.\d*|,\d{0,2})?|[.,]\d{1,2})\s*(h(?:o(?:u(?:rs?)?)?|rs?)?|小时?|d(?:a(?:ys?)?)?|天)?$/.exec(
+      typed,
+    );
+  if (amount) {
+    const hours = Number(amount[1].replace(',', '.')) * (/^[d天]/.test(amount[2] ?? '') ? 24 : 1);
+    return Number.isFinite(hours) ? hours : null;
+  }
+  const clock = /^(?:(\d{1,4})-)?(\d{1,6})(?::([0-5]\d)(?::([0-5]\d))?)?$/.exec(typed);
+  if (!clock) return null;
+  const [, days = '0', hours, minutes = '0', seconds = '0'] = clock;
+  // Counted in minutes, as a job's own limit is.
+  return (Number(days) * 1440 + Number(hours) * 60 + Number(minutes) + Number(seconds) / 60) / 60;
+}
+
+/** A run time as the field holds it: a number, or h:mm where the number would run on. */
+export function hoursText(hours: number) {
+  const minutes = Math.round(hours * 60);
+  return Number.isInteger(hours * 100)
+    ? String(hours)
+    : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+export function models(value: string | null | undefined) {
   return (value ?? '')
     .toLowerCase()
     .split(',')
@@ -175,7 +223,22 @@ function matchesModel(node: ComputeNode, gpuType: string) {
   return models(node.gpu_type).includes(gpuType.toLowerCase());
 }
 
-function capacity(nodes: ComputeNode[], gpuType: string, requestedGpus: number) {
+/** MB of the memory asked for that falls to a node of this size: a job spreads evenly. */
+const memoryShare = ({ gpu_count: size }: ComputeNode, { gpus, memory }: PlanRequest) =>
+  Math.ceil(memory! / Math.ceil(gpus / (size || gpus))) * 1024;
+
+/** Whether a node is large enough for its share; one that does not say may be. */
+export const holdsMemory = (node: ComputeNode, request: PlanRequest) =>
+  !request.memory || node.memory_mb == null || node.memory_mb >= memoryShare(node, request);
+
+/** The free GPUs are there, but too few of them on nodes with the memory asked for. */
+export const memoryShort = (
+  { freeGpus, roomGpus }: Pick<PlanOption, 'freeGpus' | 'roomGpus'>,
+  { gpus }: PlanRequest,
+) => freeGpus != null && roomGpus != null && freeGpus >= gpus && roomGpus < gpus;
+
+function capacity(nodes: ComputeNode[], request: PlanRequest) {
+  const { gpuType, gpus: requestedGpus } = request;
   // Nodes that may hold GPUs: one with an unknown count might.
   const gpuNodes = nodes.filter((node) => node.gpu_count == null || node.gpu_count > 0);
   const matching = gpuNodes.filter((node) => matchesModel(node, gpuType));
@@ -187,7 +250,15 @@ function capacity(nodes: ComputeNode[], gpuType: string, requestedGpus: number) 
       ? null
       : Math.max(0, (node.gpu_count ?? 0) - node.gpu_allocated),
   );
+  // Free GPUs on a node without the memory beside them are no room for this job.
+  const room = free.map((count, index) => {
+    const spare = request.memory ? freeMemory(usable[index]) : null;
+    return count != null && spare != null && spare < memoryShare(usable[index], request)
+      ? 0
+      : count;
+  });
   const known = free.filter((value): value is number => value != null);
+  const fitting = room.filter((value): value is number => value != null);
   // Every collected node says how many GPUs it has and, for a chosen model, which model:
   // then a cluster without usable matching nodes has none free, rather than unknown.
   const complete =
@@ -207,6 +278,14 @@ function capacity(nodes: ComputeNode[], gpuType: string, requestedGpus: number) 
         (!node.gpu_type || (matchesModel(node, gpuType) && models(node.gpu_type).length > 1))),
   );
   const knownFree = known.reduce((a, b) => a + b, 0);
+  const knownRoom = fitting.reduce((a, b) => a + b, 0);
+  const sizes = usable.map((node) => node.gpu_count ?? 0);
+  const size = Math.max(0, ...sizes);
+  const together =
+    requestedGpus <= size
+      ? fitting.some((count) => count >= requestedGpus)
+      : sizes.some((count) => count !== size) ||
+        fitting.filter((count) => count === size).length * size >= requestedGpus;
   const partial =
     known.length < free.length ||
     matching.some(
@@ -215,6 +294,10 @@ function capacity(nodes: ComputeNode[], gpuType: string, requestedGpus: number) 
         node.health !== 'on_demand' &&
         (node.health !== 'usable' || node.gpu_count == null || node.gpu_allocated == null),
     );
+  // A lower bound is a figure only where it is already enough.
+  const figure = (count: number) =>
+    (partial ? count >= requestedGpus : usable.length || complete) ? count : null;
+  const serving = matching.filter((node) => node.health !== 'unavailable');
   return {
     matchingNodes: usable.length,
     onDemandGpus:
@@ -223,15 +306,12 @@ function capacity(nodes: ComputeNode[], gpuType: string, requestedGpus: number) 
         : onDemand
             .filter((node) => matchesModel(node, gpuType))
             .reduce((sum, node) => sum + (node.gpu_count ?? 0), 0),
-    freeGpus: partial
-      ? knownFree >= requestedGpus
-        ? knownFree
-        : null
-      : usable.length || complete
-        ? knownFree
-        : null,
+    freeGpus: figure(knownFree),
+    roomGpus: figure(knownRoom),
+    memoryTooLarge: serving.length > 0 && serving.every((node) => !holdsMemory(node, request)),
     freeGpusPartial: partial,
-    largestNodeFree: known.length ? Math.max(...known) : null,
+    largestNodeFree: fitting.length ? Math.max(...fitting) : null,
+    scattered: knownRoom >= requestedGpus && fitting.length === room.length && !together,
     noMatchingGpus: complete && !matching.length,
     observedAt:
       (usable.length ? usable : nodes)
@@ -270,6 +350,25 @@ const QUEUE_BLOCKED = new Set([
   'BeginTime',
   'JobArrayTaskLimit',
 ]);
+
+/**
+ * A waiting job that shows the login's number of jobs is full: in this queue, or whatever the
+ * queue where the scheduler counts by account. With a second account in use, a new job may
+ * count against another limit, so nothing is concluded.
+ */
+function fullJobCount(jobs: Job[], qos: string | null, driver: string): Job | null {
+  if (driver !== 'slurm') return null;
+  const accounts = new Set(jobs.flatMap((job) => job.account ?? []));
+  return (
+    jobs.find((job) => {
+      if (!PENDING_STATES.includes(job.state.toUpperCase())) return false;
+      const reason = reasonCode(job.reason);
+      return reason === 'AssocMaxJobsLimit'
+        ? accounts.size < 2
+        : reason === 'QOSMaxJobsPerUserLimit' && (!qos || job.qos === qos);
+    }) ?? null
+  );
+}
 
 function queuedGpus(jobs: Job[], model = '', headroom: number | null = null): number | null {
   if (headroom === Infinity) return 0;
@@ -342,6 +441,17 @@ function qosRules(
   return rules;
 }
 
+/** A run time was asked for, and nothing says whether that queue allows it. */
+export const wallUnknown = (
+  { source, qos, maxWallHours }: Pick<PlanOption, 'source' | 'qos' | 'maxWallHours'>,
+  { hours }: PlanRequest,
+) =>
+  hours != null &&
+  maxWallHours == null &&
+  qos != null &&
+  // Another scheduler's queue without a limit has none; Slurm's partitions have their own.
+  source.driver === 'slurm';
+
 function verdict(
   option: Omit<PlanOption, 'verdict' | 'key' | 'rule'>,
   request: PlanRequest,
@@ -352,27 +462,35 @@ function verdict(
   if (sourceHasData(option.source, 'nodes') && option.source.cluster_state === 'unavailable')
     return { verdict: 'unavailable', rule: null };
   if (option.noMatchingGpus) return { verdict: 'none', rule: null };
+  if (option.memoryTooLarge) return { verdict: 'memory', rule: null };
   if (request.hours != null && option.maxWallHours != null && request.hours > option.maxWallHours)
     return { verdict: 'wall', rule: null };
+  // Slurm would refuse a run time its queue does not allow: nothing is said of one not known.
+  if (wallUnknown(option, request)) return { verdict: 'unknown', rule: null };
+  // Where a job already waits for room under the limit on how many may run, no count of GPUs
+  // would let another start; one that the limit never allows is still told so.
+  const allowed = option.limit == null || request.gpus <= option.limit;
+  if (option.jobLimit && allowed && !rule('limit')) return { verdict: 'busy', rule: null };
   if (option.headroom != null && option.headroom < request.gpus)
     return { verdict: 'limit', rule: null };
   if (rule('limit')) return { verdict: 'limit', rule: rule('limit') };
-  if (option.freeGpus != null && option.freeGpus < request.gpus)
+  if (option.roomGpus != null && option.roomGpus < request.gpus)
     return { verdict: 'busy', rule: null };
   if (rule('busy')) return { verdict: 'busy', rule: rule('busy') };
   if (option.headroomAfterQueue != null && option.headroomAfterQueue < request.gpus)
     return { verdict: 'behind', rule: null };
   // A rule or queue that could not be checked keeps the estimate at "possible".
-  if (option.freeGpus != null && option.headroom != null)
+  if (option.roomGpus != null && option.headroom != null)
     return option.access !== 'verified' ||
       option.queuedForRoom == null ||
       option.headroomAfterQueue == null ||
       option.source.cluster_state === 'degraded' ||
       option.contradiction != null ||
+      option.scattered ||
       rule('doubt')
       ? { verdict: 'possible', rule: rule('doubt') }
       : { verdict: 'likely', rule: null };
-  if (option.freeGpus != null || option.headroom != null)
+  if (option.roomGpus != null || option.headroom != null)
     return { verdict: 'possible', rule: null };
   return { verdict: 'unknown', rule: null };
 }
@@ -417,7 +535,7 @@ export function planOptions(
       'nodes',
       clusterNodes,
     );
-    const cluster = capacity(clusterNodes, request.gpuType, request.gpus);
+    const cluster = capacity(clusterNodes, request);
     const twins = new Set(
       sources
         .filter(
@@ -552,8 +670,12 @@ export function planOptions(
         gpuTres(currentQos.limits?.MaxTRESPU).some(
           (entry) => entry.model && Number.isFinite(entry.value),
         );
+      const jobLimit = currentJobs
+        ? fullJobCount([...mine.values()], qos?.name ?? null, source.driver)
+        : null;
       const contradictory =
         currentJobs &&
+        !jobLimit &&
         !includesPending &&
         headroom != null &&
         !rules.some((rule) => ['jobs', 'submit'].includes(rule.kind) && rule.effect === 'limit')
@@ -600,9 +722,12 @@ export function planOptions(
           : ('unknown' as const),
         qos: qos?.name ?? null,
         freeGpus: cluster.freeGpus,
+        roomGpus: cluster.roomGpus,
+        memoryTooLarge: cluster.memoryTooLarge,
         onDemandGpus: cluster.onDemandGpus,
         freeGpusPartial: cluster.freeGpusPartial,
         largestNodeFree: cluster.largestNodeFree,
+        scattered: cluster.scattered,
         matchingNodes: cluster.matchingNodes,
         limit,
         used,
@@ -618,6 +743,7 @@ export function planOptions(
         contradiction: contradictory
           ? { job: contradictory.name || contradictory.id, reason: contradictory.reason! }
           : null,
+        jobLimit,
         nodesObservedAt: cluster.observedAt,
         noMatchingGpus: cluster.noMatchingGpus,
         rules,
@@ -642,7 +768,7 @@ export function comparePlans(a: PlanOption, b: PlanOption, request: PlanRequest)
       Number((b.largestNodeFree ?? 0) >= request.gpus),
     ],
     ['queue', a.headroomAfterQueue ?? -Infinity, b.headroomAfterQueue ?? -Infinity],
-    ['free', a.freeGpus ?? -1, b.freeGpus ?? -1],
+    ['free', a.roomGpus ?? -1, b.roomGpus ?? -1],
     ['access', Number(a.access === 'verified'), Number(b.access === 'verified')],
   ] as const;
   for (const [factor, left, right] of factors)
@@ -651,19 +777,15 @@ export function comparePlans(a: PlanOption, b: PlanOption, request: PlanRequest)
 }
 
 /** Models reported by scheduler nodes and per-GPU machine rows. */
+/** Each model once, as the clusters write it where they have it: their commands need that. */
 export function gpuModels(nodes: ComputeNode[], instances: Instance[] = []) {
-  return [
-    ...new Set(
-      [
-        ...nodes.flatMap((node) =>
-          node.gpu_type ? node.gpu_type.split(',').map((model) => model.trim()) : [],
-        ),
-        ...instances.flatMap((item) =>
-          (item.gpus ?? []).flatMap((gpu) => (gpu.name ? [gpu.name] : [])),
-        ),
-      ].filter(Boolean),
-    ),
-  ].sort();
+  const names = [
+    ...nodes.flatMap((node) => node.gpu_type?.split(',').map((model) => model.trim()) ?? []),
+    ...instances.flatMap((item) => (item.gpus ?? []).map((gpu) => gpu.name ?? '')),
+  ];
+  return names
+    .filter((name, at) => name && at === names.findIndex((other) => sameModel(other, name)))
+    .sort();
 }
 
 /** Paid resources with sustained low use, as measured by the server. */
@@ -673,21 +795,19 @@ export function lowUseInstances(instances: Instance[]) {
   );
 }
 
+/** How often the service reads a machine that was entered by hand. */
+const BY_HAND_MINUTES = 10;
+
 /** Separate current GPU samples from otherwise eligible machines missing a recent sample. */
 export function machineSamples(data: Pick<Dashboard, 'sources' | 'instances'>, now = Date.now()) {
   let staleCount = 0;
   const current = data.instances.flatMap((instance) => {
     const source = data.sources.find((source) => source.id === instance.source_id);
-    if (
-      !source ||
-      source.driver !== 'ssh' ||
-      instance.same_node ||
-      instance.state !== 'running' ||
-      !sourceHasData(source, 'instances')
-    )
-      return [];
+    const read =
+      instance.manual || (source?.driver === 'ssh' && sourceHasData(source, 'instances'));
+    if (!read || instance.same_node || instance.state !== 'running') return [];
     const age = Math.max(0, now - Date.parse(instance.gpus_observed_at ?? ''));
-    if (!Number.isFinite(age) || age > source.interval_minutes * 120000) {
+    if (!Number.isFinite(age) || age > (source?.interval_minutes ?? BY_HAND_MINUTES) * 120000) {
       staleCount += 1;
       return [];
     }
@@ -715,12 +835,13 @@ export function machineOptions(
       const indexes = freeGpuIndexes(instance, request.gpuType)
         .sort((a, b) => a - b)
         .slice(0, request.gpus);
-      const ssh = directSSHCommand(instance, routeJump(source, nodes));
-      // Only the NVIDIA query provides gpu_processes; GPU names can also start with Tesla.
-      const nvidia = indexes.length > 0 && source.capabilities.includes('gpu_processes');
+      const way = [instance, routeJump(source, nodes), instance.identity_file] as const;
+      const ssh = directSSHCommand(...way);
+      // Only the NVIDIA query says which GPUs are taken; GPU names can also start with Tesla.
+      const nvidia =
+        indexes.length > 0 && (!source || source.capabilities.includes('gpu_processes'));
       return {
         instance,
-        source,
         free,
         total: matching.length,
         unknown,
@@ -728,6 +849,8 @@ export function machineOptions(
           ssh && nvidia
             ? `${ssh.replace(/^ssh /, 'ssh -t ')} 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${indexes.join(',')}; exec "\${SHELL:-sh}" -l'`
             : null,
+        /** Copies a program there first, typed where it lies. */
+        send: directSCPCommand('train.py', ...way),
       };
     })
     .sort((a, b) => b.free - a.free || a.instance.name.localeCompare(b.instance.name));

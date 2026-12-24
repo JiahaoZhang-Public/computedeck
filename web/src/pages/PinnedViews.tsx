@@ -5,7 +5,7 @@ import { summarizeView, useJobViews, viewLink } from '../jobViews';
 import { Panel } from '../ui';
 import type { Ctx } from './shared';
 
-/** The saved job views pinned to the Overview, each with its counts. */
+/** The saved job views pinned to the Overview, each with what it counts that is not zero. */
 export function PinnedViews({
   ctx,
   listing,
@@ -19,42 +19,50 @@ export function PinnedViews({
   return (
     <Panel
       title={t('views.pinned')}
+      className="pinned-views"
       actions={
         <a className="link" href="#/jobs">
           {t('views.all')}
         </a>
       }
     >
-      <div className="rows pinned-views">
+      <ul className="list">
         {pinned.map((view) => {
           const stats = summarizeView(view, ctx.data, ctx.groups, listing);
+          // A count of none read says nothing; the note below says what is missing.
+          const counts = [
+            ['running', 'overview.running', stats.running, stats.incomplete],
+            ['pending', 'overview.queued', stats.pending, stats.incomplete],
+            ['failed', 'overview.failedJobs', stats.failed, stats.failuresPartial],
+          ] as const;
           return (
-            <div className="toolbar bare" key={view.name}>
-              <a href={viewLink(view)}>
-                <strong>{view.name}</strong>
-              </a>
-              <a className="tag green" href={viewLink(view, 'running')}>
-                {t('status.RUNNING')} {jobCount(stats.running, Number(stats.incomplete))}
-              </a>
-              <a className="tag" href={viewLink(view, 'pending')}>
-                {t('status.PENDING')} {jobCount(stats.pending, Number(stats.incomplete))}
-              </a>
-              <a className={stats.failed ? 'tag red' : 'tag'} href={viewLink(view, 'failed')}>
-                {t('jobs.failed24h')} {jobCount(stats.failed, Number(stats.failuresPartial))}
-              </a>
-              {stats.lastKnown > 0 && (
-                <span className="muted">{t('views.known', { count: stats.lastKnown })}</span>
-              )}
-              {stats.unseen > 0 && (
-                <span className="muted">{t('views.absent', { count: stats.unseen })}</span>
-              )}
-              {(stats.incomplete || stats.failuresPartial) && (
-                <span className="muted">{t('views.partial')}</span>
-              )}
-            </div>
+            <li className="item" key={view.name}>
+              <div className="item-open">
+                <a className="link item-name" href={viewLink(view)}>
+                  <strong>{view.name}</strong>
+                </a>
+                <span className="item-what toolbar">
+                  {counts.map(
+                    ([state, key, count, partial]) =>
+                      count > 0 && (
+                        <a
+                          key={state}
+                          className={state === 'failed' ? 'link red-text' : 'link muted'}
+                          href={viewLink(view, state)}
+                        >
+                          {t(key, { count: jobCount(count, Number(partial)) })}
+                        </a>
+                      ),
+                  )}
+                  {stats.unseen > 0 && (
+                    <span className="muted">{t('views.absent', { count: stats.unseen })}</span>
+                  )}
+                </span>
+              </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </Panel>
   );
 }

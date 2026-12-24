@@ -3,129 +3,121 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { api } from './api';
-import { closeAway, countEvents, useHeartbeat } from './away';
-import { setLocale, t } from './i18n';
-import { WhileAway } from './pages/WhileAway';
+import { groupsOf } from './groups';
 import type { Ctx } from './pages/shared';
-import type { DeckEvent } from './types';
+import { serverDemo } from './test-server';
 
-vi.mock('./api', () => ({ api: vi.fn() }));
-const request = vi.mocked(api);
+vi.mock('./api', () => ({ api: vi.fn(() => new Promise(() => {})) }));
 const HOUR = 3_600_000;
 const now = new Date('2026-05-04T09:00:00Z');
+const ago = (hours: number) => new Date(now.getTime() - hours * HOUR).toISOString();
+const demo = serverDemo();
 let container: HTMLDivElement;
 let root: Root;
 
-const event = (type: string, data: object, group?: object) =>
-  ({ id: 1, type, at: now.toISOString(), source_id: 's', data, group }) as unknown as DeckEvent;
+/** The Overview with one run that failed at each of these hours ago, every login read. */
+function ctx(...failed: number[]) {
+  const data = structuredClone(demo);
+  const [failure] = data.recent_failures!;
+  data.recent_failures = failed.map((hours) => ({
+    ...failure,
+    id: `failed-${hours}`,
+    name: `run-${hours}`,
+    array_id: null,
+    ended_at: ago(hours),
+  }));
+  data.failure_history_sources = data.sources.map((source) => source.id);
+  return {
+    data,
+    groups: groupsOf(data),
+    demo: false,
+    attention: [],
+    webPlugins: [],
+    tools: [],
+    drivers: [],
+    plugin: {},
+  } as unknown as Ctx;
+}
 
-beforeEach(() => {
+/** A fresh copy of the app's modules: what a reload gives a tab. */
+async function load() {
+  vi.resetModules();
+  const [words, away, page] = await Promise.all([
+    import('./i18n'),
+    import('./away'),
+    import('./pages/Overview'),
+  ]);
+  await words.loadLocale('en');
+  words.setLocale('en');
+  return function Page({ failed }: { failed: number[] }) {
+    away.useHeartbeat();
+    return <page.OverviewPage ctx={ctx(...failed)} />;
+  };
+}
+
+let Page: Awaited<ReturnType<typeof load>>;
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  Page = await load();
   vi.useFakeTimers({ now });
-  setLocale('en');
   localStorage.clear();
+  sessionStorage.clear();
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
-  request.mockResolvedValue([
-    event('job.finished', {}, { count: 5, outcomes: { completed: 3, timeout: 1, cancelled: 1 } }),
-    event('job.started', {}),
-  ]);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
-  closeAway();
   container.remove();
-  vi.clearAllMocks();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
-function Page({ demo = false }) {
-  useHeartbeat();
-  return <WhileAway ctx={{ demo, data: { as_of: now.toISOString(), token: 't' } } as Ctx} />;
-}
-const show = (demo = false) => act(async () => root.render(<Page demo={demo} />));
-const links = () => [...container.querySelectorAll('a')];
+const show = (...failed: number[]) => act(async () => root.render(<Page failed={failed} />));
+const heading = () =>
+  container.querySelector('.home-jobs ul[aria-label]')!.previousElementSibling!.textContent;
 
-it('counts jobs by how they ended; cancelled and unknown are neither', () => {
-  expect(
-    countEvents([
-      event('job.finished', { outcome: 'out_of_memory' }),
-      event('job.finished', { outcome: 'unknown' }),
-      event('job.failed', {}, { count: 2 }),
-      event('source.failed', {}),
-    ]),
-  ).toEqual({ failed: 3, completed: 0, started: 0 });
+it('says that jobs failed since the last visit', async () => {
+  localStorage.setItem('computedeck.lastHere', ago(9));
+  await show(1, 2);
+  expect(heading()).toBe('2 jobs failed since your last visit');
 });
 
-it('counts a failure once when the ending repeats it', () => {
-  expect(
-    countEvents([
-      event('job.failed', {}),
-      event('job.finished', { outcome: 'failed', failure_announced: true }),
-      event('job.finished', {}, { count: 4, announced: 1, outcomes: { failed: 3, completed: 1 } }),
-    ]),
-  ).toEqual({ failed: 3, completed: 1, started: 0 });
+it('says how many of them are new when some are older', async () => {
+  localStorage.setItem('computedeck.lastHere', ago(3));
+  await show(1, 5);
+  expect(heading()).toBe('2 jobs failed in the last 24 h · 1 since your last visit');
 });
 
-it('says after an absence how the jobs went, with a link to each kind', async () => {
-  const last = new Date(now.getTime() - 9 * HOUR).toISOString();
-  localStorage.setItem('computedeck.lastHere', last);
-  await show();
-  expect(request.mock.calls[0][0]).toContain(`since=${encodeURIComponent(last)}`);
-  expect(container.textContent).toContain(t('away.since', { time: '9 h ago' }));
-  expect(links().map((link) => link.textContent)).toEqual(['1 failed', '3 completed', '1 started']);
-  expect(links().map((link) => link.getAttribute('href')!.split('&from=')[0])).toEqual(
-    ['failed', 'completed', 'started'].map((kind) => `#/activity?type=jobs&outcome=${kind}`),
-  );
-  await act(async () => container.querySelector('button')!.click());
-  expect(container.textContent).toBe('');
-});
-
-it('is silent on a first visit, within one visit and when nothing happened', async () => {
-  await show();
-  expect(request).not.toHaveBeenCalled();
+it('says nothing of a visit on a first one, within one, or when nothing failed since', async () => {
+  await show(1);
+  expect(heading()).toBe('1 job failed in the last 24 h');
   await act(async () => vi.advanceTimersByTimeAsync(3 * HOUR));
-  expect(request).not.toHaveBeenCalled();
+  expect(heading()).toBe('1 job failed in the last 24 h');
   await act(async () => root.unmount());
   root = createRoot(container);
   vi.setSystemTime(Date.now() + 2 * HOUR);
-  request.mockResolvedValue([]);
-  await show();
-  expect(request).toHaveBeenCalledOnce();
-  expect(container.textContent).toBe('');
+  await show(12);
+  expect(heading()).toBe('1 job failed in the last 24 h');
 });
 
 it('notices a page left open in the background', async () => {
-  await show();
+  // The job fails two hours after the page was opened and left.
+  await show(-2);
+  expect(heading()).toBe('1 job failed in the last 24 h');
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   await act(async () => vi.advanceTimersByTimeAsync(5 * HOUR));
-  expect(request).not.toHaveBeenCalled();
   hidden.mockReturnValue(false);
   await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
-  expect(links()).toHaveLength(3);
+  expect(heading()).toBe('1 job failed since your last visit');
   hidden.mockRestore();
 });
 
-it('marks counts as lower bounds when the service returned all it may', async () => {
-  request.mockResolvedValue(Array(200).fill(event('job.started', {})));
-  await show(true);
-  expect(links().map((link) => link.textContent)).toEqual(['≥ 200 started']);
-});
-
-it('survives a reload until it is closed', async () => {
-  localStorage.setItem('computedeck.lastHere', new Date(now.getTime() - 9 * HOUR).toISOString());
-  await show();
-  const line = container.querySelector('.while-away')!.textContent;
-  vi.resetModules();
-  const words = await import('./i18n');
-  await words.loadLocale('en');
-  const page = await import('./pages/WhileAway');
+it('keeps the words over a reload', async () => {
+  localStorage.setItem('computedeck.lastHere', ago(9));
+  await show(1);
   await act(async () => root.unmount());
+  Page = await load();
   root = createRoot(container);
-  await act(async () =>
-    root.render(<page.WhileAway ctx={{ demo: false, data: { token: 't' } } as Ctx} />),
-  );
-  expect(container.querySelector('.while-away')!.textContent).toBe(line);
-  await act(async () => container.querySelector('button')!.click());
-  expect(sessionStorage.length).toBe(0);
+  await show(1);
+  expect(heading()).toBe('1 job failed since your last visit');
 });

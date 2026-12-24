@@ -60,5 +60,7 @@ export default defineConfig({
     },
     dedupe: ['react', 'react-dom', 'lucide-react'],
   },
+  // One stylesheet: small per-page files compress worse and would apply in the order pages are opened.
+  build: { cssCodeSplit: false },
   server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:8710' } },
 });

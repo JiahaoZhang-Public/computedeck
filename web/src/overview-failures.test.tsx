@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { groupArrays } from './domain';
-import { commonCause, failureCoverage, failuresByName } from './failures';
+import { failureCoverage, failuresByName } from './failures';
 import { groupsOf } from './groups';
 import { attentionCause } from './health';
 import { setLocale, t } from './i18n';
@@ -13,39 +15,29 @@ import type { Dashboard } from './types';
 
 beforeEach(() => setLocale('en'));
 
-const overview = (data: Dashboard) =>
-  renderToStaticMarkup(
-    <OverviewPage
-      ctx={
-        {
-          data,
-          groups: groupsOf(data),
-          demo: true,
-          group: 'all',
-          query: '',
-          attention: [],
-          webPlugins: [],
-          tools: [],
-          drivers: [],
-          plugin: {},
-        } as unknown as Ctx
-      }
-    />,
-  );
+const ctx = (data: Dashboard, more: Partial<Ctx> = {}) =>
+  ({
+    data,
+    groups: groupsOf(data),
+    demo: false,
+    group: 'all',
+    query: '',
+    attention: [],
+    webPlugins: [],
+    tools: [],
+    drivers: [],
+    plugin: {},
+    ...more,
+  }) as unknown as Ctx;
+const overview = (data: Dashboard) => renderToStaticMarkup(<OverviewPage ctx={ctx(data)} />);
+const page = (data: Dashboard) => new DOMParser().parseFromString(overview(data), 'text/html');
 
-/** The "Failed (24 h)" tile as a reader sees it, and whether its figure is in red. */
-function tile(data: Dashboard) {
-  const page = new DOMParser().parseFromString(overview(data), 'text/html');
-  const found = [...page.querySelectorAll('.stat')].find(
-    (stat) => stat.querySelector('.stat-label')?.textContent === t('jobs.failed24h'),
-  )!;
-  return {
-    value: found.querySelector('.stat-value')!.textContent,
-    hint: found.querySelector('.stat-hint')?.textContent,
-    red: found.querySelector('.stat-value')!.classList.contains('red-text'),
-    href: found.querySelector('a')!.getAttribute('href'),
-  };
-}
+/** The heading over the failed runs, as a reader sees it. */
+const heading = (data: Dashboard) =>
+  page(data).querySelector('.home-jobs ul[aria-label]')?.previousElementSibling?.textContent;
+const rows = (data: Dashboard) => [
+  ...page(data).querySelectorAll('.home-jobs ul[aria-label] .item-open'),
+];
 
 /** Every cluster login with its failure records read, or the first `uncovered` without. */
 function covered(uncovered = 0) {
@@ -57,35 +49,33 @@ function covered(uncovered = 0) {
   return data;
 }
 
+/** Nothing runs or waits, so the card says what it knows about failures. */
+function still(data: Dashboard) {
+  data.jobs = [];
+  data.recent_failures = data.recent_failures && [];
+  Object.assign(data.summary, { running: 0, known_running: 0, pending: 0, known_pending: 0 });
+  data.summary.jobs.missing_source_ids = [];
+  return page(data).querySelector('.home-jobs')!.textContent;
+}
+
 describe('failed jobs on the Overview', () => {
-  it('counts them exactly, in red, and links to the list', () => {
-    expect(tile(covered())).toEqual({
-      value: '62',
-      hint: undefined,
-      red: true,
-      href: '#/jobs?state=failed',
-    });
+  it('counts runs, not tasks', () => {
+    expect(covered().recent_failures).toHaveLength(62);
+    expect(heading(covered())).toBe(t('overview.failed', { count: 3 }));
   });
 
-  it('gives a lower bound while some logins have no records', () => {
-    expect(tile(covered(2))).toMatchObject({
-      value: '≥ 62',
-      hint: t('unmeasured.count', { count: 2 }),
-      red: true,
-    });
+  it('counts what is recorded and names the logins that keep no records', () => {
+    expect(heading(covered(2))).toContain(t('overview.failed', { count: 3 }));
+    expect(heading(covered(2))).toContain('Cluster A · bob');
   });
 
-  it('shows 0 only when every login was read', () => {
-    const exact = covered();
-    exact.recent_failures = [];
-    expect(tile(exact)).toMatchObject({ value: '0', red: false });
-    const partial = covered(1);
-    partial.recent_failures = [];
-    expect(tile(partial)).toMatchObject({ value: '—', red: false });
+  it('says nothing failed only when every login was read', () => {
+    expect(still(covered())).toContain(t('overview.jobs.none'));
+    expect(still(covered(1))).toContain(t('overview.jobs.idle'));
     const none = serverDemo();
     delete none.recent_failures;
     delete none.failure_history_sources;
-    expect(tile(none)).toMatchObject({ value: '—', red: false });
+    expect(still(none)).toContain(t('overview.jobs.idle'));
     expect(failureCoverage(none).known).toBe(false);
   });
 
@@ -95,21 +85,45 @@ describe('failed jobs on the Overview', () => {
     data.recent_failures!.push({ ...timeout, id: 'old', name: 'fourth', end: '2000-01-01' });
     data.recent_failures!.at(-1)!.ended_at = '2000-01-01T00:00:00Z';
     expect(failuresByName(data.recent_failures!)).toHaveLength(4);
-    const html = overview(data);
-    expect(html.match(/class="failed-jobs"/g)).toHaveLength(3);
-    expect(html).toContain('<strong>train-sweep ×60</strong>');
-    expect(html).toContain(
-      t('failure.mostly', { count: 59, total: 60, cause: t('failure.program', { status: 1 }) }),
+    const list = rows(data);
+    // The last row leads to the rest.
+    expect(list).toHaveLength(4);
+    const sweep = list.find((row) => row.textContent!.includes('train-sweep'))!;
+    expect(sweep.textContent).toContain(t('jobs.run.tasks', { count: 60 }));
+    expect(sweep.textContent).toContain(
+      `${t('cause.count.error', { count: 59 })} · ${t('cause.count.node', { count: 1 })}`,
     );
-    expect(html).not.toContain('fourth');
-    expect(html).toContain(t('overview.allFailures'));
+    expect(overview(data)).not.toContain('fourth');
+    const all = [...page(data).querySelectorAll('.home-jobs a')].find((link) =>
+      link.textContent!.startsWith(t('overview.moreFailed', { count: 1 })),
+    )!;
+    expect(all.getAttribute('href')).toBe('#/jobs?state=failed');
   });
 
-  it('opens a job that failed the way the row says, not merely the latest', () => {
-    const sweep = failuresByName(covered().recent_failures!).find((jobs) => jobs.length === 60)!;
-    const { job } = commonCause(sweep, () => 'slurm');
-    expect(sweep[0].state).toBe('NODE_FAIL');
-    expect(job.state).toBe('FAILED');
+  it('opens a failed run whole, and a single job by itself', async () => {
+    const data = covered();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const openJob = vi.fn();
+    const openArray = vi.fn();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(<OverviewPage ctx={ctx(data, { openJob, openArray })} />));
+    const click = (name: string) =>
+      act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>('.home-jobs .item-open')]
+          .find((item) => item.textContent!.includes(name))!
+          .click(),
+      );
+    await click('train-sweep');
+    const task = data.recent_failures!.find((item) => item.name === 'train-sweep')!;
+    expect(openArray).toHaveBeenCalledWith({ id: `${task.cluster_id}:${task.array_id}` });
+    expect(openJob).not.toHaveBeenCalled();
+    await click('vision / baseline');
+    expect(openJob).toHaveBeenCalledWith(
+      data.recent_failures!.find((item) => item.name === 'vision / baseline'),
+    );
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
   });
 });
 
@@ -141,6 +155,7 @@ it('keeps what a queued array requests apart from what it holds', () => {
     return 'jobs' in array && array.requestedGpus;
   };
   expect(requested(2, 2)).toBe(4);
-  expect(requested(2, null)).toBe('≥ 2');
-  expect(requested(null, null)).toBe('—');
+  // What is known of it, as a plain number: that some is missing is said on the page, in words.
+  expect(requested(2, null)).toBe(2);
+  expect(requested(null, null)).toBe(t('status.unknown'));
 });

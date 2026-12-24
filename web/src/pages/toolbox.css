@@ -1,0 +1,63 @@
+/* Add-ons: one row each, and the panel that opens beside them. */
+.addons small .tag {
+  margin-inline-start: 0;
+}
+.addons .item-what {
+  color: var(--fg-muted);
+}
+/* Names and sentences wrap rather than lose their end. */
+.addons .item-open :is(strong, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* A row's state stays on a phone: it may be why the add-on does nothing. */
+.addons .item-open:has(> .item-what) .item-name small {
+  display: block;
+}
+/* What it does stands under its name, as a rule's destinations do. */
+.installed .item-open {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 37.5em) {
+  .market .item-open {
+    grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) 12rem;
+  }
+  .market .item-end {
+    white-space: normal;
+  }
+}
+.addons .search {
+  margin-bottom: 8px;
+}
+.addons details summary {
+  min-height: var(--control-h);
+  cursor: pointer;
+}
+.addons .command {
+  margin-top: 8px;
+}
+.tag.tier {
+  margin-inline-start: 6px;
+  font-weight: 600;
+}
+.empty .command {
+  margin-top: 8px;
+  max-width: 100%;
+  text-align: start;
+}
+.tool-drawer-title {
+  overflow-wrap: anywhere;
+}
+.tool-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tool-permissions ul,
+.tool-confirm-body ul {
+  padding-inline-start: 18px;
+}
+.tool-confirm-body {
+  padding: 12px 24px 24px;
+}

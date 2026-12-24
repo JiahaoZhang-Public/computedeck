@@ -75,7 +75,7 @@ export function Stepper({ at, siblings }: { at: DetailAt; siblings?: DetailAt[] 
   };
   return (
     // Not .toolbar-end: on a phone that takes a line of its own.
-    <span style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}>
+    <span className="stepper">
       {button(-1)}
       <span className="result-count" aria-live="polite" aria-atomic="true">
         {t('step.position', { at: now, total })}

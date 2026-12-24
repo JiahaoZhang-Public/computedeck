@@ -23,6 +23,20 @@ const kind = (key: string) => (key === 'failure' ? 'job' : key);
 const indexIn = (steps: Step[], at: DetailAt) =>
   steps.findIndex((step) => step.id === at.id && kind(step.key) === kind(at.key));
 
+/**
+ * The rows a list shows: those folded away count for nothing, except the one that is open. A
+ * page that marks itself is stepped through whole, each of its jobs once, not card by card.
+ */
+function stepsAround(list: Element, at: DetailAt): Step[] {
+  const page = list.closest('[data-step-all]');
+  const steps = stepsOf(page ?? list).filter(
+    (step) =>
+      (step.id === at.id && kind(step.key) === kind(at.key)) ||
+      !step.row?.closest('details:not([open]) > :not(summary)'),
+  );
+  return page ? steps.filter((step, index) => indexIn(steps, step) === index) : steps;
+}
+
 /** The row of the array whose pane led here: it stands for an element that no list shows. */
 function arrayRow() {
   const id = routeParams(window.history.state?.layerBase ?? '').get('array');
@@ -43,7 +57,7 @@ export function findSteps(at: DetailAt, siblings: DetailAt[] = []) {
   ];
   for (const list of lists) {
     if (!list?.isConnected) continue;
-    const steps = stepsOf(list);
+    const steps = stepsAround(list, at);
     const index = indexIn(steps, at);
     if (index >= 0) {
       origin = list;

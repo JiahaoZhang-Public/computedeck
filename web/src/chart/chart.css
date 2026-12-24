@@ -1,64 +1,199 @@
-.chart-kit {
-  padding: 12px;
+/* Bars over time: one neutral colour, and the one being read in ink. */
+.bars {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  container-type: inline-size;
 }
-.chart-kit p {
-  margin: 8px 0;
+.bars > * {
+  grid-column: 2;
 }
-.chart-tools,
-.chart-pages,
-.chart-ticks {
+.bars-scale {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: flex-start;
-  flex-wrap: wrap;
+  flex-direction: column;
+  grid-column: 1;
+  justify-content: space-between;
+  margin: -0.5625rem 8px -0.5625rem 0;
+  text-align: end;
 }
-.chart-readout {
-  overflow-wrap: anywhere;
-  font: var(--type-small);
-  color: var(--text-2);
+.bars-reading {
+  position: relative;
+  height: 1.75rem;
 }
-.chart-when,
-.chart-values {
+.bars-reading > span {
+  position: absolute;
+  white-space: nowrap;
+}
+.bars-reading strong {
+  color: var(--fg-default);
+  white-space: nowrap;
+  font: var(--type-body);
+  font-weight: 600;
+}
+.bars-plot {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-}
-.chart-when > .chart-tools {
-  margin-inline-start: auto;
-}
-/* The tallest reading keeps its room, so moving along the plot never moves the plot. */
-.chart-values {
-  align-items: start;
-  gap: 8px 48px;
-  min-height: 88px;
-  margin-top: 8px;
-}
-.chart-values strong,
-.chart-values small {
-  display: block;
-}
-.chart-values strong {
-  font: var(--type-title-l);
-  color: var(--text);
-}
-.chart-values [data-active='true'] {
-  color: var(--text);
-}
-.chart-plot {
+  /* One scale for the charts that stand together: the smaller sums have the lower chart. */
+  height: calc(6rem * var(--share, 1));
+  border-block: 1px solid var(--border-muted);
+  border-bottom-color: var(--chart-grid);
   touch-action: pan-y;
 }
-.chart-multiple {
-  margin: 12px 0;
+.bar {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+  padding-inline: 1px;
 }
-.chart-multiple svg {
-  width: 100%;
+.bar i {
+  position: relative;
+  width: min(100%, 1.75rem);
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  --bar: var(--gpu-used);
+  background: var(--bar);
+}
+.bar.active i {
+  --bar: var(--fg-default);
+}
+/* Part of it is not known: an outline, which is not taken for a full bar of another shade. */
+.bar.partly i {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--bar);
+}
+.bar-figure {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  display: none;
+  padding-bottom: 2px;
+  font-style: normal;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.bar.active .bar-figure {
+  color: var(--fg-default);
+  font-weight: 600;
+}
+.bars > figcaption {
+  grid-column: 1 / -1;
+}
+/* A week of bars has the room to say its figures, and needs nothing above it. */
+@container (min-width: 24rem) {
+  .bars-each > :is(.bars-reading, .bars-scale) {
+    display: none;
+  }
+  .bars-each > .bars-plot {
+    box-sizing: content-box;
+    padding-top: 1.5rem;
+    border-top: 0;
+  }
+  .bar-figure {
+    display: block;
+  }
+}
+/* On a phone "Wed" keeps clear of "Today". */
+@container (max-width: 22rem) {
+  .bars-each > .bars-ticks {
+    font-size: 0.6875rem;
+    letter-spacing: -0.02em;
+  }
+}
+.bar:focus-visible {
+  outline-offset: -2px;
+}
+/* Not recorded: a flat wash, which no bar of zero could be taken for. */
+.bars-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--chart-area);
+  container-type: inline-size;
+}
+.bars-gap span {
+  display: none;
+}
+@container (min-width: 4rem) {
+  .bars-gap span {
+    display: block;
+  }
+}
+.bars-ticks {
+  container-type: inline-size;
+  display: flex;
+  height: 1.125rem;
+  margin-top: 4px;
+}
+.bars-ticks > span {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* Many narrow bars: the last word stays inside the plot. */
+.bars:not(.bars-each) .bars-ticks > span:last-child {
+  justify-content: flex-end;
+}
+
+/* Large text or a very narrow plot: the two ends say enough. */
+@container (max-width: 13em) {
+  .bars-ticks > span:not(:first-child, :last-child) > span,
+  .chart-ticks > span:nth-child(2) {
+    visibility: hidden;
+  }
+}
+
+.chart-kit {
+  min-width: 0;
+}
+/* A line of its own, kept while nothing is read, so that the plot never moves. */
+.chart-kit .panel-header {
   display: block;
 }
-.chart-multiple > div,
+.chart-readout {
+  overflow: hidden;
+  min-height: 1.25rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chart-readout strong {
+  color: var(--fg-default);
+}
+.chart-frame {
+  display: flex;
+  gap: 8px;
+}
+.chart-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  /* The plot's own height, which does not grow with the text. */
+  height: 112px;
+  text-align: end;
+}
+.chart-plot {
+  flex: 1;
+  min-width: 0;
+  touch-action: pan-y;
+}
+.chart-plot svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
 .chart-ticks {
-  font-size: 0.75rem;
+  container-type: inline-size;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
 }
 .chart-kit svg * {
   vector-effect: non-scaling-stroke;
@@ -68,116 +203,46 @@
 }
 .bucket-line {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
+  stroke: var(--chart-line);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
 }
 .bucket-dot {
-  fill: currentColor;
+  fill: var(--chart-line);
 }
-.bucket-hatch {
-  stroke: var(--hatch);
-  stroke-width: 1;
-}
-.bucket-gap {
-  stroke: var(--hatch-edge);
-  stroke-dasharray: 3 3;
-}
-.bucket-band {
-  fill: var(--chart-area);
-}
-.bucket-cursor {
-  stroke: var(--ink);
-  stroke-width: 1;
-}
-.chart-kit .table td {
-  white-space: normal;
-  min-width: 150px;
-}
-.chart-loading {
-  height: 664px;
-  border-radius: var(--r-pop);
-}
-@media not all and (min-width: 37.5em) {
-  .chart-loading {
-    height: 640px;
-  }
-}
-@media (forced-colors: active) {
-  .chart-multiple {
-    color: CanvasText !important;
-  }
-  .bucket-gap,
-  .bucket-hatch {
-    stroke: CanvasText;
-  }
-  .bucket-band {
-    fill: Canvas;
-    stroke: GrayText;
-  }
-}
-
-.chart-multiple > div {
-  color: var(--fg-default);
-}
-
-.chart-ticks,
-.chart-pages {
-  justify-content: space-between;
-}
-.bucket-axis,
-.bucket-gap-label {
-  font-size: 0.75rem;
-  fill: var(--fg-default);
-}
-.bucket-gap-label {
-  stroke: var(--bg-surface);
-  stroke-width: 4;
-  paint-order: stroke;
-}
-
-.chart-ticks {
-  margin-inline: 36px 8px;
-}
-/* Markers are fill-only: stroked circles/rects made dotted time underlines rasterize nondeterministically in the UI gate. */
-.bucket-bound {
-  fill: currentColor;
-}
-.bucket-bound-hole {
+.bucket-ring {
   fill: var(--bg-surface);
 }
-.bucket-bound-label {
-  fill: currentColor;
-  font-size: 0.75rem;
+.bucket-gap {
+  fill: var(--border-default);
 }
-
-.bucket-now {
-  stroke: var(--fg-subtle);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
+.bucket-gap-label {
+  fill: var(--fg-muted);
+  font: var(--type-meta);
 }
-/* The key list shows while the plot has keyboard focus; it always describes the plot. Its
-   line stays reserved, so focusing or leaving the plot never moves what is around it. */
-.chart-kit:not(:has(.chart-plot:focus-visible)) .chart-keys {
-  opacity: 0;
+.bucket-cursor {
+  stroke: var(--fg-muted);
 }
-@media (pointer: coarse) {
-  .chart-kit .chart-keys {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+/* On a phone the answer and every currency's bars stay above the tabs. */
+@media (max-width: 37.49em) {
+  .bars-plot {
+    height: calc(4.5rem * var(--share, 1));
   }
 }
-.chart-about {
-  margin-top: 8px;
-  font-size: 0.8125rem;
-}
-.chart-about summary {
-  width: fit-content;
-  cursor: pointer;
-  color: var(--text-2);
+/* The tokens already turn to system colours; bars and washes must still be drawn. */
+@media (forced-colors: active) {
+  .bar i {
+    forced-color-adjust: none;
+  }
+  .bar.active i {
+    background: Highlight;
+  }
+  .bars-gap {
+    border: 1px dashed GrayText;
+  }
+  .bucket-gap {
+    stroke: GrayText;
+    stroke-dasharray: 3 3;
+  }
 }

@@ -9,7 +9,7 @@ import App from './App';
 import { showRow } from './focusPlace';
 import { api } from './api';
 import { setLocale, t } from './i18n';
-import { allJobsRow, paletteItems } from './palette/items';
+import { allJobsRow, paletteItems, requestRow } from './palette/items';
 import type { PaletteHost } from './palette/items';
 import { searchItems } from './palette/search';
 import { groupsOf } from './groups';
@@ -122,7 +122,7 @@ it('brings a row out from under the bar at the top', () => {
 
 it('keeps the scroll position when closing a pane goes back in history', async () => {
   await render('jobs');
-  await click(find('main tr[data-detail-key="job"]'));
+  await click(find('main [data-detail-key="job"]'));
   Object.defineProperty(window, 'scrollY', { value: 500, configurable: true });
   vi.mocked(window.scrollTo).mockClear();
   await press('Escape');
@@ -133,10 +133,10 @@ it('keeps the scroll position when closing a pane goes back in history', async (
 
 it('returns to the array row from an element reached by stepping', async () => {
   await render('jobs');
-  await click(find('main tr[data-detail-key="job"]'));
+  await click(find('main [data-detail-key="job"]'));
   for (let i = 0; i < 40 && !routeParams().get('array'); i++) await press('j');
   const id = routeParams().get('array')!;
-  await click(find('.drawer tr[data-detail-key="job"]'));
+  await click(find('.drawer [data-detail-key="job"]'));
   await press('Escape');
   await settle();
   expect(focused().dataset.detailId).toBe(id);
@@ -144,8 +144,8 @@ it('returns to the array row from an element reached by stepping', async () => {
 
 it('keeps J and K inside a list held by the pane', async () => {
   await render('jobs');
-  await click(find('main tr.array-row'));
-  const elements = all('.drawer tr[data-detail-key="job"]');
+  await click(find('main [data-detail-key="array"]'));
+  const elements = all('.drawer [data-detail-key="job"]');
   const opened = window.location.hash;
   elements[1].focus();
   await press('j');
@@ -155,35 +155,28 @@ it('keeps J and K inside a list held by the pane', async () => {
   expect(window.location.hash).toBe(opened);
   // An element opened from that list steps through its array.
   await click(elements[1]);
-  expect(position()).toBe(t('step.position', { at: 2, total: elements.length }));
+  // All sixty tasks, those past the fifty the panel lists too.
+  expect(position()).toBe(t('step.position', { at: 2, total: 60 }));
   expect(focused().id).toBe('detail-title');
   await press('j');
-  expect(position()).toBe(t('step.position', { at: 3, total: elements.length }));
+  expect(position()).toBe(t('step.position', { at: 3, total: 60 }));
 });
 
-it('steps from the Overview through failed jobs, folded ones included', async () => {
+it('steps from the Overview through its job rows, failed runs included', async () => {
   await render('overview');
-  const card = find('.failed-jobs .attention-open');
-  const total = all('.failed-jobs .attention-open').flatMap(
-    (row) => JSON.parse(row.dataset.detailMembers!) as string[],
-  );
-  card.focus();
-  await click(card);
-  const at = () => total.indexOf(routeParams().get('failure')!);
-  const start = at();
+  const rows = all('.home-jobs [data-detail-key]');
+  expect(rows[0].dataset.detailKey).toBe('array');
   const length = window.history.length;
-  const next = find<HTMLButtonElement>(`[aria-label="${t('step.next')}"]`);
-  const previous = find<HTMLButtonElement>(`[aria-label="${t('step.previous')}"]`);
-  expect(position()).toBe(t('step.position', { at: start + 1, total: total.length }));
-  await click(next);
-  expect(at()).toBe(start + 1);
+  await click(rows[0]);
+  expect(routeParams().get('array')).toBe(rows[0].dataset.detailId);
+  const opened = window.history.length;
   await press('j');
-  expect(at()).toBe(start + 2);
-  expect(window.history.length).toBe(length);
-  while (!previous.disabled) await click(previous);
-  expect(at()).toBe(0);
+  expect(routeParams().get(rows[1].dataset.detailKey!)).toBe(rows[1].dataset.detailId);
+  // Stepping replaces the address: Back closes the panel instead of walking the list again.
+  expect(window.history.length).toBe(opened);
+  expect(opened).toBeGreaterThan(length);
   await press('Escape');
-  expect(focused()).toBe(card);
+  expect(focused()).toBe(rows[1]);
 });
 
 it('keeps the focus on a button at both ends of a list of two', async () => {
@@ -203,15 +196,16 @@ it('keeps the focus on a button at both ends of a list of two', async () => {
   expect(focused()).toBe(next());
 });
 
-it('unfolds a failed group on the way and returns to the row now shown', async () => {
+it('steps through the failed rows, runs included, and returns to the one now shown', async () => {
   await render('jobs?state=failed');
-  const rows = all('main [data-detail-key="failure"]');
-  await click(rows.at(-1)!);
+  const rows = all('main [data-detail-key]');
+  await click(rows.at(-2)!);
   await press('j');
-  const id = routeParams().get('failure')!;
-  expect(find('.fold-row').getAttribute('aria-expanded')).toBe('true');
+  const last = rows.at(-1)!;
+  expect(routeParams().get(last.dataset.detailKey!)).toBe(last.dataset.detailId);
+  expect(rows.map((row) => row.dataset.detailKey)).toContain('array');
   await press('Escape');
-  expect(focused().dataset.detailId).toBe(id);
+  expect(focused()).toBe(last);
 });
 
 it('moves from a search field to the first row, and opens the only one with Enter', async () => {
@@ -219,7 +213,7 @@ it('moves from a search field to the first row, and opens the only one with Ente
   const field = find<HTMLInputElement>('.search input');
   field.focus();
   await press('ArrowDown');
-  expect(focused()).toBe(find('main tr[data-detail-key]'));
+  expect(focused()).toBe(find('main [data-detail-key]'));
   await render('jobs?q=vit-pretrain');
   find<HTMLInputElement>('.search input').focus();
   await press('Enter');
@@ -245,9 +239,9 @@ it.each(['overview', 'activity'])('walks every list of the %s page with J', asyn
   });
   await render(route);
   const rows = all(
-    'main :is(.attention-open, button.event-row, summary.event-row, tr.clickable)',
+    'main :is([data-detail-key][tabindex], .attention-open, button.event-row, summary.event-row, tr.clickable)',
   ).filter((row) => !row.closest('details:not([open]) > :not(summary)'));
-  // The Overview's recent events open nothing in place; Activity's do.
+  // The Overview lists jobs and what needs the reader; Activity lists events.
   const kind = route === 'overview' ? '.attention-open' : 'summary.event-row';
   expect(rows.some((row) => row.matches(kind))).toBe(true);
   for (const row of rows) {
@@ -258,7 +252,7 @@ it.each(['overview', 'activity'])('walks every list of the %s page with J', asyn
 
 it('focuses the heading after a link and after Back, not after a filter', async () => {
   await render('overview');
-  const link = find<HTMLAnchorElement>('a[href="#/jobs?state=failed"].link');
+  const link = find<HTMLAnchorElement>('a[href="#/jobs"].link');
   link.focus();
   await click(link);
   expect(focused().tagName).toBe('H1');
@@ -276,6 +270,20 @@ it('focuses the heading after a link and after Back, not after a filter', async 
   expect(focused().tagName).toBe('H1');
 });
 
+it('takes a number of GPUs for a question, in either language', () => {
+  const host = { ctx: { data } } as unknown as PaletteHost;
+  const asked = (query: string) => {
+    requestRow(host, query)?.run();
+    const to = requestRow(host, query) && window.location.hash;
+    window.history.replaceState(null, '', '#/');
+    return to;
+  };
+  for (const query of ['4 h100', '4xH100', '4 张 H100', '4张h100', '4 卡 H100'])
+    expect(asked(query)).toBe('#/plan?gpus=4&model=H100');
+  for (const query of ['4 gpus', '4 张', '4卡']) expect(asked(query)).toBe('#/plan?gpus=4');
+  for (const query of ['4', '48300', '4 nothing', '0 gpus']) expect(asked(query)).toBeNull();
+});
+
 it('folds equal names in search, and finds an array element by its id', async () => {
   const host: PaletteHost = {
     ctx: {
@@ -287,6 +295,7 @@ it('folds equal names in search, and finds an array element by its id', async ()
       demo: true,
       navigate: vi.fn(),
       openJob: vi.fn(),
+      openArray: vi.fn(),
     } as unknown as PaletteHost['ctx'],
     page: 'overview',
     openShortcuts: () => {},
@@ -300,14 +309,15 @@ it('folds equal names in search, and finds an array element by its id', async ()
   expect(sweeps).toHaveLength(1);
   expect(sweeps[0].meta).toContain(t('jobs.array.total', { count: 60 }));
   sweeps[0].run();
-  expect(window.location.hash).toBe('#/jobs?q=train-sweep&state=failed');
+  // The tasks of one run have a panel of their own.
+  expect(host.ctx.openArray).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: 'example:cluster-b:48200' }),
+  );
   const element = data.jobs.find((job) => job.array_id === '48300' && job.array_index === '17')!;
   expect(jobs('48300_17').map((item) => item.label)).toEqual([`${element.name} [17]`]);
-  // An id typed in full leads to that job, though others begin the same way.
-  expect(jobs('48300_1').map((item) => item.label)).toEqual([
-    `${element.name} [1]`,
-    `${element.name} [48300]`,
-  ]);
+  // An id typed in full is that job alone, though others begin the same way.
+  expect(jobs('48300_1').map((item) => item.label)).toEqual([`${element.name} [1]`]);
+  expect(jobs('#48300_1').map((item) => item.label)).toEqual([`${element.name} [1]`]);
   // A section that does not hold every match ends with the way to all of them.
   const many = jobs('a');
   expect(many.at(-1)!.id).toBe('jobs:all');

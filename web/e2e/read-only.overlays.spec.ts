@@ -1,4 +1,4 @@
-import { expect, ready, test } from './fixtures';
+import { expect, jobsMenu, ready, test } from './fixtures';
 
 test('read-only viewer reloads observations and saves views without writes', async ({
   page,
@@ -34,39 +34,39 @@ test('read-only viewer reloads observations and saves views without writes', asy
   const host = sidebar.getByText('Example server', { exact: true });
   await expect(host).toBeVisible();
   expect(await host.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  if (drawer) await sidebar.getByRole('link', { name: zh ? /总览/ : /Overview/ }).click();
+  if (drawer) await page.keyboard.press('Escape');
   const count = dashboards;
-  await page
-    .getByTitle(
-      zh ? '重新读取最新数据，不触发采集' : 'Read the latest snapshot without starting collection',
-    )
-    .click();
+  await page.getByTitle(zh ? '显示最新保存的数据' : 'Show the latest saved figures').click();
   await expect.poll(() => dashboards).toBeGreaterThan(count);
   await ready(page);
-  await page.locator('.attention-open').filter({ hasText: 'carol' }).click();
-  await expect(page.locator('.collection-path')).toContainText('Cluster A');
-  await expect(page.locator('.source-diagnosis .drawer-actions')).toHaveCount(0);
+  await page.locator('.attention-open').filter({ hasText: 'Cluster C' }).first().click();
+  const panel = page.locator('.connection-panel');
+  await expect(panel).toBeVisible();
+  await expect(page.locator('#modal-title')).toContainText('Cluster C');
+  await expect(panel.locator('.connection-answer')).toBeVisible();
+  // What a reader without write access cannot do is not offered.
+  await expect(page.locator('.drawer-actions')).toHaveCount(0);
   await page.keyboard.press('Escape');
   // Closing a panel goes back in history. Let that navigation finish before changing pages.
   await expect(page).toHaveURL(/#\/overview$/);
-  await expect(page.locator('.collection-path')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   await page.goto(viewer + 'jobs?q=llm-sft');
   await ready(page);
-  await expect(page.locator('main .jobs-table')).toContainText('llm-sft');
-  await page.getByRole('button', { name: zh ? '保存视图' : 'Save view' }).click();
+  await expect(page.locator('main .job-rows').first()).toContainText('llm-sft');
+  await jobsMenu(page, zh ? '保存视图' : 'Save view');
   await page.locator('#view-name').fill('Local only');
   await page
     .getByRole('dialog')
     .getByRole('button', { name: zh ? '保存' : 'Save', exact: true })
     .click();
-  await expect(page).toHaveURL(/view=Local\+only/);
+  await expect(page).toHaveURL(/view=[a-z0-9]+(&|$)/);
   await page.reload();
   await ready(page);
-  await expect(page.locator('main .jobs-table')).toContainText('llm-sft');
+  await expect(page.locator('main .job-rows').first()).toContainText('llm-sft');
   await page.goto(viewer + 'toolbox');
   await ready(page);
-  const switches = page.locator('main [role=switch]');
-  await expect(switches.first()).toBeVisible();
-  for (const toggle of await switches.all()) await expect(toggle).toBeDisabled();
+  // Each add-on says whether it is on, without a switch that could not be used.
+  await expect(page.locator('main .addons .item').first()).toBeVisible();
+  await expect(page.locator('main [role=switch]')).toHaveCount(0);
   expect(writes).toEqual([]);
 });

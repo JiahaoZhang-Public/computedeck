@@ -1,80 +1,140 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useCopy } from '../copy';
 import type { useEvidence } from '../evidence';
+import { logCommand } from '../jobCommands';
 import { t } from '../i18n';
 import type { MessageKey } from '../i18n';
+import { Command } from '../ui/Command';
 
-/** The button, what stopped it, and the last lines. Output is rendered as text only. */
+/**
+ * A job's last log lines, the line that says why it stopped marked and in view. Output is
+ * rendered as text only.
+ */
 export function JobOutput({
   evidence: { data, busy, error, read },
-  withMemory,
+  cluster,
+  mark,
+  title,
+  login,
+  following,
 }: {
   evidence: ReturnType<typeof useEvidence>;
-  withMemory: boolean;
+  cluster: string;
+  /** The index of the line to mark. */
+  mark?: number;
+  /** Whose log, where the panel is about more than one job. */
+  title?: string;
+  /** How the cluster is reached from a terminal, for the lines not shown here. */
+  login: string | null;
+  /** The job still writes it. */
+  following?: boolean;
 }) {
   const copy = useCopy()!;
-  const toEnd = useCallback((node: HTMLPreElement | null) => {
+  // A log that was asked for is brought into view; one that loaded by itself is not, so that
+  // the answer above it stays where the reader is looking.
+  const asked = useRef(false);
+  const show = useCallback((node: HTMLPreElement | null) => {
     if (!node) return;
-    // The last lines say how it ended: the box shows them, and the panel shows the box.
-    node.scrollTop = node.scrollHeight;
-    node.scrollIntoView?.({ block: 'nearest' });
+    const line = node.querySelector('mark');
+    node.scrollTop = line ? Math.max(0, line.offsetTop - node.clientHeight / 2) : node.scrollHeight;
+    if (asked.current) node.scrollIntoView?.({ block: 'nearest' });
   }, []);
   const log = data?.log;
-  const reasons = [...new Set([data?.log_reason, withMemory ? data?.memory_reason : null])];
+  const reason = data?.log_reason;
+  const rest = log?.truncated ? logCommand(login, log.path, !!following) : null;
   return (
-    <section className="drawer-section">
-      <div>
+    <section className="job-log">
+      <div className="job-log-head">
+        <h3>{title ?? t('evidence.title')}</h3>
+        {log && (
+          <button
+            type="button"
+            className="button"
+            aria-label={t('evidence.copy')}
+            onClick={() => void copy(log.text)}
+          >
+            {t('common.copy')}
+          </button>
+        )}
         {/* Not disabled while reading: the focus stays on it. */}
         <button
           type="button"
-          className={data ? 'button' : 'button primary'}
+          className="button"
           aria-disabled={busy || undefined}
-          onClick={() => void read()}
+          onClick={() => {
+            asked.current = true;
+            read();
+          }}
         >
           {busy && <Loader2 size={14} className="spin" />}
-          {data ? t('evidence.again') : t('evidence.show')}
+          {busy || data || error ? t('evidence.again') : t('evidence.show')}
         </button>
       </div>
       <div role="status">
         {busy ? (
-          <p>{t('evidence.loading')}</p>
+          <p className="meta">{t('evidence.loading', { cluster })}</p>
         ) : error ? (
-          <p>{error}</p>
+          <p>{error === t('evidence.error') ? error : t('evidence.failed', { reason: error })}</p>
         ) : (
-          reasons.map(
-            (reason) =>
-              reason && <p key={reason}>{t(`evidence.reason.${reason}` as MessageKey)}</p>,
-          )
+          reason && <p className="meta">{t(`evidence.reason.${reason}` as MessageKey)}</p>
         )}
         {!busy && log && <span className="sr-only">{t('evidence.shown')}</span>}
       </div>
       {log && (
         <>
-          <div className="drawer-title">
-            <code className="drawer-id">{log.path}</code>
-            <button
-              type="button"
-              className="link"
-              aria-label={t('evidence.copy')}
-              onClick={() => void copy(log.text)}
-            >
-              {t('common.copy')}
-            </button>
-          </div>
           <pre
-            key={data.observed_at}
-            ref={toEnd}
+            key={`${data.observed_at} ${mark ?? ''}`}
+            ref={show}
             className="config-preview"
             role="region"
             aria-label={t('evidence.output')}
             tabIndex={0}
           >
-            {log.text}
+            {log.text
+              .replace(/\n$/, '')
+              .split('\n')
+              .map((line, index) => (
+                <Line key={index} text={line} marked={index === mark} />
+              ))}
           </pre>
-          {log.truncated && <p className="panel-note">{t('evidence.truncated')}</p>}
+          {log.truncated && (
+            <p className="meta">
+              {rest
+                ? t('evidence.truncatedRest', { keys: following ? t('evidence.keys') : 'q' })
+                : t('evidence.truncated')}
+            </p>
+          )}
+          {rest && (
+            <Command
+              text={rest}
+              label={t('job.command.copy', {
+                what: t(following ? 'job.command.log' : 'job.command.logEnded'),
+              })}
+              copy={() => void copy(rest, { kind: 'command' })}
+            />
+          )}
         </>
       )}
     </section>
+  );
+}
+
+/** A line is a block of its own, so that one that wraps is told from the next by its indent. */
+function Line({ text, marked }: { text: string; marked: boolean }) {
+  // A browser breaks a line after any hyphen, also inside "3e-5" and "--grid".
+  const line = text
+    .split(/(\S*-\S*)/)
+    .map((part, index) => (index % 2 ? <i key={index}>{part}</i> : part));
+  return marked ? (
+    <mark>
+      {line}
+      {'\n'}
+    </mark>
+  ) : (
+    <span>
+      {line}
+      {'\n'}
+    </span>
   );
 }

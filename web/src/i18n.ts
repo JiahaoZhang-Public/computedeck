@@ -1,7 +1,8 @@
-import type en from './locales/en';
+import type start from './locales/en';
+import type pages from './locales/en.pages';
 
 export type Locale = 'en' | 'zh-CN';
-export type MessageKey = keyof typeof en;
+export type MessageKey = keyof typeof start | keyof typeof pages;
 export type Params = Record<string, string | number | null | undefined>;
 /** A server notice: `code` is translated as `msg.<code>`; `detail` is untranslated remote text. */
 export type Message = { code: string; detail?: string | null; [param: string]: unknown };
@@ -10,24 +11,50 @@ export const locales: { value: Locale; label: string }[] = [
   { value: 'en', label: 'English' },
   { value: 'zh-CN', label: '中文' },
 ];
-const dictionaries: Partial<Record<Locale, Record<MessageKey, string>>> = {};
-const pending: Partial<Record<Locale, Promise<void>>> = {};
+type Words = Partial<Record<MessageKey, string>>;
+type Part = 'start' | 'pages';
+// Two files a language: the start page's words, and the words only the other pages use.
+const files: Record<Locale, Record<Part, () => Promise<{ default: Words }>>> = {
+  en: { start: () => import('./locales/en'), pages: () => import('./locales/en.pages') },
+  'zh-CN': {
+    start: () => import('./locales/zh-CN'),
+    pages: () => import('./locales/zh-CN.pages'),
+  },
+};
+const dictionaries: Partial<Record<Locale, Words>> = {};
+const loaded = new Set<string>();
+const pending: Record<string, Promise<void>> = {};
+// Once a page has asked for its words, every language chosen later needs both files.
+let pagesWanted = false;
 
-/** Fetch only a requested dictionary; failed requests can be retried. */
-export function loadLocale(locale: Locale): Promise<void> {
-  if (dictionaries[locale]) return Promise.resolve();
-  return (pending[locale] ??= (locale === 'en' ? import('./locales/en') : import('./locales/zh-CN'))
+function loadWords(locale: Locale, part: Part): Promise<void> {
+  const name = `${locale} ${part}`;
+  if (loaded.has(name)) return Promise.resolve();
+  return (pending[name] ??= files[locale][part]()
     .then((module) => {
-      dictionaries[locale] = module.default;
+      dictionaries[locale] = { ...dictionaries[locale], ...module.default };
+      loaded.add(name);
     })
     .catch((error: unknown) => {
-      delete pending[locale];
+      delete pending[name];
       throw error;
     }));
 }
 
+/** Fetch only a requested dictionary; failed requests can be retried. */
+export async function loadLocale(locale: Locale): Promise<void> {
+  await loadWords(locale, 'start');
+  if (pagesWanted) await loadWords(locale, 'pages');
+}
+
+/** What a page beyond the start page waits for, whichever language is current by then. */
+export async function loadPageWords(): Promise<void> {
+  pagesWanted = true;
+  while (!loaded.has(`${current} pages`)) await loadWords(current, 'pages');
+}
+
 export function localeLoaded(locale: Locale): boolean {
-  return !!dictionaries[locale];
+  return loaded.has(`${locale} start`);
 }
 const STORAGE_KEY = 'computedeck.locale';
 const SERVER_STORAGE_KEY = 'computedeck.serverLocale';
@@ -80,7 +107,7 @@ export function storeLocale(locale: Locale) {
 }
 
 export function setLocale(locale: Locale) {
-  if (!dictionaries[locale]) throw new Error(`Load the ${locale} dictionary before selecting it`);
+  if (!localeLoaded(locale)) throw new Error(`Load the ${locale} dictionary before selecting it`);
   current = locale;
   if (typeof document !== 'undefined') document.documentElement.lang = locale;
 }
@@ -95,13 +122,18 @@ const latinEnd = /[A-Za-z0-9.]$/;
 
 function fill(template: string, params?: Params) {
   if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string, at: number) => {
+  return template.replace(/( ?)\{(\w+)\}( ?)/g, (match, lead, name: string, trail, at: number) => {
     if (params[name] == null) return match;
     const value = String(params[name]);
-    // Chinese text puts a space between Han characters and a Latin name or number.
-    const before = han.test(template[at - 1] ?? '') && latinStart.test(value) ? ' ' : '';
-    const after = han.test(template[at + match.length] ?? '') && latinEnd.test(value) ? ' ' : '';
-    return before + value + after;
+    // Chinese text puts a space between Han characters and a Latin name or number, and none
+    // between Han characters, whatever the sentence was written for.
+    const space = (beside: string, latin: RegExp, edge: string, written: string) =>
+      !han.test(beside) ? written : latin.test(value) ? ' ' : han.test(edge) ? '' : written;
+    return (
+      space(template[at - 1] ?? '', latinStart, value[0] ?? '', lead) +
+      value +
+      space(template[at + match.length] ?? '', latinEnd, value.at(-1) ?? '', trail)
+    );
   });
 }
 
@@ -110,13 +142,30 @@ export function t(key: MessageKey, params?: Params): string {
   const one = `${key}.one`;
   const dictionary = dictionaries[current]!;
   const chosen = params?.count === 1 && one in dictionary ? (one as MessageKey) : key;
-  return fill(dictionary[chosen], params);
+  // The key itself would be a mistake here; start-words.test.ts keeps it from happening.
+  const text = fill(dictionary[chosen] ?? key, params);
+  // A Chinese line may break at a space, but not between a number and its unit ("1 小时").
+  return current === 'zh-CN' ? text.replace(/(?<=\d) (?=[\u3400-\u9fff])/g, '\u00a0') : text;
 }
 
 /** Text a driver or plugin supplies in several languages; English is the fallback. */
 export function localized(text: Record<string, string> | undefined, params?: Params): string {
   if (!text) return '';
   return fill(text[current] ?? text.en ?? '', params);
+}
+
+/** "A, B and C" in the reader's language. */
+export function listText(items: string[]): string {
+  const format = new Intl.ListFormat(locale(), { type: 'conjunction' });
+  // Chinese sets its "and" apart from Latin letters and digits on either side of it.
+  return format
+    .formatToParts(items)
+    .map(({ value }, index, parts) =>
+      value === '和'
+        ? `${/[!-~€£]$/.test(parts[index - 1].value) ? ' ' : ''}和${/^[!-~€£]/.test(parts[index + 1].value) ? ' ' : ''}`
+        : value,
+    )
+    .join('');
 }
 
 export function hasKey(key: string): key is MessageKey {
@@ -145,7 +194,7 @@ export function formatMessage(value: Message | string | null | undefined): strin
     if (typeof param === 'string' || typeof param === 'number') params[name] = param;
   if (value.code === 'attention_instance_low_use' || value.code === 'instance_low_use') {
     params.duration = lowUseDuration(Number(value.minutes));
-    params.origin_note = value.origin === 'provider' ? ` · ${t('lowUse.provider')}` : '';
+    params.origin_note = value.origin === 'provider' ? t('lowUse.provider') : '';
     params.cost_note = '';
     if (typeof value.cost === 'number' && typeof value.currency === 'string') {
       let cost: string;
@@ -160,10 +209,19 @@ export function formatMessage(value: Message | string | null | undefined): strin
       params.cost_note = t('lowUse.cost', { cost });
     }
   }
-  let text = hasKey(key) ? t(key, params) : value.code;
+  // "ConnectError" names a piece of this program, not what went wrong.
+  const inner = /^[A-Z][A-Za-z]*(Error|Timeout|Exception)$/.test(String(value.detail ?? ''));
+  let text =
+    value.code === 'send_failed' && inner
+      ? t('msg.send_unanswered')
+      : hasKey(key)
+        ? t(key, params)
+        : value.code;
   // A failure beyond a jump host names the hop, so the right machine gets checked.
   if (typeof value.via === 'string' && value.via) text += t('msg.via', { name: value.via });
-  return value.detail && !text.includes(value.detail) ? `${text}: ${value.detail}` : text;
+  return value.detail && !inner && !text.includes(value.detail)
+    ? t('msg.detail', { text, detail: value.detail })
+    : text;
 }
 
 /** Errors thrown by `api()` carry the server message so it can be re-rendered. */

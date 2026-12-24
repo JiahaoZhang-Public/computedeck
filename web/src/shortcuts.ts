@@ -45,7 +45,7 @@ const SEQUENCE_MS = 1500;
 export function listRows() {
   return [
     ...document.querySelectorAll<HTMLElement>(
-      'main :is(:is([data-detail-key], tr.clickable)[tabindex], .event-row:is(button, a, summary), .attention-open)',
+      'main :is(:is([data-detail-key], tr.clickable, .row-open)[tabindex], .event-row:is(button, a, summary), .attention-open)',
     ),
   ].filter(
     (row) =>

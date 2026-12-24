@@ -1,3 +1,5 @@
+import { findWord } from '../pages/util';
+
 /** How well a typed query fits a label; `ranges` are the label's matched stretches. */
 export type Match = { score: number; ranges: [number, number][] };
 
@@ -7,12 +9,18 @@ function startsWord(text: string, index: number) {
   return index === 0 || boundary.test(text[index - 1]);
 }
 
+/** One letter counts only where a word starts: "cluster d" is not every label with a "d". */
+const holds = (text: string, word: string) =>
+  /^[a-z]$/.test(word)
+    ? text.split(boundary).some((part) => part.startsWith(word))
+    : findWord(text, word) >= 0;
+
 /** One word inside the label: earlier is better, the start of a word better still. */
 function wordIn(label: string, word: string): Match | null {
-  let index = label.indexOf(word);
+  let index = findWord(label, word);
   if (index < 0) return null;
   // Prefer an occurrence that starts a word ("gpu" in "dev-gpu-01" over "xgpu").
-  for (let next = index; next >= 0; next = label.indexOf(word, next + 1)) {
+  for (let next = index; next >= 0; next = findWord(label, word, next + 1)) {
     if (startsWord(label, next)) {
       index = next;
       break;
@@ -71,19 +79,23 @@ export function matchText(
   const whole = words.join(' ');
   const exact = wordIn(text, whole);
   if (exact) return { score: exact.score + 60, ranges: exact.ranges };
+  // Several words as one of its own: "cluster a" is not Cluster B's job of a user called alice.
+  if (words.length > 1 && extra.some((keyword) => keyword.startsWith(whole)))
+    return { score: 100, ranges: [] };
   let score = 0;
   const ranges: [number, number][] = [];
   for (const word of words) {
-    const found = wordIn(text, word);
+    const found = holds(text, word) ? wordIn(text, word) : null;
     if (found) {
       score += found.score;
       ranges.push(...found.ranges);
-    } else if (extra.some((keyword) => keyword.includes(word))) {
+    } else if (extra.some((keyword) => holds(keyword, word))) {
       score += extra.some((keyword) => keyword.startsWith(word)) ? 55 : 45;
     } else {
-      // ASCII only: a subsequence of Han characters is not how anyone abbreviates.
+      // ASCII only: a subsequence of Han characters is not how anyone abbreviates. Nor is a
+      // number: its digits scattered are another number.
       const loose =
-        words.length === 1 && word.length >= 2 && /^[\x21-\x7e]+$/.test(word)
+        words.length === 1 && word.length >= 2 && /^(?!\d)[\x21-\x7e]+$/.test(word)
           ? subsequence(text, word)
           : null;
       if (!loose) return null;

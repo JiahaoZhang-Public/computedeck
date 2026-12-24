@@ -45,7 +45,7 @@ it('preserves all eight exported component trees from 0.7', () => {
     ],
     [
       <Meter value={null} />,
-      '<span class="meter unknown"><span class="meter-track"><i style="width:0%"></i></span><span class="meter-text">—</span></span>',
+      '<span class="meter unknown"><span class="meter-track"><i style="width:0%"></i></span><span class="meter-text">Unknown</span></span>',
     ],
     [
       <Empty title="No jobs" text="Nothing running" action={<button>Connect</button>} />,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientSSHConfig, directSSHCommand, routeJump } from './connections';
+import { clientSSHConfig, directSCPCommand, directSSHCommand, routeJump } from './connections';
 
 const endpoint = { host: 'gpu.example.com', port: 22022, username: 'root', ssh_alias: 'cd-gpu' };
 
@@ -12,7 +12,7 @@ describe('remote workspace client connections', () => {
       username: 'alice',
       ssh_alias: 'gpu-box',
     };
-    expect(directSSHCommand(existing)).toBe("ssh 'gpu-box'");
+    expect(directSSHCommand(existing)).toBe('ssh gpu-box');
     const config = clientSSHConfig([existing]);
     expect(config).toContain('# Uses existing SSH configuration: gpu-box');
     expect(config).not.toContain('HostName');
@@ -29,13 +29,13 @@ describe('remote workspace client connections', () => {
     expect(config).not.toContain('Include');
   });
   it('copies a direct command using the client default keys instead of server configuration', () => {
-    expect(directSSHCommand(endpoint)).toBe("ssh -p 22022 -l 'root' -- 'gpu.example.com'");
+    expect(directSSHCommand(endpoint)).toBe('ssh -p 22022 -l root -- gpu.example.com');
     expect(directSSHCommand(endpoint)).not.toContain(' -F ');
     expect(directSSHCommand(endpoint)).not.toContain(' -i ');
   });
   it('quotes shell-sensitive endpoint text as a single argument', () => {
     expect(directSSHCommand({ ...endpoint, host: "host'; touch /tmp/example; '" })).toBe(
-      "ssh -p 22022 -l 'root' -- 'host'\\''; touch /tmp/example; '\\'''",
+      "ssh -p 22022 -l root -- 'host'\\''; touch /tmp/example; '\\'''",
     );
   });
   it('adds the jump host of a jump route, and only of a jump route', () => {
@@ -50,10 +50,22 @@ describe('remote workspace client connections', () => {
     expect(routeJump(undefined, nodes)).toBeNull();
     expect(
       directSSHCommand({ ...endpoint, existing_alias: true, ssh_alias: 'lab-server' }, jump),
-    ).toBe("ssh -J 'campus-bastion' 'lab-server'");
+    ).toBe('ssh -J campus-bastion lab-server');
     expect(directSSHCommand(endpoint, jump)).toBe(
-      "ssh -J 'campus-bastion' -p 22022 -l 'root' -- 'gpu.example.com'",
+      'ssh -J campus-bastion -p 22022 -l root -- gpu.example.com',
     );
+  });
+  it('copies a file by the same way in', () => {
+    const jump = 'campus-bastion';
+    expect(directSCPCommand('train.py', endpoint, jump, '~/.ssh/lab')).toBe(
+      'scp -J campus-bastion -i ~/.ssh/lab -P 22022 train.py root@gpu.example.com:',
+    );
+    expect(directSCPCommand('train.py', { ...endpoint, host: '2001:db8::7' })).toBe(
+      "scp -P 22022 train.py 'root@[2001:db8::7]:'",
+    );
+    const alias = { ...endpoint, existing_alias: true, ssh_alias: 'lab-server' };
+    expect(directSCPCommand('train.py', alias)).toBe('scp train.py lab-server:');
+    expect(directSCPCommand('train.py', { ...endpoint, host: null })).toBeNull();
   });
   it('omits incomplete endpoints and blocks SSH config directive injection', () => {
     expect(directSSHCommand({ ...endpoint, host: null })).toBeNull();

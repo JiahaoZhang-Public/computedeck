@@ -9,6 +9,7 @@ import {
   activityTime,
   eventTimeTitle,
   eventTimeText,
+  periodOnly,
 } from './events';
 import { setLocale, t } from './i18n';
 import { dateTime } from './domain';
@@ -39,18 +40,36 @@ describe('event wording', () => {
     );
     // The collection error stays out of the row and is spelled out in the pane.
     const sourceFailed = event('source.failed', { error: { code: 'timeout' } });
-    expect(eventText(sourceFailed)).toBe('Cluster A: collection failed');
+    expect(eventText(sourceFailed)).toBe('Cluster A: not connected');
     expect(eventText(sourceFailed)).not.toContain(t('msg.timeout'));
-    expect(eventText(sourceFailed, true)).toBe(
-      `Cluster A could not be collected: ${t('msg.timeout')}`,
-    );
-    expect(eventText(event('source.recovered', {}))).toBe('Cluster A: collected again');
-    expect(eventText(event('source.recovered', {}), true)).toBe('Cluster A: collected again');
+    expect(eventText(sourceFailed, true)).toBe(`Cluster A: not connected. ${t('msg.timeout')}`);
+    // A limit passes by itself: it is named for what it is, and is not red.
+    const limited = event('source.failed', { error: { code: 'http_status', status: 429 } });
+    expect(eventText(limited)).toBe('Cluster A: limiting requests');
+    expect([eventTone(sourceFailed), eventTone(limited)]).toEqual(['red', 'amber']);
+    expect(eventText(event('source.recovered', {}))).toBe('Cluster A: connected again');
+    expect(eventText(event('source.recovered', {}), true)).toBe('Cluster A: connected again');
     setLocale('zh-CN');
-    expect(eventText(sourceFailed)).toBe('Cluster A：采集失败');
-    expect(eventText(sourceFailed, true)).toBe('Cluster A 采集失败：超时');
+    expect(eventText(sourceFailed)).toBe('Cluster A：连不上');
+    expect(eventText(sourceFailed, true)).toBe('Cluster A：连不上。超时');
     expect(eventText(failed)).toBe(`train：${t('status.OUT_OF_MEMORY')}`);
-    expect(eventText(event('source.recovered', {}))).toBe('Cluster A：已恢复采集');
+    expect(eventText(event('source.recovered', {}))).toBe('Cluster A：已恢复');
+  });
+  it('says which cluster went down', () => {
+    const down = event('cluster.down', { source_name: 'Cluster D' });
+    expect(eventText(down)).toBe('Cluster D went down');
+    expect(eventTone(down)).toBe('red');
+    setLocale('zh-CN');
+    expect(eventText(down)).toBe('Cluster D 停机了');
+  });
+  it('says which limit a day passed, and by how much when opened', () => {
+    const over = event('cost.limit', { amount: 51.2, limit: 50, currency: 'USD' });
+    expect(eventText(over)).toBe('A day’s cost passed $50.00');
+    expect(eventText(over, true)).toBe(
+      'About $51.20 had been spent that day, over the limit of $50.00.',
+    );
+    setLocale('zh-CN');
+    expect(eventText(over)).toBe('一天花费超过了 US$50.00');
   });
   it('colours failures red and starts green', () => {
     expect(eventTone(event('job.failed', {}))).toBe('red');
@@ -117,7 +136,7 @@ describe('reconciled job endings', () => {
     expect(eventTimeTitle(row)).toContain('seen 5 min later');
     expect(eventTimeText(row)).toContain('ended');
     expect(eventTimeTitle(event('job.finished', { outcome: 'unknown' }))).toContain(
-      'observation time',
+      'when ComputeDeck noticed',
     );
     const old = { ...event('job.failed', {}), source_id: 'cluster-b' };
     expect(activityEvents([event('job.ended', {}), event('job.failed', {}), row, old])).toEqual([
@@ -147,11 +166,7 @@ describe('Activity dates in the app language', () => {
           ...event('job.finished', { outcome: 'completed', ended_at: at, observed_at: at }),
           at,
         };
-        const full = ended.toLocaleString(language, {
-          hour12: false,
-          dateStyle: 'short',
-          timeStyle: 'short',
-        });
+        const full = dateTime(at);
         expect(eventTimeText(row)).toBe(t('event.endedAt', { time: day === 2 ? '14:02' : full }));
         expect(eventTimeTitle(row)).toBe(full);
       }
@@ -167,7 +182,7 @@ it('keeps time provenance on catch-up children', () => {
     observed_at: '2026-01-01T00:00:00Z',
   });
   expect(eventTimeText(row)).toContain('between');
-  expect(eventTimeTitle(row)).toContain('observation time');
+  expect(eventTimeTitle(row)).toContain('when ComputeDeck noticed');
 });
 
 describe('catch-up time precedence and group outcomes', () => {
@@ -396,12 +411,12 @@ describe('observation gaps', () => {
       failures_checked_from: checked,
     });
     // The row says what happened; the period and the unchecked window are in the pane.
-    const short = language === 'en' ? 'Cluster A: not observed' : 'Cluster A：未被观测';
+    const short = language === 'en' ? 'Cluster A: no data' : 'Cluster A：没有数据';
     expect(eventText(gap)).toBe(short);
     expect(eventText(gap, true)).toBe(
       language === 'en'
-        ? `Cluster A was not observed from ${dateTime(from)} to ${dateTime(to)}. Failures before ${dateTime(checked)} could not be checked.`
-        : `Cluster A 在 ${dateTime(from)} 至 ${dateTime(to)} 期间未被观测。无法检查 ${dateTime(checked)} 之前的失败记录。`,
+        ? `No data from Cluster A between ${dateTime(from)} and ${dateTime(to)}. Failures before ${dateTime(checked)} could not be checked.`
+        : `${dateTime(from)}\u00a0至 ${dateTime(to)}，没有 Cluster A 的数据。无法检查 ${dateTime(checked)}\u00a0之前的失败记录。`,
     );
     expect(eventTone(gap)).toBe('gray');
     // Unknown history, or a warning shortly before the history window is exceeded.
@@ -410,18 +425,18 @@ describe('observation gaps', () => {
       expect(eventText(row)).toBe(short);
       expect(eventText(row, true)).toBe(
         language === 'en'
-          ? `Cluster A was not observed from ${dateTime(from)} to ${dateTime(to)}.`
-          : `Cluster A 在 ${dateTime(from)} 至 ${dateTime(to)} 期间未被观测。`,
+          ? `No data from Cluster A between ${dateTime(from)} and ${dateTime(to)}.`
+          : `${dateTime(from)}\u00a0至 ${dateTime(to)}，没有 Cluster A 的数据。`,
       );
     }
     const service = event('service.gap', { from, to });
     expect(eventText(service)).toBe(
-      language === 'en' ? 'ComputeDeck: not running' : 'ComputeDeck：未运行',
+      language === 'en' ? 'ComputeDeck was not running' : 'ComputeDeck 没有运行',
     );
     expect(eventText(service, true)).toBe(
       language === 'en'
         ? `ComputeDeck was not running or the computer was asleep from ${dateTime(from)} to ${dateTime(to)}.`
-        : `在 ${dateTime(from)} 至 ${dateTime(to)} 期间，ComputeDeck 未运行或电脑处于睡眠状态。`,
+        : `${dateTime(from)}\u00a0至 ${dateTime(to)}，ComputeDeck 没有运行，或电脑在休眠。`,
     );
     expect(eventTone(service)).toBe('gray');
   });
@@ -448,16 +463,14 @@ describe('user changes', () => {
     }
     const paused = event('change.source', { name: 'Cluster A', action: 'disabled' });
     expect(eventText(paused)).toBe(
-      language === 'en' ? 'You paused Cluster A' : '你暂停了 Cluster A 的采集',
+      language === 'en' ? 'You paused Cluster A' : '你暂停了“Cluster A”',
     );
     const imported = event('change.import', {
       action: 'imported',
       counts: { sources: 3, nodes: 1, instances: 2 },
     });
-    expect(eventText(imported)).toContain(language === 'en' ? 'sources: 3' : '数据源：3');
-    expect(eventText(imported)).toContain(
-      language === 'en' ? 'collection machines: 1' : '采集机器：1',
-    );
+    expect(eventText(imported)).toContain(language === 'en' ? 'connections: 3' : '连接：3');
+    expect(eventText(imported)).toContain(language === 'en' ? 'routes: 1' : '连接路径：1');
     expect(eventText(imported)).toContain(language === 'en' ? 'machines: 2' : '机器：2');
     expect(eventTone(imported)).toBe('gray');
     for (const type of ['change.source', 'change.future']) {
@@ -508,7 +521,7 @@ it.each(['en', 'zh-CN'] as const)(
   'translates known changed fields and retains unknown ones in %s',
   (language) => {
     setLocale(language);
-    expect(changeFieldLabel('interval_minutes')).toBe(t('source.form.interval'));
+    expect(changeFieldLabel('interval_minutes')).toBe(t('event.field.interval'));
     expect(changeFieldLabel('options')).toBe(t('event.change.options'));
     expect(changeFieldLabel('custom_setting')).toBe('custom_setting');
     setLocale('en');
@@ -562,4 +575,17 @@ describe.each(['en', 'zh-CN'] as const)('activity columns in %s', (language) => 
     expect(eventTimeTitle(batch)).toContain(t('event.observedTime'));
     expect(activityJob(first)?.node).toBe('gpu-a');
   });
+});
+
+it('speaks of a period only for a batch with a time nobody saw', () => {
+  const at = '2026-01-01T12:00:00Z';
+  const since = '2026-01-01T11:00:00Z';
+  const batch = (child: DeckEvent): DeckEvent => ({
+    ...child,
+    group: { count: 3, ids: [1, 2, 3], first_at: at, last_at: at, names: [], events: [child] },
+  });
+  // Every end is known: the batch stands at its latest, although it was seen between two reads.
+  expect(periodOnly(batch(event('job.finished', { ended_at: at, since })))).toBe(false);
+  expect(periodOnly(batch(event('job.finished', { since, observed_at: at })))).toBe(true);
+  expect(periodOnly(event('job.finished', { since, observed_at: at }))).toBe(false);
 });

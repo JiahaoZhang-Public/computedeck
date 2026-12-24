@@ -16,21 +16,23 @@ it('checks all fallback contexts, including explicit themes and contrast-more', 
   const start = css.indexOf('@supports not');
   // Every declaration in all six fallback contexts must be present and correct.
   const end = css.indexOf('@media (forced-colors:', start);
-  const matches = [...css.slice(start, end).matchAll(/--[\w-]+: var\(--p-[^;]+;/g)];
+  const matches = [...css.slice(start, end).matchAll(/--[\w-]+: oklch\([^;]+;/g)];
   expect(matches).toHaveLength((Object.keys(tokens).length + Object.keys(contrastMore).length) * 3);
   for (const match of matches) {
     const index = start + match.index;
     const prefix = css.slice(0, index);
     const suffix = css.slice(index + match[0].length);
     expect(() => checkFallback(prefix + suffix)).toThrow(/parity/);
-    const changed = match[0].replace(/var\([^)]*\)/, 'var(--p-wrong-light)');
+    const changed = match[0].replace(/oklch\([^)]*\)/, 'oklch(0.5 0 1)');
     expect(() => checkFallback(prefix + changed + suffix)).toThrow(/parity/);
   }
   expect(() =>
-    checkFallback(css.replace('--bg-canvas: var(', '--bg-canvas: light-dark(')),
+    checkFallback(css.replace('--bg-canvas: oklch(', '--bg-canvas: light-dark(')),
   ).toThrow();
   expect(() =>
-    checkFallback(css.replace('--p-bg-canvas-light: oklch(', '--p-bg-canvas-light: invalid(')),
+    checkFallback(
+      css.replace('--bg-canvas: light-dark(oklch(', '--bg-canvas: light-dark(invalid('),
+    ),
   ).toThrow();
 });
 
@@ -47,12 +49,10 @@ it('keeps all 19 WEB_API 1 names plus the two repaired aliases', () => {
   for (const [name, value] of Object.entries(map))
     expect(compat[name]).toBe(value.startsWith('--') ? `var(${value})` : value);
 });
-it('rejects literal component colours and private primitives, not masks or semantic tokens', () => {
+it('rejects literal component colours, not masks or tokens', () => {
   expect(
-    componentColorViolations(
-      '.x { color: var(--p-ink-light); background: #ffffff; fill: red; stroke: rgb(0 0 0); }',
-    ),
-  ).toHaveLength(4);
+    componentColorViolations('.x { background: #ffffff; fill: red; stroke: rgb(0 0 0); }'),
+  ).toHaveLength(3);
   expect(
     componentColorViolations('.x { color: var(--ink); mask: url("data:image/svg+xml,black"); }'),
   ).toEqual([]);

@@ -10,6 +10,8 @@ import './theme/tokens-compat.css';
 import './theme/compat.css';
 import './styles.css';
 import './layers/layers.css';
+// The sort headers' few rules ride along: a stylesheet of their own costs more than they do.
+import './ui/sort.css';
 // A pending stylesheet can block focus restoration in WebKit during palette prefetch.
 import './palette/palette.css';
 

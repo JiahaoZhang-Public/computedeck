@@ -1,7 +1,6 @@
 import { serverClusterState, serverNodeHealth, serverPendingStates } from './test-server';
 import { describe, expect, it } from 'vitest';
 import { comparePlans, gpuModels, lowUseInstances, planOptions, wallHours } from './plan';
-import { planFactors } from './planExplanation';
 import type { ComputeNode, Instance, Job, QosLimit, Source } from './types';
 
 const source = (extra: Partial<Source> = {}): Source => ({
@@ -81,7 +80,7 @@ describe('wall time', () => {
     expect(wallHours('1440')).toBe(24);
     expect(wallHours('7-00:00:00')).toBe(168);
     expect(wallHours('02:30:00')).toBe(2.5);
-    expect(wallHours('UNLIMITED')).toBeNull();
+    expect(wallHours('UNLIMITED')).toBe(Infinity);
     expect(wallHours(null)).toBeNull();
   });
 });
@@ -120,7 +119,8 @@ describe('where to run', () => {
       headroom: null,
       maxWallHours: null,
       rules: [],
-      verdict: 'possible',
+      // A run time was asked for, and no limit is current to hold it against.
+      verdict: 'unknown',
     });
   });
 
@@ -1256,25 +1256,20 @@ describe('honest ranking', () => {
           },
         ],
       });
-    expect(check(String(used + 1))).toMatchObject({
-      verdict: 'possible',
-      contradiction: { reason: `${reason} (details)` },
-    });
+    // Slurm says so of jobs that run; a limit on submitted ones is another matter.
+    const held = reason.endsWith('MaxJobsPerUserLimit') || reason === 'AssocMaxJobsLimit';
+    const said = held
+      ? { verdict: 'busy', contradiction: null, jobLimit: { reason: `${reason} (details)` } }
+      : { verdict: 'possible', contradiction: { reason: `${reason} (details)` } };
+    expect(check(String(used + 1))).toMatchObject(said);
     expect(check(String(used))).toMatchObject({ verdict: 'limit', contradiction: null });
-    for (const cap of [undefined, 'N'])
-      expect(check(cap)).toMatchObject({
-        verdict: 'possible',
-        contradiction: { reason: `${reason} (details)` },
-      });
+    for (const cap of [undefined, 'N']) expect(check(cap)).toMatchObject(said);
     // Scheduler counts take precedence, in both directions.
     expect(check(String(used + 1), { [key]: String(used + 1) })).toMatchObject({
       verdict: 'limit',
       contradiction: null,
     });
-    expect(check(String(used), { [key]: '0' })).toMatchObject({
-      verdict: 'possible',
-      contradiction: { reason: `${reason} (details)` },
-    });
+    expect(check(String(used), { [key]: '0' })).toMatchObject(said);
   });
 
   it.each(['MaxJobsPU', 'MaxSubmitJobsPU'])('does not contradict a reached %s rule', (key) => {
@@ -1313,15 +1308,16 @@ describe('honest ranking', () => {
   });
 
   it.each([
-    'QOSMaxJobsPerUserLimit',
-    'QOSMaxSubmitJobPerUserLimit',
-    'AssocMaxJobsLimit',
-    'AssocMaxSubmitJobLimit',
-  ])('retains a zero-GPU job as evidence for %s without a collected count cap', (reason) => {
-    expect(estimate({ reason, gpu_count: 0, gpu_type: null })).toMatchObject({
-      verdict: 'possible',
-      contradiction: { reason },
-    });
+    ['QOSMaxJobsPerUserLimit', true],
+    ['QOSMaxSubmitJobPerUserLimit', false],
+    ['AssocMaxJobsLimit', true],
+    ['AssocMaxSubmitJobLimit', false],
+  ])('retains a zero-GPU job as evidence for %s without a collected count cap', (reason, full) => {
+    expect(estimate({ reason, gpu_count: 0, gpu_type: null })).toMatchObject(
+      full
+        ? { verdict: 'busy', contradiction: null, jobLimit: { reason } }
+        : { verdict: 'possible', contradiction: { reason } },
+    );
   });
 
   it.each(['QOSMaxCpuPerUserLimit', 'AssocMaxCpuPerUserLimit', 'AssocMaxGRESPerUser'])(
@@ -1458,8 +1454,9 @@ describe('honest ranking', () => {
         queued: 1,
         queuedGpus: 1,
         headroomAfterQueue: 3,
-        contradiction: { job: 'train', reason: 'AssocMaxJobsLimit' },
-        verdict: 'possible',
+        contradiction: null,
+        jobLimit: { name: 'train', reason: 'AssocMaxJobsLimit' },
+        verdict: 'busy',
       });
     },
   );
@@ -1664,10 +1661,10 @@ describe('estimate evidence and ranking explanations', () => {
   it('uses the first differing sort factor and does not invent an advantage on ties', () => {
     const [base] = planOptions({ sources: [source()], nodes: [node('g1')], jobs: [] }, request);
     const changes: [Partial<typeof base>, string][] = [
-      [{ verdict: 'possible', freeGpus: 100 }, 'verdict'],
+      [{ verdict: 'possible', roomGpus: 100 }, 'verdict'],
       [{ largestNodeFree: 1, headroomAfterQueue: 100 }, 'oneNode'],
-      [{ headroomAfterQueue: 1, freeGpus: 100 }, 'queue'],
-      [{ freeGpus: 1 }, 'free'],
+      [{ headroomAfterQueue: 1, roomGpus: 100 }, 'queue'],
+      [{ roomGpus: 1 }, 'free'],
       [{ access: 'unknown' }, 'access'],
     ];
     for (const [change, factor] of changes) {
@@ -1686,21 +1683,17 @@ describe('estimate evidence and ranking explanations', () => {
   });
 });
 
-describe('plan factor effects', () => {
+describe('what holds an estimate back', () => {
   const request = { gpus: 4, gpuType: '', hours: null };
-  const factors = (login: Source, jobs: Job[] = []) => {
+  const normal = (login: Source, jobs: Job[] = []) => {
     const options = planOptions({ sources: [login], nodes: [node('g1')], jobs }, request);
-    const option = options.find((option) => option.qos === 'normal') ?? options[0];
-    return {
-      option,
-      effects: Object.fromEntries(planFactors(option, request).map((f) => [f.key, f.effect])),
-    };
+    return options.find((option) => option.qos === 'normal') ?? options[0];
   };
 
   it.each([false, true])(
     'attributes an exhausted limit to the limit, not the empty queue (%j)',
     (unknownGroupUsage) => {
-      const { option, effects } = factors(
+      const option = normal(
         source({
           qos: [
             {
@@ -1722,47 +1715,115 @@ describe('plan factor effects', () => {
         headroomAfterQueue: 0,
         queued: 0,
       });
-      expect(effects).toMatchObject({ limit: 'lowers', queue: 'neutral' });
       expect(option.rules.some((rule) => rule.effect === 'doubt')).toBe(unknownGroupUsage);
-      const unknownQueue = { ...option, headroomAfterQueue: null };
-      expect(planFactors(unknownQueue, request).find((f) => f.key === 'queue')!.effect).toBe(
-        'unknown',
-      );
     },
   );
 
-  it('lowers the queue factor when queued work actually takes the available room', () => {
-    const { option, effects } = factors(source(), [
-      job('1'),
-      job('2', { state: 'PENDING', reason: 'Priority' }),
-    ]);
+  it('waits for your own jobs when queued work actually takes the available room', () => {
+    const option = normal(source(), [job('1'), job('2', { state: 'PENDING', reason: 'Priority' })]);
     expect(option).toMatchObject({ verdict: 'behind', headroom: 4, headroomAfterQueue: 0 });
-    expect(effects).toMatchObject({ limit: 'supports', queue: 'lowers' });
   });
 
-  it.each(['pbs', 'lsf', 'kubernetes'])(
-    'keeps fresh %s data neutral even without access capability',
-    (driver) => {
-      const { effects } = factors(source({ driver, capabilities: ['jobs', 'nodes'], qos: [] }));
-      expect(effects).toMatchObject({ age: 'neutral', access: 'lowers' });
-    },
-  );
+  it('counts degradation only while the node data is current', () => {
+    expect(normal(source({ cluster_state: 'degraded' })).verdict).toBe('possible');
+    expect(normal(source({ cluster_state: 'degraded', stale: true })).freeGpus).toBeNull();
+  });
+});
 
+/** One queue with no GPU limit of its own, and the time limit given. */
+const openQueue = (MaxWallPJ?: string): QosLimit => ({
+  name: 'normal',
+  limits: { MaxTRESPU: 'gres/gpu=N', ...(MaxWallPJ ? { MaxWallPJ } : {}) },
+  access: 'verified',
+  origin: 'test',
+});
+
+describe('a run time asked for where the queue’s time limit is not known', () => {
+  const estimate = (hours: number | null, qos = openQueue(), driver = 'slurm') =>
+    planOptions(
+      {
+        sources: [source({ driver, qos: [qos] })],
+        jobs: [],
+        nodes: [node('g1', { gpu_allocated: 0 })],
+      },
+      { gpus: 4, gpuType: '', hours },
+    )[0];
+
+  it('is not estimated in a Slurm queue', () => {
+    expect(estimate(1).verdict).toBe('unknown');
+    expect(estimate(null).verdict).toBe('likely');
+  });
+
+  it('is no limit at all in another scheduler', () => {
+    expect(estimate(1, openQueue(), 'pbs').verdict).toBe('likely');
+  });
+
+  it('is estimated where the queue says it has no time limit', () => {
+    expect(estimate(10_000, openQueue('UNLIMITED'))).toMatchObject({
+      verdict: 'likely',
+      maxWallHours: Infinity,
+    });
+  });
+});
+
+describe('free GPUs that are not together', () => {
   it.each([
-    { stale: true },
-    { error: 'collection_failed' },
-    { status: 'error' },
-    { last_success: null },
-  ])('lowers data age for an out-of-date source (%j)', (extra) => {
-    expect(factors(source(extra)).effects.age).toBe('lowers');
+    // Free GPUs on each 8-GPU node, GPUs asked for, whether they are together.
+    [[4, 4], 6, false],
+    [[6, 2], 6, true],
+    [[8, 4, 4], 16, false],
+    [[8, 8, 0], 16, true],
+  ] as const)('with %j free, %i GPUs are at most possible unless together', (free, gpus, fit) => {
+    const [option] = planOptions(
+      {
+        sources: [source({ qos: [openQueue()] })],
+        jobs: [],
+        nodes: free.map((count, index) => node(`g${index}`, { gpu_allocated: 8 - count })),
+      },
+      { gpus, gpuType: '', hours: null },
+    );
+    expect(option).toMatchObject({ scattered: !fit, verdict: fit ? 'likely' : 'possible' });
+  });
+});
+
+describe('a request that asks for memory', () => {
+  const GB = 1024;
+  // An 8-GPU node of 512 GB with `free` of them not given out; null where it does not say.
+  const sized = (name: string, free: number | null, used = 4) =>
+    node(name, {
+      gpu_allocated: used,
+      ...(free != null && { memory_mb: 512 * GB, memory_allocated_mb: (512 - free) * GB }),
+    });
+  const plan = (nodes: ComputeNode[], memory?: number, gpus = 4) =>
+    planOptions(
+      { sources: [source({ qos: [openQueue()] })], jobs: [], nodes },
+      { gpus, gpuType: '', hours: null, memory },
+    )[0];
+
+  it('does not count free GPUs on a node without the memory free', () => {
+    const short = [sized('g1', 100), sized('g2', 100)];
+    expect(plan(short, 192)).toMatchObject({ freeGpus: 8, roomGpus: 0, verdict: 'busy' });
+    expect(plan([...short, sized('g3', 192)], 192)).toMatchObject({
+      roomGpus: 4,
+      verdict: 'likely',
+    });
+    // Without a memory request nothing changes.
+    expect(plan(short)).toMatchObject({ freeGpus: 8, roomGpus: 8, verdict: 'likely' });
   });
 
-  it('names degradation in the free-GPU factor only with current node data', () => {
-    const { option, effects } = factors(source({ cluster_state: 'degraded' }));
-    expect(option.verdict).toBe('possible');
-    expect(effects.free).toBe('lowers');
-    expect(factors(source({ cluster_state: 'degraded', stale: true })).effects.free).toBe(
-      'unknown',
-    );
+  it('asks each node for its share when the GPUs span nodes', () => {
+    const nodes = [sized('g1', 100, 0), sized('g2', 100, 0)];
+    expect(plan(nodes, 192, 16)).toMatchObject({ roomGpus: 16, verdict: 'likely' });
+    expect(plan(nodes, 192, 8)).toMatchObject({ roomGpus: 0, verdict: 'busy' });
+  });
+
+  it('checks no memory where a node does not say it', () => {
+    expect(plan([sized('g1', null)], 192)).toMatchObject({ roomGpus: 4, verdict: 'likely' });
+  });
+
+  it('says when no node is large enough, free or not', () => {
+    expect(plan([sized('g1', 512, 0)], 600).verdict).toBe('memory');
+    // One that does not say may be large enough.
+    expect(plan([sized('g1', 512, 0), sized('g2', null)], 600).verdict).not.toBe('memory');
   });
 });

@@ -1,10 +1,14 @@
 import { ApiError, t } from './i18n';
 import type { Message } from './i18n';
-import { verifiedToken } from './token';
+import { currentToken, setToken, verifiedToken } from './token';
 import { responseTokens } from './data/poll';
 import { readOnlyView } from './routes';
 
 export type Request = <T>(path: string, body?: unknown, method?: string) => Promise<T>;
+
+const ACCESS_TOKEN = '/access-token';
+/** Set while this page turns the token on: the service asks for it before the page has it. */
+let turningOn: Promise<unknown> | undefined;
 
 async function authHeaders(): Promise<Record<string, string>> {
   const secret = await verifiedToken();
@@ -17,10 +21,19 @@ async function failure(response: Response): Promise<ApiError> {
   try {
     const error = await response.json();
     const value = error.detail ?? error;
+    // A rejected body lists its faults field by field: name the first, never print the list.
+    const fault = Array.isArray(value) ? value[0] : null;
     detail =
       typeof value === 'string' || (value && typeof value.code === 'string')
         ? value
-        : JSON.stringify(value);
+        : fault?.loc
+          ? {
+              ...fault.ctx,
+              code: 'invalid_field',
+              field: String(fault.loc.at(-1)),
+              problem: String(fault.type),
+            }
+          : JSON.stringify(value);
   } catch {
     /* Response may not contain JSON. */
   }
@@ -87,16 +100,28 @@ async function sendRequest(path: string, init: RequestInit): Promise<Response> {
   } while (deferRead());
   // The user may have switched modes while the session was being verified.
   checkWriteAccess(path, method);
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    method,
-    headers: {
-      ...auth,
-      ...(method !== 'GET' ? { 'X-ComputeDeck': '1', 'Content-Type': 'application/json' } : {}),
-      ...init.headers,
-    },
-    credentials: 'omit',
-  });
+  const send = () =>
+    fetch(`/api${path}`, {
+      ...init,
+      method,
+      headers: {
+        ...auth,
+        ...(method !== 'GET' ? { 'X-ComputeDeck': '1', 'Content-Type': 'application/json' } : {}),
+        ...init.headers,
+      },
+      credentials: 'omit',
+    });
+  let response = await send();
+  if (response.status === 401 && path !== ACCESS_TOKEN) {
+    await turningOn;
+    // A session that arrived while this was on its way, here or from another tab. Nothing
+    // was done with a refused request, so it can be sent once more.
+    if (currentToken() !== (auth['X-ComputeDeck-Token'] ?? null)) {
+      auth = await authHeaders();
+      checkWriteAccess(path, method);
+      response = await send();
+    }
+  }
   if (!response.ok) throw await failure(response);
   return response;
 }
@@ -155,6 +180,20 @@ export async function api<T>(
   const token = response.headers.get('X-ComputeDeck-Since');
   if (token && result && typeof result === 'object') responseTokens.set(result, token);
   return result;
+}
+
+/** Turn the token requirement on or off; turning it on, this page stays signed in. */
+export async function requireToken(required: boolean): Promise<void> {
+  const change = api<{ token?: string }>(ACCESS_TOKEN, { required }, 'PUT').then(({ token }) => {
+    // Kept before anything else is sent: the service now refuses requests without it.
+    if (token) setToken(token);
+  });
+  if (required) turningOn = change.catch(() => undefined);
+  try {
+    await change;
+  } finally {
+    turningOn = undefined;
+  }
 }
 
 /** Send a file as the raw request body. */

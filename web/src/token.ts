@@ -36,10 +36,11 @@ export function setToken(value: string) {
   }
 }
 
-function forgetToken() {
+function forgetToken(token: string) {
   memory = null;
   try {
-    window.localStorage.removeItem(KEY);
+    // Another tab may have stored a newer one since, which is not this one's to drop.
+    if (window.localStorage.getItem(KEY) === token) window.localStorage.removeItem(KEY);
   } catch {
     /* Nothing stored. */
   }
@@ -81,7 +82,7 @@ async function verify(token: string): Promise<string | null> {
   }
   if (typeof proof === 'string' && proof === (await sessionProof(token, challenge))) return token;
   if (currentToken() === token) {
-    forgetToken();
+    forgetToken(token);
     rejected = true;
   }
   return null;

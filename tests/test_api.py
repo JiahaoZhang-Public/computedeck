@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -1855,6 +1856,59 @@ def test_activity_search_finds_a_number_from_its_start(
     assert found("7") == set(jobs.values())
     assert found("eval 1") == set()
     assert found("v1") == {"eval v1"}
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_activity_search_finds_an_ending_by_what_the_pages_call_it(
+    client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, demo: bool
+) -> None:
+    from computedeck.store import OUTCOME_WORDS, now
+
+    assert set(OUTCOME_WORDS) == {*events.OUTCOMES} - {"unknown"}
+    store = Store(data_dir / "computedeck.sqlite")
+    store.add_events(
+        [
+            {
+                "key": outcome,
+                "type": "job.finished",
+                "at": now(),
+                "source_id": "a",
+                "data": {"job": {"id": f"a:{number}", "name": f"run-{number}"}, "outcome": outcome},
+            }
+            for number, outcome in enumerate(OUTCOME_WORDS)
+        ]
+    )
+    rows = store.recent_events()
+    store.db.close()
+    monkeypatch.setattr(api, "demo_events", lambda: rows)
+
+    def found(q: str) -> set[str]:
+        params = {"q": q, "demo": str(demo).lower()}
+        return {row["data"]["outcome"] for row in client.get("/api/events", params=params).json()}
+
+    assert found("Failed") == found("失败") == {*events.FAILURE_OUTCOMES}
+    assert found("oom") == {"out_of_memory"}
+    assert found("run-2 stopped") == {"failed"}
+    # The sentences and labels of the web pages, in both languages.
+    locales = Path(__file__).parents[1] / "web/src/locales"
+    text = "".join(
+        (locales / f"{name}.ts").read_text(encoding="utf-8")
+        for name in ("en", "en.pages", "zh-CN", "zh-CN.pages")
+    )
+    for outcome in OUTCOME_WORDS:
+        labels = re.findall(rf"'event\.outcome\.{outcome}':\s*'([^']+)'", text)
+        assert len(labels) == 2
+        assert all(outcome in found(label) for label in labels), labels
+    for cause, outcome in {
+        "error": "failed",
+        "timeout": "timeout",
+        "memory": "out_of_memory",
+        "node": "node_fail",
+        "preempted": "preempted",
+    }.items():
+        labels = re.findall(rf"'cause\.{cause}':\s*'([^']+)'", text)
+        assert len(labels) == 2
+        assert all(outcome in found(label) for label in labels), labels
 
 
 def test_the_dashboard_says_when_the_record_starts(client: TestClient, data_dir: Path) -> None:

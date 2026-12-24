@@ -8,6 +8,7 @@ import App from './App';
 import { LocaleGate } from './app/LocaleGate';
 import * as i18n from './i18n';
 import { api } from './api';
+import { stateName } from './standing';
 import { serverDemo } from './test-server';
 
 vi.mock('./api', () => ({ api: vi.fn(), upload: vi.fn(), download: vi.fn() }));
@@ -80,7 +81,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(container.querySelector('main')).toBeNull();
     expect(container.querySelector('[aria-busy="true"]')?.getAttribute('lang')).toBe(language);
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      language === 'en' ? 'Loading…' : '正在载入…',
+      language === 'en' ? 'Loading…' : '正在加载…',
     );
     expect(load).toHaveBeenCalledWith(language);
     await act(async () => first.reject(new Error('offline')));
@@ -232,9 +233,7 @@ it('loads a read-only snapshot on an inactive desktop and refreshes without coll
   mockDashboard();
   await render(<App />);
   expect(container.querySelector('main')?.getAttribute('aria-busy')).toBe('false');
-  expect(container.querySelector('.topbar .example-mode')?.textContent).toBe(
-    i18n.t('viewer.label'),
-  );
+  expect(container.querySelector('.example-mode')?.textContent).toBe(i18n.t('viewer.label'));
   expect(container.querySelector('.attention-dismiss')).toBeNull();
   hidden.mockReturnValue(false);
   vi.mocked(api).mockClear();
@@ -245,4 +244,59 @@ it('loads a read-only snapshot on an inactive desktop and refreshes without coll
   const paths = vi.mocked(api).mock.calls.map(([path]) => path);
   expect(paths).toContain('/dashboard?demo=false');
   expect(paths).not.toContain('/refresh');
+});
+
+it('says a failed check in the list behind the panel at once', async () => {
+  const data = serverDemo();
+  const item = {
+    ...data.instances.find((entry) => entry.name === 'dev-box')!,
+    state: 'unknown',
+    ssh_status: 'unverified' as const,
+    last_probe_attempt: null,
+  };
+  data.mode = 'live';
+  data.instances = [item];
+  data.sources = [];
+  data.attention = [];
+  let read = data;
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (path) => {
+      if (path.includes('/probe')) {
+        // The service keeps what failed, and answers with the error.
+        read = { ...data, instances: [{ ...item, ssh_status: 'error' }] };
+        throw new Error('SSH timed out');
+      }
+      if (path.startsWith('/dashboard')) return read;
+      return path === '/settings' ? { language: 'en' } : path === '/health' ? null : [];
+    });
+  window.history.replaceState(null, '', `/?demo=false#/cloud?instance=${item.id}`);
+  await render(<App />);
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  const row = () => container.querySelector('.job-rows .item')!.textContent;
+  expect(row()).toContain(stateName('unread'));
+  const check = [...container.querySelectorAll<HTMLButtonElement>('.drawer-actions button')].find(
+    (button) => button.textContent === i18n.t('instance.probe'),
+  )!;
+  await act(async () => check.click());
+  expect(row()).toContain(stateName('failing'));
+});
+
+it('opens GPUs on the machines where there are machines and no cluster', async () => {
+  const data = serverDemo();
+  data.sources = data.sources.filter((source) => source.kind !== 'cluster');
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (path) => {
+      if (path.startsWith('/dashboard')) return data;
+      return path === '/settings' ? { language: 'en' } : path === '/health' ? null : [];
+    });
+  window.history.replaceState(null, '', '/?demo=false#/overview');
+  await render(<App />);
+  const link = [...container.querySelectorAll('nav a')].find(
+    (entry) => entry.textContent === i18n.t('nav.gpus'),
+  )!;
+  expect(link.getAttribute('href')).toBe('#/cloud');
 });

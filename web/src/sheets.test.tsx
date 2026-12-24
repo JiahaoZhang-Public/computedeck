@@ -117,10 +117,9 @@ it('follows a pull on the grabber or header, and closes only when pulled far or 
   // A button is for pressing, and content is for scrolling.
   pull(button('Close'), 200);
   pull(container.querySelector('p')!, 200);
-  sheet.scrollTop = 10;
-  pull(header, 200);
-  sheet.scrollTop = 0;
   expect(close).not.toHaveBeenCalled();
+  // Both stay in view while the content scrolls, and work there too.
+  sheet.scrollTop = 10;
   pull(container.querySelector('.sheet-grabber')!, 100);
   expect(close).toHaveBeenCalledTimes(1);
   pull(header, 40, 20);
@@ -220,20 +219,27 @@ it.each([
   expect([style.top, style.maxHeight]).toEqual([expected, `${room}px`]);
 });
 
+/** "Save view" stands in the job list's menu. */
+async function saveView() {
+  await click(button(t('jobs.more')));
+  const items = [...document.querySelectorAll('[role^="menuitem"]')];
+  await click(items.find((item) => item.textContent === t('views.save'))!);
+}
+
 it('says which jobs a saved view opens on, as its count covers all of them', async () => {
   await open('jobs?state=failed');
-  await click(button(t('views.save')));
+  await saveView();
   const dialog = () => container.querySelector('dialog')!.textContent;
   expect(dialog()).toContain(t('views.opensOn', { state: t('jobs.failed24h') }));
   await click(button(t('common.cancel')));
   await open('jobs');
-  await click(button(t('views.save')));
+  await saveView();
   expect(dialog()).not.toContain('Opens on');
 });
 
 it('says what a saved view still needs instead of leaving Save dead', async () => {
   await open('jobs');
-  await click(button(t('views.save')));
+  await saveView();
   const dialog = container.querySelector('dialog')!;
   const name = dialog.querySelector<HTMLInputElement>('#view-name')!;
   const save = dialog.querySelector<HTMLButtonElement>('.button.primary')!;
@@ -259,11 +265,12 @@ it('keeps a list of tools that failed to load apart from an empty one, and retri
   await open('toolbox');
   expect(container.textContent).toContain(t('page.failed'));
   expect(container.textContent).not.toContain(t('toolbox.empty'));
-  expect(container.querySelector('.sidebar a[href="#/notify"]')).not.toBeNull();
+  // The tools' pages stay reachable while their switches are unknown.
+  expect(container.querySelector('.page-nav a[href="#/notify"]')).not.toBeNull();
   down = [];
   await click(button(t('common.retry')));
   expect(container.textContent).not.toContain(t('page.failed'));
-  expect(container.querySelector('.tool-tile')).not.toBeNull();
+  expect(container.querySelector('.installed .item')).not.toBeNull();
 });
 
 it('does not call Notifications off while the tools are unknown', async () => {

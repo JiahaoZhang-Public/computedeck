@@ -2,8 +2,13 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { wcagTags, test, expect, ready, demoNow, fontGuard, deferred } from './fixtures';
 import { checkFocus, focusObstructions } from './checks';
-import en from '../src/locales/en';
-import zh from '../src/locales/zh-CN';
+import enStart from '../src/locales/en';
+import enPages from '../src/locales/en.pages';
+import zhStart from '../src/locales/zh-CN';
+import zhPages from '../src/locales/zh-CN.pages';
+
+const en = { ...enStart, ...enPages };
+const zh = { ...zhStart, ...zhPages };
 
 const words = (locale?: string) =>
   locale === 'zh-CN'
@@ -11,7 +16,7 @@ const words = (locale?: string) =>
         panel: '打开示例面板',
         form: '打开示例表单',
         remove: '移除示例',
-        keep: '保留',
+        keep: '取消',
         menu: '更多操作',
         toast: '显示三条通知',
         close: '关闭',
@@ -176,6 +181,13 @@ test('C1 menu and popover: keyboard, outside click, focus return and transient U
     page,
     hasTouch ? page.locator('dialog.touch-popover') : page.locator('.layer-popover'),
   );
+  // audit() walks focus through every control; a menu that focus has left is closed.
+  if (!hasTouch) {
+    await expect(menu).toHaveCount(0);
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(menu).toBeVisible();
+  }
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -234,8 +246,19 @@ test('C18 three toasts: modal host, Undo pause, persistent error and Escape with
   // A mouse click in WebKit can leave focus on the modal host. It must not
   // move notifications over the heading and first field.
   const stackBox = (await stack.boundingBox())!;
-  expect(stackBox.y).toBeGreaterThan(page.viewportSize()!.height / 2);
-  expect(await stack.evaluate((node) => (node as HTMLElement).style.top)).toBe('');
+  const middle = page.viewportSize()!.height / 2;
+  // At the foot at every size; on a phone above the thumb's buttons.
+  expect(stackBox.y).toBeGreaterThan(middle);
+  // And never over the buttons a form ends with: beside, above or, under a short form, below them.
+  for (const button of await form.locator('.modal-footer button').all()) {
+    const box = (await button.boundingBox())!;
+    const apart =
+      stackBox.y + stackBox.height <= box.y ||
+      box.y + box.height <= stackBox.y ||
+      box.x + box.width <= stackBox.x ||
+      stackBox.x + stackBox.width <= box.x;
+    expect(apart).toBe(true);
+  }
   await expect(page).toHaveScreenshot('modal-toasts.png', {
     fullPage: false,
     animations: 'disabled',
@@ -274,9 +297,6 @@ test('C18 three toasts: modal host, Undo pause, persistent error and Escape with
   await page.keyboard.press('Escape');
   await expect(page.locator('.toast')).toHaveCount(0);
   await expect(opener).toBeFocused();
-  const errorRow = page.locator('.layer-errors > div');
-  await expect(errorRow.locator('.status-shape.severity-error')).toBeVisible();
-  await expect(errorRow.locator('time')).toHaveAttribute('datetime', /T/);
 });
 
 // Keep this table aligned with the addresses in configuration.md. IDs are real
@@ -306,17 +326,18 @@ for (const address of addresses) {
   test(`documented layer address: ${address.route}`, async ({ page, locale, viewport }) => {
     const labels = locale === 'zh-CN' ? zh : en;
     const headings = {
-      // A source's pane is titled by the source's own name.
-      diagnosis: 'Cluster A',
+      // A connection's pane is titled by the cluster and the login.
+      diagnosis: 'Cluster A · alice',
       addSource: labels['source.add'],
-      sshForm: locale === 'zh-CN' ? 'GPU 机器（SSH）' : 'GPU machine (SSH)',
-      addInstance: labels['instance.form.add'],
+      sshForm: labels['setup.machine'],
+      addInstance: labels['source.type.manual'],
       source: 'Cluster A',
-      check: labels['source.check.title'].replace('{name}', 'Cluster A'),
+      // The name alone once the check has ended, as it has for a connection that exists.
+      check: 'Cluster A',
       instance: labels['instance.form.edit'].replace('{name}', 'dev-box'),
       ssh: labels['ssh.title'],
-      tool: locale === 'zh-CN' ? '任务提醒' : 'Notifications',
-      settings: `${labels['toolbox.settings']} · ${locale === 'zh-CN' ? '任务提醒' : 'Notifications'}`,
+      tool: locale === 'zh-CN' ? '提醒' : 'Notifications',
+      settings: `${labels['toolbox.settings']} · ${locale === 'zh-CN' ? '提醒' : 'Notifications'}`,
       market: locale === 'zh-CN' ? '示例工具' : 'Example tool',
       missing: labels['drawer.unavailable'],
       missingSource: labels['msg.source_not_found'],
@@ -348,9 +369,8 @@ for (const address of addresses) {
       if (address.kind === 'panel' && address.heading === 'diagnosis')
         await expect(layer.locator('h2').first()).toBeFocused();
       if (address.heading === 'check') {
-        await expect(
-          layer.getByRole('button', { name: labels['source.check.run'], exact: true }),
-        ).toBeVisible();
+        // The steps are there by themselves; example data asks nothing of the connection.
+        await expect(layer.locator('.checklist li').first()).toBeVisible();
         await expect(layer).not.toContainText(labels['source.check.savedPending']);
       }
     };
@@ -400,7 +420,9 @@ test('a source pane from a link waits for its source and then takes focus', asyn
   await expect(page.locator('.context-panel, dialog[open]')).toHaveCount(0);
   await ready(page);
   const layer = page.locator(viewport!.width >= 1024 ? '.context-panel' : 'dialog.drawer');
-  await expect(layer.getByRole('heading', { name: 'Cluster A', exact: true })).toBeFocused();
+  await expect(
+    layer.getByRole('heading', { name: 'Cluster A · alice', exact: true }),
+  ).toBeFocused();
 });
 
 async function marketplaceFixture(page: Page) {
@@ -451,7 +473,7 @@ test('tool and marketplace panels have reloadable URLs and close with Back', asy
   for (const route of ['toolbox', 'toolbox?tab=market']) {
     await page.goto(`/?demo=true#/${route}`);
     await ready(page);
-    const tile = page.locator('.tool-tile-main').first();
+    const tile = page.locator('.addons .item-open').first();
     await expect(tile).toBeVisible();
     await tile.click();
     const panel = page.locator('.context-panel, dialog.drawer');
@@ -509,10 +531,48 @@ test('phone detail actions stay reachable and scroll padding covers the actual a
       const padding = await panel.evaluate((node) =>
         parseFloat(getComputedStyle(node).scrollPaddingBottom),
       );
-      expect(padding).toBeGreaterThanOrEqual((await actions.boundingBox())!.height + 8);
+      // Heights are fractions of a pixel once text is scaled.
+      expect(padding).toBeGreaterThanOrEqual((await actions.boundingBox())!.height + 7.9);
     }
   }
   await checkFocus(page);
+});
+
+test('Back asks before it throws away what was typed', async ({ page }) => {
+  await page.goto('/?demo=true#/sources');
+  await ready(page);
+  await page.evaluate(() => {
+    location.hash = '#/sources?add=ssh&step=2';
+  });
+  const form = page.locator('dialog.focus-view:not(.confirm-dialog)');
+  const field = form.locator('input:visible').first();
+  await field.fill('gpu-box');
+  const question = page.locator('dialog.confirm-dialog');
+  await page.goBack();
+  await expect(question).toBeVisible();
+  await question.locator('button:not(.danger)').first().click();
+  await expect(question).toHaveCount(0);
+  await expect(field).toHaveValue('gpu-box');
+  await expect(page).toHaveURL(/add=ssh/);
+  await page.goBack();
+  await question.locator('button.danger').click();
+  await expect(form).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/sources$/);
+});
+
+test('leaving a popover with Tab goes on from the button that opened it', async ({
+  page,
+  hasTouch,
+}) => {
+  test.skip(!!hasTouch, 'a sheet there keeps the focus');
+  await page.goto('/?demo=true#/jobs');
+  await ready(page);
+  await page.locator('.health-pill').click();
+  const popover = page.locator('.layer-popover');
+  await popover.locator('button, a').last().focus();
+  await page.keyboard.press('Tab');
+  await expect(popover).toHaveCount(0);
+  await expect(page.locator('.health-pill ~ button').first()).toBeFocused();
 });
 
 test('focus visibility probe still reports a control covered by a fixed element', async ({
@@ -563,7 +623,7 @@ test('source Next replaces step 1 so one Back from step 2 closes the form', asyn
   await expect(page).toHaveURL('/?demo=true#/sources?q=kept');
 });
 
-for (const route of ['jobs?state=pending', 'cloud?q=box']) {
+for (const route of ['jobs?state=running', 'cloud?q=box']) {
   test(`beside j/k follows displayed rows in both directions: ${route}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/?demo=true#/${route}`);
@@ -573,11 +633,12 @@ for (const route of ['jobs?state=pending', 'cloud?q=box']) {
       nodes.map((node) => ({
         key: (node as HTMLElement).dataset.detailKey!,
         id: (node as HTMLElement).dataset.detailId!,
-        name: node.querySelector('strong')!.textContent!,
+        // An array's row also counts its tasks, which the panel says below its name.
+        name: node.querySelector('strong')!.textContent!.split('\u00a0·')[0],
       })),
     );
-    expect(shown).toHaveLength(route.startsWith('jobs') ? 3 : 2);
-    if (route.startsWith('jobs')) expect(shown.at(-1)!.key).toBe('array');
+    expect(shown).toHaveLength(route.startsWith('jobs') ? 5 : 2);
+    if (route.startsWith('jobs')) expect(shown.map(({ key }) => key)).toContain('array');
     await rows.first().click();
     const length = await page.evaluate(() => history.length);
     const panel = page.locator('.context-panel');
@@ -585,14 +646,12 @@ for (const route of ['jobs?state=pending', 'cloud?q=box']) {
       top: node.getBoundingClientRect().top,
       bottom: node.getBoundingClientRect().bottom,
       width: node.getBoundingClientRect().width,
-      barBottom: document.querySelector('.topbar')!.getBoundingClientRect().bottom,
-      // 25rem, but never more than two fifths of the window.
       panelWidth: Math.min(
-        25 * parseFloat(getComputedStyle(document.documentElement).fontSize),
-        innerWidth * 0.4,
+        27.5 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+        innerWidth * 0.42,
       ),
     }));
-    expect(geometry.top).toBe(geometry.barBottom);
+    expect(geometry.top).toBe(0);
     expect(geometry.bottom).toBe(800);
     expect(geometry.width).toBeCloseTo(geometry.panelWidth, 0);
     const selected = async (index: number) => {

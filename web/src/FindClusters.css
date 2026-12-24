@@ -1,0 +1,47 @@
+/* The hosts of ~/.ssh/config as a tick list: what each one is, or what to do about it. */
+.find-list {
+  max-height: 60vh;
+  overflow: auto;
+  gap: 0;
+}
+.find-list li {
+  display: block;
+  overflow-wrap: anywhere;
+}
+/* The whole line ticks the box, and is as tall as any row. */
+.find-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: var(--row-h);
+}
+/* The addresses stand in a column of their own; on a phone, each under its name. */
+.find-pick strong {
+  min-width: 7.5rem;
+}
+@media (max-width: 37.49em) {
+  .find-pick {
+    padding-block: 8px;
+  }
+  .find-pick small {
+    flex-basis: 100%;
+    padding-inline-start: 24px;
+  }
+}
+.find-what {
+  padding-inline-start: 24px;
+}
+.find-other summary {
+  padding-inline: 24px;
+}
+.find-what:not(:empty) {
+  padding-bottom: 8px;
+}
+.find-what small.red-text {
+  color: var(--red);
+}
+.find-name input {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}

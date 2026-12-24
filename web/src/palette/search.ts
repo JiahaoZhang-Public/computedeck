@@ -13,7 +13,8 @@ const limits: Record<PaletteGroup, number> = {
   jobs: 8,
   machines: 6,
   sources: 6,
-  clusters: 4,
+  clusters: 8,
+  ended: 5,
 };
 
 /**
@@ -25,6 +26,7 @@ export function searchItems(
   query: string,
   recent: string[],
   allJobs?: (query: string) => PaletteItem | null,
+  request?: (query: string) => PaletteItem | null,
 ): ResultGroup[] {
   if (!query.trim()) {
     const plain = (group: PaletteGroup, list: PaletteItem[]): ResultGroup => ({
@@ -48,16 +50,16 @@ export function searchItems(
     ].filter((group) => group.results.length);
   }
   const scored = new Map<PaletteGroup, (Result & { score: number })[]>();
-  // The job whose id was typed in full leads, whatever else begins the same way.
-  const typed = `:${query.trim().toLowerCase()}`;
-  const exact = ({ id, fold }: PaletteItem) =>
-    !!fold && !fold.id.endsWith(typed) && id.toLowerCase().endsWith(typed);
+  // A job whose id was typed in full is the only job found: 48300_3 is not 48300_30 as well.
+  const typed = `:${query.trim().replace(/^#/, '').toLowerCase()}`;
+  const exact = ({ id }: PaletteItem) =>
+    /^(job|failure):/.test(id) && id.toLowerCase().endsWith(typed);
+  const only = items.some(exact);
   const found = items.flatMap((item) => {
+    if (only && item.group === 'jobs')
+      return exact(item) ? [{ item: { ...item, fold: undefined }, score: 1000, ranges: [] }] : [];
     const match = matchText(query, item.label, item.keywords);
-    if (!match) return [];
-    return exact(item)
-      ? [{ item: { ...item, fold: undefined }, ...match, score: 1000 }]
-      : [{ item, ...match }];
+    return match ? [{ item, ...match }] : [];
   });
   // Several of a kind are its one row; that row, when it matched itself, stands alone.
   const sizes = new Map<PaletteItem, number>();
@@ -77,7 +79,12 @@ export function searchItems(
     list.push({ item, ranges: match.ranges, score: match.score });
     scored.set(item.group, list);
   }
-  return [...scored]
+  // A request is understood as a whole, so its answer stands before anything that merely matches.
+  const asked = request?.(query);
+  const answer: ResultGroup[] = asked
+    ? [{ group: asked.group, results: [{ item: asked, ranges: [] }] }]
+    : [];
+  const matches = [...scored]
     .map(([group, list]) => {
       // Array.sort is stable: equal scores keep the order the pages list them in.
       const best = list.sort((a, b) => b.score - a.score).slice(0, limits[group]);
@@ -89,6 +96,7 @@ export function searchItems(
       (a, b) => b.top - a.top || paletteGroups.indexOf(a.group) - paletteGroups.indexOf(b.group),
     )
     .map(({ group, results }) => ({ group, results }));
+  return [...answer, ...matches.filter(({ group }) => group !== asked?.group)];
 }
 
 const STORAGE_KEY = 'computedeck.palette.recent';

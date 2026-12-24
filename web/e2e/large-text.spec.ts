@@ -18,6 +18,7 @@ test('text at twice the size reaches every page and none scrolls sideways', asyn
     'chat',
     'toolbox',
     'settings',
+    'help',
   ]) {
     await page.goto(`/?demo=true#/${id}`);
     await ready(page);

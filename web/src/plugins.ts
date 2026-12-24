@@ -118,6 +118,12 @@ export function pagesOf(plugins: WebPlugin[]): PluginPage[] {
 }
 
 const loaded = new Set<string>();
+const settled = new Set<string>();
+
+/** Whether every one of these bundles has run, or failed to: its pages are then all known. */
+export function useBundlesSettled(urls: string[]) {
+  return useSyncExternalStore(subscribe, () => urls.every((url) => settled.has(url)));
+}
 
 /** Add the bundle (index.js, and index.css when present) of each plugin package once. */
 export function loadBundles(urls: string[]) {
@@ -127,6 +133,10 @@ export function loadBundles(urls: string[]) {
     const script = document.createElement('script');
     script.src = `${base}index.js`;
     script.async = true;
+    script.onload = script.onerror = () => {
+      settled.add(base);
+      listeners.forEach((listener) => listener());
+    };
     document.head.appendChild(script);
     void fetch(`${base}index.css`, { method: 'HEAD', credentials: 'omit' })
       .then((response) => {

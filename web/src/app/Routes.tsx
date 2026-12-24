@@ -2,7 +2,10 @@ import { Suspense } from 'react';
 import { lazyView } from './lazyView';
 import type { ComponentType } from 'react';
 import type { Ctx } from '../pages/shared';
+import { routeHash } from '../routes';
 import type { CorePage, Page } from '../routes';
+import { t } from '../i18n';
+import { Empty } from '../ui';
 import { Loading } from './LoadState';
 import { OverviewPage } from '../pages/Overview';
 
@@ -29,6 +32,7 @@ const ChatPage = lazyView(async () => ({ default: (await import('../pages/Chat')
 const SettingsPage = lazyView(async () => ({
   default: (await import('../pages/Settings')).SettingsPage,
 }));
+const HelpPage = lazyView(async () => ({ default: (await import('../pages/Help')).HelpPage }));
 const Gallery = lazyView(async () => ({ default: (await import('../Gallery')).Gallery }));
 
 const routeTable: Record<CorePage, ComponentType<{ ctx: Ctx }>> = {
@@ -44,6 +48,7 @@ const routeTable: Record<CorePage, ComponentType<{ ctx: Ctx }>> = {
   notify: NotifyPage,
   chat: ChatPage,
   settings: SettingsPage,
+  help: HelpPage,
 };
 
 export function Routes({ page, ctx, compat }: { page: Page; ctx: Ctx; compat: boolean }) {
@@ -56,5 +61,21 @@ export function Routes({ page, ctx, compat }: { page: Page; ctx: Ctx; compat: bo
         <PageComponent ctx={ctx} />
       )}
     </Suspense>
+  );
+}
+
+/** An address that leads nowhere says so, and offers the page to start from. */
+export function MissingPage() {
+  return (
+    <section className="panel">
+      <Empty
+        title={t('page.missing')}
+        action={
+          <a className="button" href={routeHash('overview')}>
+            {t('page.toOverview')}
+          </a>
+        }
+      />
+    </section>
   );
 }

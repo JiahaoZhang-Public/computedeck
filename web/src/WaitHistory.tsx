@@ -47,8 +47,10 @@ export function WaitHistory({
     : buckets.length
       ? buckets.map((bucket) => ({ name: bucket.partition, bucket }))
       : [{ name: partition, bucket: undefined }];
-  function value(bucket: History['buckets'][number] | undefined) {
-    return bucket && bucket.samples >= 8 && bucket.p25_seconds != null && bucket.p75_seconds != null
+  type Bucket = History['buckets'][number] | undefined;
+  const enough = (bucket: Bucket) => !!bucket && bucket.samples >= 8 && bucket.p25_seconds != null;
+  function value(bucket: Bucket) {
+    return bucket && enough(bucket) && bucket.p25_seconds != null && bucket.p75_seconds != null
       ? t('wait.range', {
           low: waitDuration(bucket.p25_seconds),
           high: waitDuration(bucket.p75_seconds),
@@ -100,7 +102,8 @@ export function WaitHistory({
           </p>
         ))
       )}
-      <WaitHistoryNote histories={[history]} />
+      {/* How a figure was found is said only where there is one. */}
+      {rows.some(({ bucket }) => enough(bucket)) && <WaitHistoryNote histories={[history]} />}
     </section>
   );
 }
@@ -114,6 +117,7 @@ export function WaitHistoryNote({
   relative?: boolean;
 }) {
   const available = histories.filter((h) => h?.status === 'available');
+  if (!available.length) return null;
   const dates = available.map((h) => h!.observed_at);
   const oldest =
     dates.length && dates.every((at) => at && Number.isFinite(Date.parse(at)))
@@ -122,16 +126,15 @@ export function WaitHistoryNote({
   return (
     <div className="wait-history-note">
       <p className="sub">{t('wait.note')}</p>
-      {available.length > 0 &&
-        (oldest ? (
-          <time className="sub" dateTime={oldest} title={dateTime(oldest)}>
-            <ClockText>
-              {() => t('wait.asOf', { time: relative ? relativeTime(oldest) : dateTime(oldest) })}
-            </ClockText>
-          </time>
-        ) : (
-          <span className="sub">{t('wait.asOfUnknown')}</span>
-        ))}
+      {oldest ? (
+        <time className="sub" dateTime={oldest} title={dateTime(oldest)}>
+          <ClockText>
+            {() => t('wait.asOf', { time: relative ? relativeTime(oldest) : dateTime(oldest) })}
+          </ClockText>
+        </time>
+      ) : (
+        <span className="sub">{t('wait.asOfUnknown')}</span>
+      )}
     </div>
   );
 }

@@ -7,7 +7,7 @@
   border-radius: var(--r-chip);
 }
 .sort-button:hover {
-  background: color-mix(in oklch, var(--text) 8%, transparent);
+  background: var(--bg-hover);
 }
 /* The direction mark sits in the button's own padding, so sorting never moves a column. */
 th[aria-sort] .sort-button::after {

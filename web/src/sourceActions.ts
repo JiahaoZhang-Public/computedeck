@@ -31,10 +31,14 @@ export async function testSource(
 ) {
   if (inFlight[id]) return;
   publish(id, 'test');
+  // A check given up is over at once: the view that replaces it may ask again straight away.
+  const over = () => publish(id);
+  options?.signal.addEventListener('abort', over);
   try {
     return await api<Diagnostic[]>(`/sources/${encodeURIComponent(id)}/check`, {}, 'POST', options);
   } finally {
-    publish(id);
+    options?.signal.removeEventListener('abort', over);
+    if (!options?.signal.aborted) over();
   }
 }
 export async function collectSource(source: Source) {

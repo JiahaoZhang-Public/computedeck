@@ -1,0 +1,66 @@
+/* Editors that open inside a card, on its own surface and at its own edges. */
+.inline-editor {
+  display: grid;
+  gap: 16px;
+}
+.inline-editor:has(+ ul > li) {
+  margin-bottom: 8px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border-muted);
+}
+.inline-editor .form-grid {
+  padding: 0;
+}
+.inline-editor footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.inline-editor .form-error {
+  margin: 0;
+}
+.choice-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.choice-group legend {
+  width: 100%;
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.preview {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.preview pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  color: var(--text-2);
+}
+.preview small {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-3);
+}
+.form-grid.one {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The lines that give a login a name, right under the field that asks for one. */
+.new-host {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.new-host .command {
+  justify-self: stretch;
+}

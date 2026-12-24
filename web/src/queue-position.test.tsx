@@ -19,7 +19,10 @@ beforeAll(() => {
 beforeEach(() => {
   const data = structuredClone(demo);
   ctx = { data, groups: groupsOf(data), tools: [] as Ctx['tools'] } as Ctx;
-  job = data.jobs.find((row) => row.reason === 'Priority' && row.queue != null)!;
+  // As the example has it, but behind others of equal priority.
+  job = data.jobs.find((row) => row.reason === 'Resources')!;
+  job.reason = 'Priority';
+  job.queue = [{ partition: 'gpu', ahead: 0, ties: 20 }];
 });
 afterEach(() => setLocale('en'));
 function drawer() {
@@ -30,26 +33,29 @@ function drawer() {
 
 describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
   beforeEach(() => setLocale(locale));
-  it('shows example ties, account factor and observation time inside the waiting callout', () => {
+  it('answers with the reason its row gives, then the expected start and the queue', () => {
     const view = drawer();
-    const callout = view.querySelector('.callout')!;
-    expect(callout.textContent).toContain(
+    expect(view.querySelector('.pane-answer')!.textContent).toBe(t('job.short.priority'));
+    expect(view.querySelector('.pane-head')!.textContent).toContain(
+      t('job.expects', { scheduler: 'Slurm', relative: relativeStart(job.expected_start_at!)! }),
+    );
+    expect(view.querySelector('.pane-head')!.textContent).toContain(
       t('job.queue.upTo', { count: 0, max: 20, partition: 'gpu' }),
     );
-    expect(callout.textContent).toContain(
-      t('job.queue.fairshare', { account: job.account, factor: '0.12' }),
+    const details = view.querySelector('.job-details')!;
+    expect(details.textContent).toContain(
+      t('job.queue.fairshare', { user: job.user, account: job.account, factor: '0.12' }),
     );
-    expect(callout.textContent).toContain(startEstimateLabel(job));
-    expect(callout.textContent).toContain(t('job.startEstimate.inHours', { count: 3 }));
-    const started = [...view.querySelectorAll('dt')].find(
-      (row) => row.textContent === t('job.started'),
+    expect(details.textContent).toContain(startEstimateLabel(job));
+    // A job that has not started has no start to show.
+    expect([...view.querySelectorAll('dt')].map((row) => row.textContent)).not.toContain(
+      t('job.started'),
     );
-    expect(started?.nextElementSibling?.textContent).toBe('—');
-    expect(view.textContent).toContain(t('common.sampledAt'));
-    // The next step closes the callout as a plain sentence, without a heading of its own.
+    expect(view.textContent).toContain(t('job.updated'));
+    // The next step closes the head as a plain sentence, without a heading of its own.
     const driver = ctx.data.sources.find((source) => source.id === job.source_id)!.driver;
-    expect(callout.querySelector('p:last-child')!.textContent).toBe(jobReason(job, driver)!.next);
-    expect(callout.textContent).not.toContain('Next step');
+    expect(view.querySelector('.job-advice')!.textContent).toBe(jobReason(job, driver)!.next);
+    expect(view.textContent).not.toContain('Next step');
   });
   it.each([0, 1, 3])(
     'renders count %i with no-one-ahead wording for zero and singular wording for one',
@@ -60,11 +66,12 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
       expect(text).toContain(
         t(count === 0 ? 'job.queue.front' : 'job.queue.ahead', { count, partition: 'gpu' }),
       );
-      expect(text).toContain(t('job.queue.priorityReported'));
-      expect(text).not.toContain(t('job.explain.priority'));
-      expect(text).toContain(t('job.queue.fairshare', { account: job.account, factor: '0.00' }));
+      expect(text).toContain(t('job.short.priority'));
+      expect(text).toContain(
+        t('job.queue.fairshare', { user: job.user, account: job.account, factor: '0.00' }),
+      );
       expect(text).not.toContain(t('job.queue.failed'));
-      if (locale === 'en' && count === 1) expect(text).toContain('About 1 job ahead');
+      if (locale === 'en' && count === 1) expect(text).toContain('About 1 job is ahead');
     },
   );
   it('shows each partition without combining their ranks', () => {
@@ -77,18 +84,17 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
     expect(text).toContain(t('job.queue.front', { partition: 'debug' }));
   });
   it('shows next in line only for a Resources job with no earlier rows or ties', () => {
-    job = ctx.data.jobs.find((row) => row.reason === 'Resources')!;
-    expect(job.queue).toEqual([{ partition: 'gpu', ahead: 0, ties: 0 }]);
+    job.reason = 'Resources';
+    job.queue = [{ partition: 'gpu', ahead: 0, ties: 0 }];
     const text = drawer().textContent;
     expect(text).toContain(t('job.queue.resources', { partition: 'gpu' }));
     expect(text).not.toContain(t('job.queue.ahead', { partition: 'gpu', count: 0 }));
   });
-  it('shows a range for the example Resources job with tied earlier siblings', () => {
-    job = ctx.data.jobs.find((row) => row.array_index === '24')!;
-    expect(job.reason).toBe('Resources');
-    expect(job.queue).toEqual([{ partition: 'gpu', ahead: 0, ties: 19 }]);
+  it('shows a range for the example job that waits for resources with an equal beside it', () => {
+    job = structuredClone(demo.jobs.find((row) => row.reason === 'Resources')!);
+    expect(job.queue).toEqual([{ partition: 'gpu', ahead: 0, ties: 1 }]);
     const text = drawer().textContent;
-    expect(text).toContain(t('job.queue.upTo', { partition: 'gpu', count: 0, max: 19 }));
+    expect(text).toContain(t('job.queue.upTo.one', { partition: 'gpu', count: 0, max: 1 }));
     expect(text).not.toContain(t('job.queue.resources', { partition: 'gpu' }));
   });
   it.each([0, 3])('shows a range for a Resources job with %i ahead and ties', (ahead) => {
@@ -109,7 +115,7 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
     const text = drawer().textContent;
     expect(text).toContain(t('job.queue.upTo', { partition: 'gpu', count: 1, max: 1 }));
     if (locale === 'en') {
-      expect(text).toContain('Up to 1 job ahead in partition gpu');
+      expect(text).toContain('Up to 1 job is ahead of it in partition gpu');
       expect(text).not.toContain('1 jobs');
     }
   });
@@ -206,12 +212,21 @@ describe.each(['en', 'zh-CN'] as const)('queue estimates in %s', (locale) => {
     expect(text).not.toContain(t('job.queue.upTo', { partition: 'gpu', count: 0, max: 20 }));
     expect(text).not.toContain(t('job.startEstimate.inHours', { count: 3 }));
   });
-  it('shows when a job held by a limit is expected to start, without queue facts', () => {
+  it('gives a job held by a limit no start estimate and no queue facts', () => {
     job.reason = 'QOSMaxGRESPerUser';
-    const text = drawer().textContent ?? '';
-    expect(text).not.toContain(t('job.queue.upTo', { partition: 'gpu', count: 0, max: 20 }));
-    expect(text).toContain(t('job.expectedStart') + t('job.startEstimate.inHours', { count: 3 }));
-    job.expected_start_at = new Date(Date.now() - 60_000).toISOString();
-    expect(drawer().textContent).not.toContain(t('job.expectedStart'));
+    const view = drawer();
+    expect(view.textContent).not.toContain(
+      t('job.queue.upTo', { partition: 'gpu', count: 0, max: 20 }),
+    );
+    // The scheduler's estimate leaves the limit out, so it is not passed on.
+    expect(view.querySelector('.pane-answer')!.textContent).toBe(t('job.short.gpuLimit'));
+    expect(view.querySelector('.pane-head')!.textContent).not.toContain(
+      t('job.startEstimate.inHours', { count: 3 }),
+    );
+    // The queue has room, so nothing claims that the reader's own jobs hold this one.
+    expect(view.querySelector('.pane-head')!.textContent).toContain(
+      t('job.quota.room', { used: 0, limit: 16, need: 16, queue: 'long' }),
+    );
+    expect(view.querySelector('.job-advice')).toBeNull();
   });
 });

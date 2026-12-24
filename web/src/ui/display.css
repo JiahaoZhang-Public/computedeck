@@ -44,19 +44,6 @@
 .severity-error > .status-word {
   color: var(--status-error-fg);
 }
-.display-value,
-.display-duration,
-.display-age {
-  font-variant-numeric: tabular-nums;
-}
-.value-unit,
-.display-age,
-.scope-line {
-  color: var(--fg-subtle);
-}
-.value-unknown-mark {
-  color: var(--fg-subtle);
-}
 .display-time {
   display: inline;
   position: relative;
@@ -68,12 +55,11 @@
   font: inherit;
   height: auto;
 }
-/* The dots under a time or a partial figure are a background, not a text decoration: Chromium
+/* The dots under a time are a background, not a text decoration: Chromium
    rasterises a dotted decoration differently from one load to the next, which the screenshot
    gate rejects. Forced colours drop background images, so that mode underlines with a solid
    line, which is drawn the same every time. */
-.display-time > button > time,
-button.partial > span {
+.display-time > button > time {
   background: linear-gradient(to right, var(--dots, currentColor) 50%, transparent 0) left bottom /
     2px 1px repeat-x;
 }
@@ -90,90 +76,25 @@ button.partial > span {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.how-worked-out > summary {
-  cursor: pointer;
-}
-.how-worked-out dl {
-  display: grid;
-  gap: 4px;
-}
-.how-worked-out dd {
-  margin-inline-start: 16px;
-}
-.identity-swatch {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  background: var(--identity);
-  flex: none;
-}
-.identity-monogram {
-  display: inline-grid;
-  place-items: center;
-  min-width: 16px;
-  padding-inline: 2px;
-  height: 16px;
-  border: 1px solid var(--identity);
-  border-radius: 4px;
-  background: var(--identity-tint);
-  color: var(--ink);
-  font-size: 0.75rem;
-  line-height: 1rem;
-  flex: none;
-}
-.display-copy {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-.display-copy > button {
-  white-space: normal;
-  height: auto;
-  min-height: 32px;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-.display-copy code {
-  overflow-wrap: anywhere;
-}
-.data-state {
-  min-width: 0;
-  padding: 12px 16px;
-  border-block-start: 1px solid var(--border-muted);
-}
 .data-skeleton {
   background: var(--bg-sunken);
   border-bottom: 1px solid var(--border-muted);
 }
 @media (pointer: coarse) {
-  .display-time > button,
-  .display-row-link {
+  .display-time > button {
     min-height: 44px;
     min-width: 44px;
     display: inline-flex;
     align-items: center;
-  }
-  .how-worked-out > summary {
-    min-height: 44px;
-    min-width: 44px;
-    padding-block: 12px;
-    line-height: 1.25rem;
   }
 }
 @media (forced-colors: active) {
   .status-shape {
     color: CanvasText;
   }
-  .display-time > button > time,
-  button.partial > span {
+  .display-time > button > time {
     background: none;
     text-decoration: underline;
     text-underline-offset: 3px;
-  }
-  .identity-swatch {
-    background: CanvasText;
-  }
-  .identity-monogram {
-    border-color: CanvasText;
   }
 }

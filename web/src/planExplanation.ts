@@ -1,17 +1,11 @@
-import { relativeTime, sourceHasData } from './domain';
-import { expectedStart, jobReason, jobWaiting, relativeStart, waitsOnItself } from './jobFacts';
+import { expectedStart, jobReason, relativeStart, waitedNow } from './jobFacts';
 import { locale, t, type MessageKey } from './i18n';
-import {
-  comparePlans,
-  type PlanObservation,
-  type PlanOption,
-  type PlanRequest,
-  type QosRule,
-  type Verdict,
-} from './plan';
-import type { Job } from './types';
+import { inTerms } from './labels';
+import { memoryShort, wallUnknown } from './plan';
+import type { PlanOption, PlanRequest, QosRule, Verdict } from './plan';
+import type { Job, NodeSummary } from './types';
 
-export const RULES: Record<QosRule['kind'], Partial<Record<QosRule['effect'], MessageKey>>> = {
+const RULES: Record<QosRule['kind'], Partial<Record<QosRule['effect'], MessageKey>>> = {
   perJob: { limit: 'plan.why.perJob' },
   jobs: { limit: 'plan.why.jobs' },
   submit: { limit: 'plan.why.submit' },
@@ -23,18 +17,93 @@ export const RULES: Record<QosRule['kind'], Partial<Record<QosRule['effect'], Me
   typed: { doubt: 'plan.why.typed' },
 };
 
-type Effect = 'supports' | 'lowers' | 'unknown' | 'neutral' | 'ranking';
-export interface PlanFactor {
-  key: 'free' | 'oneNode' | 'limit' | 'queue' | 'wall' | 'access' | 'age';
-  value: string;
-  effect: Effect;
-  evidence: PlanObservation[];
+/**
+ * Why a queue is not simply "should start now", a sentence each; none when its figures (held
+ * against the limit, maximum time) already say it.
+ */
+export function explain(option: PlanOption, request: PlanRequest, nodes: NodeSummary) {
+  const parts: string[] = [];
+  const key: Record<Verdict, MessageKey | null> = {
+    likely: null,
+    possible:
+      option.headroom == null
+        ? 'plan.why.possibleLimit'
+        : option.freeGpus == null
+          ? 'plan.why.possibleFree'
+          : null,
+    behind: 'plan.why.behind',
+    busy: option.jobLimit
+      ? 'plan.why.jobLimit'
+      : memoryShort(option, request)
+        ? 'plan.why.memoryShort'
+        : 'plan.why.busy',
+    memory: 'plan.why.memory',
+    limit: null,
+    wall: null,
+    unknown: wallUnknown(option, request) ? null : 'plan.why.unknown',
+    unavailable: null,
+    denied: 'plan.why.denied',
+    none: request.gpuType ? 'plan.why.none' : 'plan.why.noGpus',
+  };
+  // In words of nodes: "0 usable · 2 unavailable" reads as a count of something else.
+  if (option.verdict === 'unavailable')
+    parts.push(
+      nodes.abnormal < nodes.nodes
+        ? t('plan.down.some')
+        : nodes.nodes === 2
+          ? t('plan.down.both')
+          : t('plan.down.all', { count: nodes.nodes }),
+    );
+  const { rule } = option;
+  const ruleText = rule && RULES[rule.kind][rule.effect];
+  // "Room for about 0" is no room.
+  const none = option.verdict === 'behind' && (option.headroomAfterQueue ?? 1) <= 0;
+  const reason = none ? 'plan.why.behindFull' : key[option.verdict];
+  if (rule && ruleText)
+    parts.push(t(ruleText, { count: rule.limit, limit: rule.limit, used: rule.used }));
+  else if (reason) {
+    // Where not every node was read there may be more free: "at least", as the page says it.
+    const atLeast =
+      reason === 'plan.why.possibleLimit' && option.freeGpusPartial && option.freeGpus != null;
+    parts.push(
+      t(atLeast ? 'plan.why.possibleLimit.part' : reason, {
+        free: option.freeGpus ?? t('status.unknown'),
+        headroom: option.headroom,
+        queued: option.queuedForRoom,
+        count: option.queuedForRoom,
+        left:
+          option.headroomAfterQueue == null
+            ? t('status.unknown')
+            : Math.max(0, option.headroomAfterQueue),
+        used: option.used,
+        limit: option.limit,
+        max: option.maxWallHours == null ? null : duration(option.maxWallHours),
+        model: request.gpuType,
+        job: option.jobLimit?.name,
+        memory: request.memory,
+      }),
+    );
+  }
+  if (option.contradiction) parts.push(contradictionText(option));
+  if (option.scattered && option.verdict === 'possible') parts.push(t('plan.why.scattered'));
+  if (
+    (option.verdict === 'likely' || option.verdict === 'possible') &&
+    option.queuedForRoom == null &&
+    (option.queuedGpus == null ||
+      (request.gpuType && option.headroom != null && option.headroomAfterQueue == null))
+  )
+    parts.push(t('plan.why.queueUnknown'));
+  if (option.source.cluster_state === 'degraded') parts.push(t('plan.why.degraded'));
+  return parts.map((text) => inTerms(text, option.source.driver));
 }
 
-const number = (value: number | null) =>
-  value == null ? t('status.unknown') : value === Infinity ? t('plan.noLimit') : String(value);
-const enough = (value: number | null, request: number): Effect =>
-  value == null ? 'unknown' : value >= request ? 'supports' : 'lowers';
+/** Sentences of one paragraph: Chinese puts no space between them. */
+export function joined(sentences: (string | false | null | undefined)[]) {
+  return sentences.filter(Boolean).join(sentenceGap());
+}
+
+/** What stands between two sentences: Chinese full stops need no space after them. */
+export const sentenceGap = () => (locale() === 'zh-CN' ? '' : ' ');
 
 export function duration(hours: number) {
   return hours >= 48 && hours % 24 === 0
@@ -42,268 +111,57 @@ export function duration(hours: number) {
     : t('plan.hours', { count: Math.round(hours * 10) / 10 });
 }
 
-/** "login bob · QoS long": what an option submits with on its cluster, each part named. */
-export function optionIdentity(option: PlanOption) {
+/** "Cluster A · login bob · queue long". */
+export function optionName({ source, qos }: PlanOption) {
   return [
-    option.source.username && t('plan.option.login', { name: option.source.username }),
-    option.qos && t('plan.option.qos', { name: option.qos }),
+    source.name,
+    source.username && t('plan.option.login', { name: source.username }),
+    qos && inTerms(t('plan.option.qos', { name: qos }), source.driver),
   ]
     .filter(Boolean)
     .join(' · ');
 }
 
-/** "Cluster A · login bob · QoS long". */
-export function optionName(option: PlanOption) {
-  return [option.source.name, optionIdentity(option)].filter(Boolean).join(' · ');
-}
-
-export function planFactors(option: PlanOption, request: PlanRequest): PlanFactor[] {
-  const { evidence } = option;
-  const all = [...evidence.nodes, ...evidence.limits, ...evidence.jobs, ...evidence.access];
-  const knownAge = all.every((item) => item.at != null);
-  const current = all.every(
-    ({ source }) =>
-      source.enabled &&
-      source.last_success &&
-      !source.stale &&
-      !source.error &&
-      ['ready', 'syncing'].includes(source.status),
-  );
-  const age = knownAge ? all.map((item) => item.at!).sort()[0] : null;
-  const degraded =
-    sourceHasData(option.source, 'nodes') && option.source.cluster_state === 'degraded';
-  const unavailable =
-    sourceHasData(option.source, 'nodes') && option.source.cluster_state === 'unavailable';
-  const rules = option.rules
-    .map((rule) => {
-      const key = RULES[rule.kind][rule.effect];
-      return key ? t(key, { count: rule.limit, limit: rule.limit, used: rule.used }) : '';
-    })
-    .join(locale() === 'zh-CN' ? '' : ' ');
-  return [
-    {
-      key: 'free',
-      value: [
-        t('plan.factor.freeValue', {
-          count: `${option.freeGpusPartial && option.freeGpus != null ? '≥ ' : ''}${number(option.freeGpus)}`,
-        }),
-        option.onDemandGpus ? t('plan.why.onDemand', { count: option.onDemandGpus }) : '',
-        degraded ? t('plan.why.degraded') : '',
-        unavailable ? t('plan.why.unavailable') : '',
-      ]
-        .filter(Boolean)
-        .join(locale() === 'zh-CN' ? '' : ' '),
-      effect: degraded || unavailable ? 'lowers' : enough(option.freeGpus, request.gpus),
-      evidence: evidence.nodes,
-    },
-    {
-      key: 'oneNode',
-      value: t('plan.factor.oneNodeValue', {
-        count: number(option.largestNodeFree),
-        fit:
-          option.largestNodeFree == null
-            ? t('status.unknown')
-            : t(
-                option.largestNodeFree >= request.gpus
-                  ? 'plan.compare.fits'
-                  : 'plan.compare.notFit',
-              ),
-        requested: request.gpus,
-      }),
-      // Node fit is a tie-breaker only; it never changes the verdict.
-      effect: option.largestNodeFree == null ? 'unknown' : 'ranking',
-      evidence: evidence.nodes,
-    },
-    {
-      key: 'limit',
-      value: [
-        t('plan.factor.limitValue', {
-          limit: number(option.limit),
-          used: number(option.used),
-          room: number(option.headroom),
-        }),
-        rules,
-      ]
-        .filter(Boolean)
-        .join(locale() === 'zh-CN' ? '' : ' '),
-      effect:
-        (option.headroom != null && option.headroom < request.gpus) ||
-        option.rules.some((rule) => rule.effect === 'limit' || rule.effect === 'busy')
-          ? 'lowers'
-          : option.headroom == null || option.rules.some((rule) => rule.effect === 'doubt')
-            ? 'unknown'
-            : 'supports',
-      evidence: [...evidence.limits, ...evidence.jobs],
-    },
-    {
-      key: 'queue',
-      value: `${t('plan.factor.queueValue', { jobs: number(option.queued), used: number(option.queuedForRoom), room: number(option.headroomAfterQueue) })}${option.contradiction ? `${locale() === 'zh-CN' ? '' : ' '}${t('plan.why.contradiction', option.contradiction)}` : ''}`,
-      effect: option.contradiction
-        ? 'lowers'
-        : option.headroomAfterQueue == null
-          ? 'unknown'
-          : option.headroom != null &&
-              option.headroom >= request.gpus &&
-              option.headroomAfterQueue < request.gpus
-            ? 'lowers'
-            : option.headroom != null && option.headroom < request.gpus
-              ? 'neutral'
-              : 'supports',
-      evidence: [...evidence.jobs, ...evidence.limits],
-    },
-    {
-      key: 'wall',
-      value: `${t('plan.factor.wallValue', { max: option.maxWallHours == null ? t('status.unknown') : duration(option.maxWallHours), requested: request.hours == null ? t('plan.factor.notEntered') : duration(request.hours) })}${request.hours == null || option.maxWallHours == null ? ` ${t('plan.factor.wallUnchecked')}` : ''}`,
-      effect:
-        request.hours == null || option.maxWallHours == null
-          ? 'neutral'
-          : enough(option.maxWallHours, request.hours),
-      evidence: evidence.limits,
-    },
-    {
-      key: 'access',
-      value: t(`plan.factor.access.${option.access}`),
-      effect: option.access === 'verified' ? 'supports' : 'lowers',
-      evidence: evidence.access,
-    },
-    {
-      key: 'age',
-      value: t('plan.factor.ageValue', {
-        age: age ? relativeTime(age) : t('status.unknown'),
-        state: t(current ? 'plan.factor.current' : 'plan.factor.ageNotCurrent'),
-      }),
-      effect: current ? 'neutral' : 'lowers',
-      evidence: all,
-    },
-  ];
+/** The reader's job that waits on a limit these figures do not show, its reason in words. */
+export function contradictionText({ contradiction, source }: PlanOption) {
+  if (!contradiction) return '';
+  const { job, reason } = contradiction;
+  const why = jobReason({ state: 'PENDING', reason }, source.driver)?.label ?? reason;
+  // Inside the sentence its first letter is small.
+  return t('plan.why.contradiction', { job, reason: why.charAt(0).toLowerCase() + why.slice(1) });
 }
 
 /**
- * One sentence on why the best option is listed above the next: the first factor on which
- * they differ, with both values, or an honest tie.
+ * How the queued job the request came from waits now. Known facts only: an unknown duration or
+ * reason is left out, and nothing is promised to start.
  */
-export function planComparison(best: PlanOption, next: PlanOption, request: PlanRequest) {
-  // An option whose access was not checked is listed as "Unknown", below every estimate,
-  // whatever its other numbers say.
-  const factor =
-    next.access === 'unknown' && best.access !== 'unknown'
-      ? 'access'
-      : comparePlans(best, next, request).factor;
-  const value = (option: PlanOption) => {
-    switch (factor) {
-      case 'verdict':
-        return option.verdict === 'none'
-          ? t(request.gpuType ? 'plan.verdict.none' : 'plan.verdict.noGpus', {
-              model: request.gpuType,
-            })
-          : t(`plan.verdict.${option.verdict}`);
-      case 'oneNode':
-        return option.largestNodeFree == null
-          ? t('status.unknown')
-          : t(option.largestNodeFree >= request.gpus ? 'plan.compare.fits' : 'plan.compare.notFit');
-      case 'queue':
-        return number(option.headroomAfterQueue);
-      case 'free':
-        return `${option.freeGpusPartial && option.freeGpus != null ? '≥ ' : ''}${number(option.freeGpus)}`;
-      case 'access':
-        return t(
-          option.access === 'verified'
-            ? 'plan.compare.verified'
-            : option.access === 'not_associated'
-              ? 'plan.compare.notVerified'
-              : 'plan.compare.accessUnknown',
-        );
-      case 'tie':
-        return '';
-    }
-  };
-  return t(`plan.compare.${factor}`, {
-    other: optionName(next),
-    best: value(best),
-    next: value(next),
-  });
-}
-
-/** Verdicts of a request that cannot run there as asked. */
-export const UNFIT: Verdict[] = ['none', 'unavailable', 'wall', 'limit'];
-
-/** "on Cluster B as bob with QoS long": only what differs or is known. */
-function submitWhere(option: PlanOption, job: Job) {
-  return [
-    option.source.cluster_id !== job.cluster_id &&
-      t('plan.answer.on', { name: option.source.name }),
-    option.source.username && t('plan.answer.as', { name: option.source.username }),
-    option.qos && t('plan.answer.qos', { name: option.qos }),
-  ]
-    .filter(Boolean)
-    .join(locale() === 'zh-CN' ? '' : ' ');
-}
-
-/**
- * What to do about a queued job, and below it how the job waits now. Known facts only: an
- * unknown duration or reason is left out, and nothing is promised to start.
- */
-export function queueAnswer({
+export function queuedLine({
   job,
   cluster,
   driver,
   current,
-  offline,
-  best,
-  others,
-  machine,
 }: {
   job: Job;
   cluster: string;
   driver: string;
   /** The job was in the latest collection of its login. */
   current: boolean;
-  offline: boolean;
-  best: PlanOption | null;
-  /** Every accessible option other than the queue the job is in. */
-  others: PlanOption[];
-  /** A machine with enough matching GPUs free. */
-  machine: { name: string; free: number; unknown: number } | undefined;
 }) {
-  const time = current ? jobWaiting(job) : '—';
+  const time = current ? waitedNow(job) : '—';
   const waiting = t(
     !current
       ? 'plan.answer.last'
       : time === '—'
         ? 'plan.answer.waitingNoTime'
         : 'plan.answer.waiting',
-    { time, cluster, user: job.user },
+    { name: job.name, time, cluster, user: job.user },
   );
   const reason = current ? jobReason(job, driver) : null;
-  const parts = [
+  const expected = current && expectedStart(job);
+  return joined([
     reason && reason.label !== t('job.short.waiting')
       ? t('plan.answer.reason', { waiting, reason: reason.label })
       : t('plan.answer.noReason', { waiting }),
-  ];
-  const expected = current && expectedStart(job);
-  if (expected) parts.push(t('plan.answer.expected', { when: relativeStart(expected) }));
-  const now = parts.join(locale() === 'zh-CN' ? '' : ' ');
-  return { lead: advice(), now };
-
-  function advice() {
-    if (waitsOnItself(job, driver)) return t('plan.answer.blocked');
-    if (offline) return null;
-    if (best)
-      return t('plan.answer.submit', {
-        where: submitWhere(best, job),
-        verdict: t(best.verdict === 'likely' ? 'plan.answer.likely' : 'plan.answer.possible'),
-      });
-    if (machine)
-      return t('plan.answer.machine', {
-        name: machine.name,
-        count: machine.unknown ? `≥ ${machine.free}` : machine.free,
-      });
-    if (!others.length) return t('plan.answer.only');
-    const unknown = others.filter(
-      (option) =>
-        !UNFIT.includes(option.verdict) &&
-        (option.access === 'unknown' || option.verdict === 'unknown'),
-    ).length;
-    return unknown ? t('plan.answer.unknown', { count: unknown }) : t('plan.answer.stay');
-  }
+    expected && t('plan.answer.expected', { when: relativeStart(expected) }),
+  ]);
 }
