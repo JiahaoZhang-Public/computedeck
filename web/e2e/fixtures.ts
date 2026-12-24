@@ -8,11 +8,17 @@ export function deferred() {
   return { promise, resolve };
 }
 
-/** A size given at the default text size, as computed here: touch screens scale all text up. */
+/**
+ * A size given at the default text size, as computed here: touch screens scale all text up. The
+ * browser says it itself, as each writes the decimals its own way.
+ */
 export const textSize = (page: Page, px: number) =>
   page.evaluate((size) => {
-    const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    return `${Number(((size / 16) * root).toPrecision(6))}px`;
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.fontSize = `${size / 16}rem`;
+    const computed = getComputedStyle(probe).fontSize;
+    probe.remove();
+    return computed;
   }, px);
 
 export const wcagTags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];

@@ -6,7 +6,7 @@
   display: block;
 }
 .cost-when {
-  white-space: nowrap;
+  display: inline-block;
 }
 /* What to look into stands apart from the figures, each line far enough from the next to press;
    so does the small print from the days above it. */
@@ -87,10 +87,14 @@ div.spend-row::before {
 }
 /* Large text on a phone: a machine's sum wraps before it can cover the name. */
 @media (max-width: 37.49em) {
-  /* Six periods, three on a line. */
+  /* Six periods, three on a line, or two where the text is large. */
   .cost-period .chips {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(max(5rem, 30%), 1fr));
+  }
+  .cost-period .chips button {
+    padding-inline: 4px;
+    white-space: normal;
   }
   /* Each sum has a line of its own, and no word between them. */
   .answer.cost-answer strong {

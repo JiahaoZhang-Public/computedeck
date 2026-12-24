@@ -421,16 +421,19 @@ describe.each(['en', 'zh-CN'] as const)('server summary rendering in %s', (local
   it('leaves a cluster that is switched off out of the free GPUs', () => {
     setLocale(locale);
     const data = clusterData(['idle']);
+    // Each asks the server's own code, which starts Python: one page for one state of the data.
     const page = () => renderToStaticMarkup(<OverviewPage ctx={ctx(serverDashboard(data))} />);
     const eight = said(t('overview.free.answer', { value: 8 }));
     data.sources.push(source({ id: 'b-alice', cluster_id: 'b', name: 'B' }));
     // B answered but listed no node, so its GPUs are not in the figure, and the page says so.
-    expect(said(answer(page()))).toBe(eight);
-    expect(partialNote(page())).toContain(t('partial.free', { names: 'B' }));
-    expect(partialNote(page())).toContain(t('partial.hint'));
+    const listed = page();
+    expect(said(answer(listed))).toBe(eight);
+    expect(partialNote(listed)).toContain(t('partial.free', { names: 'B' }));
+    expect(partialNote(listed)).toContain(t('partial.hint'));
     data.sources[1].enabled = false;
-    expect(said(answer(page()))).toBe(eight);
-    expect(partialNote(page())).toBe('');
+    const off = page();
+    expect(said(answer(off))).toBe(eight);
+    expect(partialNote(off)).toBe('');
   });
 
   it.each(['error', 'stale'] as const)(
