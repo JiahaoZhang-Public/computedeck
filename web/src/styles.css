@@ -727,7 +727,13 @@ form > .form-error {
 }
 /* ---------- Stats ---------- */
 
-/* Stat cards: each figure in its own hairline card, a dark label over the number. */
+/* Stat cards: each figure in its own hairline card, a dark label over the number. No core page
+   lays them out side by side any more, but plugin pages do. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 12px;
+}
 .stat {
   position: relative;
   display: grid;
