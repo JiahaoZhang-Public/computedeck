@@ -63,6 +63,7 @@ When an optional command fails, its data is left as it was and the source shows 
 | `gpu_allocated` | `ngpus_alloc`; `0` when the host has no GPUs or no jobs (`njobs` is `0`) |
 | `gpu_type` | `gpu_model` of `lshosts -gpu` |
 | `cpu_count`, `cpu_allocated` | `max` (job slot limit) and `njobs` (tasks placed). LSF counts slots, which usually but not always equal cores |
+| `memory_mb`, `memory_allocated_mb` | not read: neither command's output states them |
 | `partitions` | not read |
 
 Hosts named `lost_and_found` are skipped. Statuses are mapped so that the web app treats them like the equivalent Slurm states:
@@ -100,7 +101,7 @@ for compatibility with older LSF releases.
 The history SSH request also reads `bparams -l` to learn `CLEAN_PERIOD`, using its
 value in seconds capped at 24 hours as `history_window_seconds`. If that optional
 read fails or the value is absent, the window stays unknown and job history still
-loads. This does not add an SSH connection or widen the history query. Activity uses
+loads. This does not add an SSH connection or widen the history query. History uses
 the window to explain observation gaps; it does not assume that LSF retained records
 outside that window.
 

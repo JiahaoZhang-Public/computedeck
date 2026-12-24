@@ -6,9 +6,10 @@ Read-only: nothing is created, started or stopped.
 
 ## Setup
 
-Create a token in the GPUhub console under **Settings → Tokens** and make it readable by the
-service, for example `export GPUHUB_API_KEY=...` in the environment the service starts in.
-Add a source of type GPUhub with the reference `env:GPUHUB_API_KEY` (or `keychain:` / `file:`).
+Create a token in the GPUhub console under **Settings → Tokens** and paste it when you add the
+connection: ComputeDeck keeps it in the system keychain and stores only a reference. On a server
+without a keychain, choose **It is stored somewhere else** and name its place, such as
+`env:GPUHUB_API_KEY` or `file:~/path`; the service must be able to read it.
 
 ## What is read
 

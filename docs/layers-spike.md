@@ -19,15 +19,14 @@ filters changed while it was open and returns focus to the current subject's row
 falling back to the opener if that row is gone. j/k reveals the stepped row.
 Toasts retain their remaining lifetime and pause state across modal-host changes;
 only an overlapping focused control moves them from their bottom position.
-Tool settings close on successful Save. A saved-source step-3 link waits for an
-explicit Run check and never claims a save occurred; only Save in the mounted form
-automatically starts the check. Unsaved-source links explain the prerequisite.
+Tool settings close on successful Save. A saved-source step-3 link checks the
+connection when it opens and never claims a save occurred. Unsaved-source links explain
+the prerequisite.
 
 中文：健康浮层使用指针感知的触发控件。关闭旁侧面板保留期间修改的筛选，焦点回到
 当前对象的行；该行已移除时回到原触发控件。j/k 将下一行滚动到可见范围。通知在模态
 宿主变化后保留剩余时间和暂停状态，仅为重叠的聚焦控件调整底部位置。工具设置保存
-成功后关闭。已保存来源的第 3 步链接等待显式“运行检查”，不声称发生过保存；仅当前
-表单保存成功后自动检查。未保存来源的链接说明缺少的前提。
+成功后关闭。已保存来源的第 3 步链接打开时就检查连接，不声称发生过保存。未保存来源的链接说明缺少的前提。
 
 The decision is native layers, with no Radix dependency. The automated C1 gate is
 `bash scripts/check-ui.sh`, including `layers.overlays.spec.ts` in all six Chromium

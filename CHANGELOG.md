@@ -2,29 +2,37 @@
 
 ## Unreleased
 
-## 4.0.0rc1 (2026-12-22)
+## 4.0.0rc1 (2026-12-24)
 
 This release candidate is for testing. [2.0.0](https://github.com/JiahaoZhang-Public/computedeck/releases/tag/v2.0.0) remains the stable release. The configuration format, saved data and plugin interfaces (`PLUGIN_API = 1`, `WEB_API = 1`) carry over, and the HTTP API only gains fields and routes. A plugin that declares an upper bound below 4.0, such as `requires=">=0.3,<4"`, must widen it (for example to `<5`) before it loads. The first-look and seven-day field trials that began with 3.0 are still open.
 
-### See what matters first
+### One answer on every page
 
-- Open the app to how many GPUs are free and where, then to the jobs that failed in the last 24 hours, each with its cause. Jobs of one name or array share a row, which opens a job that failed that way. When some logins have no records, the count is a lower bound.
-- See each cluster and cloud as one row with its state, its load and what is free. Click anywhere on a row or figure to open it.
-- Read what changed since your last visit in one line: how many jobs failed, completed and started, each linked to exactly those jobs.
-- See what stops the first collection, instead of a row of dashes, until something has been read.
-- Read why each **Needs attention** item is there. The status panel lists everything it counts and leads with the sources that have problems, as Sources does. When one login of a cluster is out of date, its name stands beside the state.
-- Use a calmer sidebar: the daily pages first, then sources and tools, without counters. **Example data** is now a switch in Settings, in search and on the setup page.
-- Read a chart's values as figures above it, and move between periods with buttons beside the title.
-- See the limits of each cluster account in the table, the time used of a running job's limit, the GPUs a queued array asked for, and why a cluster has no usable GPUs.
-- Copy a complete `sbatch` command on Where to run with one button. The flags alone and `#SBATCH` lines are in the menu beside it. When several logins of a cluster are connected, the command says which one to run it with.
-- Read every estimate on Where to run on one scale: likely to start, might start, likely to wait behind your jobs. Queued GPUs that the estimate leaves out are counted beside it.
-- See the price of every machine without scrolling sideways in a small window: a long SSH name is shortened first.
-- On a phone, the filters of Jobs open from one button and choices scroll in one row instead of filling the screen. The figures and the command of Where to run fit one screen, and recent notifications read as cards.
+The pages were designed again around the question a person comes with. Every address, plugin page and saved view keeps working.
+
+- **Overview** opens with one number, the GPUs you can use now, and the clusters that have them. Your own limits are counted: 28 may be free where you can use 8, and both are said. Below it are the jobs: what failed and why, what is running and how much time is left, what waits and when it can start. Then what was spent, and what needs you. Without a cluster, it leads with your machines and the GPUs free on them.
+- **Jobs** reads as a list of sentences: name, place and GPUs, what is happening, time. The tasks of an array, and jobs of one name that failed the same way, share a row. **History** is its second tab; a row there says how many GPUs a job had, and when it began and ended.
+- A job's panel leads with the answer: the error itself with its line in the log, the time that is left, or why it waits and when it can start. One line says what to do next. After a failure, one paste submits it again with the partition, queue, account, GPUs, cores and time it had and the option it lacked, in its folder and with its script where Slurm tells them: `cd /home/alice/llm-sft && sbatch -p gpu -q normal -A demo-lab --gres=gpu:4 -c 32 -t 08:00:00 --mem=192G train.sh`. Of an array, it runs only the tasks that failed. The panel also says when a limit of yours is full there, and that a new job starts over unless it loads the checkpoint the log names. **Commands for a terminal** holds the others.
+- **Where to run** is one sentence to fill in, such as "I need 4 H100 GPUs for 24 hours", and one answer with the command to copy, or a whole script to paste for a first job, with a step that copies your `.py` file there. The other places are below, best first. When a smaller request would start now, it says so; when nothing takes the request, it gives one line for each cluster with what stands in the way. It keeps your question, and the job it was for, while you look elsewhere, reads a run time as you type it, such as `12:00`, `1-12` or `2 days`, and says what it read. Started from a job, it gives the command that job's panel gives. It also offers the free GPUs of machines read over SSH, those you entered yourself too, with the commands that copy your program there, log in with those GPUs selected, and start it so that it goes on after you log out, then how to see its output and stop it.
+- **Memory counts.** **GPUs** shows each node's free memory where the cluster states it (Slurm, PBS and Kubernetes, not yet LSF), and **Where to run**, asked for memory, counts only nodes with that much free. Nodes in the HTTP API gain `memory_mb` and `memory_allocated_mb`.
+- **GPUs** draws a bar for each GPU, grouped by node, the free ones taller and in green, and says how many of them you can use, and in which queue where your queues differ. **Show nodes** gives the scheduler's reason for a node that is out of service. **Cloud and machines** is its second tab, and names a paid machine that is idle, or one whose GPU use is unknown and so cannot be checked.
+- **Cost** has one period for the whole page, now also **This week**, **Last week**, **This month** and **Last month** in place of 30 days, each set against the period before: the amount, a bar for each day, and what it went on, including machines that have since ended. **Save as CSV**, beside the daily figures, saves the period with a line a day and platform. History is kept for two months.
+- An Amazon EC2 connection takes your own hourly prices, and a GPU machine you rent and read over SSH its price, typed as `$2.50`, `0,40 €` or `3 元`; both then count in Cost. A machine without one offers **Add a price**.
+- **Connections** begins with the ones that need you, each with its cause and one button.
+- **Settings** has three tabs: General, Notifications and Add-ons. The alert for an idle paid machine shows the limit it goes by.
+- **Help** is a page of its own, one press away in the sidebar. **What the words mean** explains cluster, partition, QoS, array and the others in a sentence each.
+
+What this changes in the interface: Sources is now Connections, Activity is History, Usage & cost is Cost, Toolbox is Add-ons, and Team messages is Message board. Totals are plain figures: where something could not be read, one line names it and says that totals may be higher (before, such a figure was marked **≥ 48**). Colour is left for what matters: green is a free GPU, red is something of yours that broke, amber is old data, a long wait or an idle paid machine.
 
 ### Get around faster
 
-- Go through a list without closing its panel: buttons for the previous and next item show the position, such as "3 of 62". **J** and **K** do the same and also open folded groups. They now walk the lists of Overview and Activity and the elements of a job array.
-- Find a job in fewer rows. Jobs of one name are one result with their count, the elements of an array are found by ID, and a last line leads to all matches in Jobs.
+- Go through a list without closing its panel: buttons for the previous and next item show the position, such as "3 of 62". **J** and **K** do the same and also open folded groups. They now walk the lists of Overview and History and the tasks of a job array.
+- Find a job in fewer rows. Jobs of one name are one result with their count, the tasks of an array are found by ID, and a last line leads to all matches in Jobs.
+- Find any job by its number. **⌘K** also lists ended jobs from History, the search on **Jobs** says when History has what it does not, and **History** says when the range hides a match. A number matches where a number begins, so `stage 1` does not find `stage 2`.
+- Ask **⌘K** for `4 H100 12h` to open **Where to run** with it, and find **Find my clusters**, **Add channel** or **Back up now** by the names on their buttons. The dashboard in the HTTP API gains `record_since`.
+- Find a job by what happened to it: `failed`, `out of memory` or `time limit` work in **Jobs**, **⌘K** and **History**.
+- Search History by node, user and cluster as well as by job name and ID, with the words in any order. It opens on jobs; what connections and settings did is one press away.
+- See the running jobs that end soonest first, on Overview and in Jobs.
 - Go from a search field to its results with the down arrow, and open the only result with Enter.
 - Keep your place: a new page starts at its heading, going back returns to where you were, a list stays where it is when its panel closes, and Escape closes the open panel before it dismisses a message.
 - Type right after **⌘K** (**Ctrl K**): the first letters are kept while search opens.
@@ -43,28 +51,40 @@ The layout and controls were checked against published platform guidance (Apple'
 - See what can be pressed: one blue marks links, primary buttons, switches that are on and focus. A pressed button responds at once.
 - Turn **Single-key shortcuts** and **Example data** on or off with a switch in Settings.
 - Open a job, failure or machine in a new tab with **⌘** (**Ctrl**) and a click or Enter, as for a link.
-- Install ComputeDeck as an app from the browser: it gets its own icon and window, with Jobs, Where to run and Activity in the icon's menu. Where the browser allows it, the icon shows how many items need attention while the app is open. See [the installation guide](docs/install.md#use-it-as-an-app).
-- Save a view, send a team message or enter the access token with something missing, and the page points at the field, instead of greying the button out.
+- Install ComputeDeck as an app from the browser: it gets its own icon and window, with Jobs, Where to run and History in the icon's menu. Where the browser allows it, the icon shows how many items need attention while the app is open. See [the installation guide](docs/install.md#use-it-as-an-app).
+- Save a view, post on the message board or enter the access token with something missing, and the page points at the field, instead of greying the button out.
+- Leave a form with something typed in it, by its close button, Back, Escape or the browser, and ComputeDeck asks before it is lost. The forms for a jump host and for a notification rule do so too.
+- Hide an item under **Needs you** and take it back with **Undo**. What is hidden stays listed below, and a connection that does not work still says so.
 - Rely on your system settings: surfaces are solid when you ask for less transparency or more contrast, and nothing sits under the notch or the home bar of a phone.
 
 ### Start without a manual
 
-- Choose **Find my clusters** to see which hosts of your SSH configuration are clusters or GPU machines, name them and add them together. `computedeck setup` does the same in the terminal.
+- Choose **Find my clusters** to see which hosts of your SSH configuration are clusters or GPU machines, name them and add them together. `computedeck setup` does the same in the terminal. A cluster that is not listed starts from the command you log in with: ComputeDeck gives the lines that add it to your SSH configuration, then finds it there.
 - Read the app in Chinese at once when your browser is set to Chinese and nothing else was chosen.
-- Save a source and have it checked at once. A failed SSH connection leads with its cause and the next step.
+- Paste an API key or a webhook address where it is asked for. It is hidden while you type, unless you press **Show**. ComputeDeck puts it in the system keychain, stores only a reference and never shows it again. `env:` and `file:` references still work.
+- Paste a login as you type it in a terminal, such as `ssh -J gateway -p 2222 alice@login.example.org`. ComputeDeck gives the one command that puts its port, jump host and key file into your SSH configuration. A GPU machine takes a login such as `alice@gpu.example.org` too.
+- Open **Help** in the menu, on every page, to read what ComputeDeck reads, what it never does, and what the words mean.
+- Save a connection and have it tested at once. A failed SSH connection leads with its cause and the next step.
+- Type a key or webhook address with a space or a line break in it, or an SSH command that cannot be read, and the field says so with the form that works. The API refuses such a secret too.
+- Add a machine by hand and it is read by itself: **Machine entered by hand** switches **Read automatically** on for a new one, where it was off, and **Refresh** reads such machines too. The user name may be left out; your SSH configuration then decides it. A failed check is under **Needs you** and **Connections**, with its cause and the command to try.
 - Read which entry and field `computedeck import` could not accept, and what it accepts.
 
 ### Find out why a job failed
 
-- Choose **Show output** on a failed Slurm job to read its last lines and compare peak memory with the request. ComputeDeck reads them from the cluster only when you ask and does not store them. The end of the output is in view first.
-- Read a job's name and state first, with its number in the array; its identifiers are under Details, with a copy button. Rows in Activity open the same panel, and an ended job shows its recorded GPUs.
+- Open a failed Slurm job to read the last lines of its log; the line with the error leads the panel. ComputeDeck reads the log from the cluster only when the panel is open and does not store it. Peak memory stands beside the request.
+- Open a row in History to get the same panel. An ended job shows its recorded GPUs.
 
 ### Hear when a job ends
 
-- Choose **Tell me when it ends** in a job's details and get one message when it does; for an array, one message when its last element has ended, with a count by outcome. Nothing has to be set up first: the message is a desktop notification on this computer, and a test is shown at once. With email or webhook channels the button asks where to send it.
+- Choose **Tell me when it ends** in a job's details and get one message when it does; for an array, one message when its last element has ended, with a count by outcome. Nothing has to be set up first: the message is a desktop notification on this computer. For a job that still waits, the button is **Tell me when it starts and ends**. With email or webhook channels the button asks where to send it.
 - Use **This computer** as a channel in any notification rule. Set **Address of this page** in the Notifications settings to add a link to the job to every message.
-- Choose **Tell me when a job fails** on the Notifications page to set up the most common rule in one step. The page leads with followed jobs and rules; with example data it shows example ones and never your own.
+- Switch on **A job fails** on the Notifications page to be told of every failure. The page leads with what you are told of; with example data it shows an example and never your own rules.
+- Type the address an email channel sends from, and the server of a widely used mail service is filled in with its port and encryption.
 - Get "outcome unknown" for a followed job whose ending was not recorded, instead of no message.
+- Turn on **A paid machine sits idle** or **A cluster goes down** to be told away from the computer, once each time it begins: a machine with a price, by the same measure as the Overview, and a cluster whose GPU nodes are all out. History also lists **Cluster D went down**.
+- Be told when a day costs more than you want. **A day costs more than** takes an amount for each currency you pay in and sends one message when today's spending, as **Cost** shows it, passes it. It is off until you switch it on. The event is `cost.limit`, and the setting `cost_limits` is exported once set.
+- Be told of a paid machine whose GPU use cannot be read once it has run for 24 hours. The page names the machines this holds for.
+- Read times in messages as your computer's clock shows them, such as "Ended: 2026-12-24 13:50", instead of in UTC with microseconds.
 - Let the AI model finish: its reply was limited to 800 tokens, which its own thinking could use up. A refused or cut-off reply now sends the template text and says so.
 
 ### Answers in the terminal
@@ -77,6 +97,7 @@ The layout and controls were checked against published platform guidance (Apple'
 ### Your data is safe
 
 - Keep checked copies of the database without doing anything: one a day (the newest three) and one before each upgrade (the newest two), beside the copies you make yourself. A copy is checked before an older one is removed, so a damaged database never replaces the good copies.
+- On a computer other people can log in to, turn on **Require a token** in Settings. It takes effect at once, and the new `computedeck open` opens ComputeDeck signed in.
 - Put a copy back with `computedeck restore`. It lists the copies, refuses a damaged or newer one, refuses while the service runs, and keeps the database it replaces.
 - Restore on a new computer, with the changes that were still in the database's log and without sending old messages again.
 - See **Needs attention** when the database is damaged or a daily copy cannot be written, and what to do when a damaged database stops the service from starting.
@@ -84,17 +105,21 @@ The layout and controls were checked against published platform guidance (Apple'
 - Record a collection's figures and its events together or not at all, so a failed write cannot lose the end of a job.
 - Collect from other clusters while one is slow: a source that waits for its cluster no longer holds a place that others need. Collection also continues at once after the clock is set back.
 
-### Usage and cost
+### Cost and waiting
 
-- Lead Usage & cost with today's spend in large figures, one card per currency with its last seven days, and the GPU-hours of the week; then current use and the chart. The tables are behind one disclosure and name the period they cover. Currencies keep one order: most spent in seven days first.
+- Read the same amount for the same period on Overview and Cost. Currencies keep one order, most spent in seven days first, and are never added up. What an amount misses, a machine without a price or a source that could not be read, is named beside it. The bars of both currencies are drawn to one scale.
+- Read hours and cost of a period that cover the same time: both now count a running machine for the time that was not read, in `GET /api/history?rollup=1` too, and **Today** no longer leaves out the first hour of the day on which clocks go back.
 - Lead with GPU use when nothing has a price, and say what will appear when no source is connected.
 - See when the scheduler expects a queued job to start next to how long it has waited, also when a limit holds it.
-- Compare waiting with moving. **Find another place** for a queued job says in one line where to submit it instead, or that waiting looks best, and below it how long and why the job waits now. The queue it is already in is no longer offered.
+- Compare waiting with moving. **Where else can it run?** for a waiting job says in one line where to submit it instead, or that waiting looks best, and below it how long and why the job waits now. The queue it is already in is no longer offered.
 - Fold the request into one line on Where to run when it came from a job.
+- When a limit of your own holds a job, see which of your running jobs fill it, when the first of them ends, and the command that cancels just enough of them. ComputeDeck does not run it.
+- Read what each machine cost by its name, also after it has ended.
+- Ask for more than your limits allow, and read the largest request that would start now, or where to wait in line.
 
 ### Faster with a long history
 
-- Load the dashboard, usage history and Activity much faster with many jobs and months of history. A slow request no longer holds up the rest of the page.
+- Load Overview, Cost and History much faster with many jobs and months of history. A slow request no longer holds up the rest of the page.
 - Search and filter a large event log without stalling the service: filtering by source, or asking for a few rows, could take minutes.
 
 ## 3.0.0rc1 (2026-12-21)

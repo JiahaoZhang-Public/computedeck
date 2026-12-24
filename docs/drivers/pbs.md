@@ -68,7 +68,9 @@ One entry per vnode from `pbsnodes -a`.
 | `gpu_allocated` | `resources_assigned.ngpus`. `pbsnodes -F json` leaves zero values out of `resources_assigned`, so a missing value counts as `0` |
 | `gpu_type` | `resources_available.gpu_model` (or `gpu_type`, `accelerator_model`) |
 | `cpu_count`, `cpu_allocated` | `resources_available.ncpus`, `resources_assigned.ncpus` |
+| `memory_mb`, `memory_allocated_mb` | `resources_available.mem`, `resources_assigned.mem`, in MB. Unknown without the first; a missing second counts as `0` |
 | `partitions` | the vnode's `queue` attribute, if set |
+| `reason` | the vnode's `comment`, only when it cannot take work: one line, at most 200 characters |
 
 States are mapped so that the web app treats them like the equivalent Slurm states:
 

@@ -61,8 +61,8 @@ The new version copies the database before it changes it; `computedeck restore` 
 that copy](deployment.md#backups-and-restore). A running service keeps the old version
 until it restarts: stop `computedeck serve` and start it again, or, for a [login
 service](#run-at-login), run `computedeck service install` again on macOS or
-`systemctl --user restart computedeck.service` on Linux. Upgrade [collection
-machines](deployment.md#add-a-collection-machine) too: they must run the same minor version.
+`systemctl --user restart computedeck.service` on Linux. Upgrade [reading
+machines](deployment.md#add-a-reading-machine) too: they must run the same minor version.
 
 ### Uninstall
 
@@ -152,7 +152,7 @@ as if they were current.
 - Choose **Explore example data** to look around without connecting anything.
 - Choose **Find my clusters**, or run `computedeck setup`, to add the hosts of your
   `~/.ssh/config` [together](configuration.md#find-my-clusters).
-- Add a cluster, cloud account or SSH machine by hand under **Sources → Add source**; see
+- Add a cluster, cloud account or SSH machine by hand under **Connections → Add connection**; see
   [configuration](configuration.md) and the [Slurm setup guide](drivers/slurm.md).
 - A source this computer cannot reach directly can go through another machine: see
   [routes](deployment.md#2-routes-sources-through-another-machine).

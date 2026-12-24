@@ -11,8 +11,8 @@ contact a cluster. Add `--example` to try them without a source.
 | `computedeck gpus` | where GPUs are free, most free first |
 | `computedeck wait <job>` | nothing until the job ends; then how it ended |
 
-As in the app, an unknown figure is `-` and never zero, `≥` marks a total that misses
-something, and old data shows its age.
+An unknown figure is `-` and never zero. `4+` is a total that misses something, and old
+data shows its age. `status` counts each task of an array, where the app lists the array once.
 
 ## Jobs
 
@@ -37,6 +37,10 @@ computedeck gpus --model h100 --count 8
 `--count` lists only the places with that many free, and exits with 1 when there are none.
 Free means free on the machines; your own limits may allow less. **Where to run** in the app
 takes them into account.
+
+A machine added by hand goes by its own last check. The last column says `not current` where
+that check no longer holds, and `automatic reading off` where nothing reads the machine;
+`--json` gives `automatic_reading` for these rows. `--count` lists no figure that is not current.
 
 ## Wait for a job
 

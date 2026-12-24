@@ -71,7 +71,7 @@ page reads and fonts, and checks:
 
 - Exact full-page pixels with zero differing pixels, and byte equality in a second fresh
   browser context with the same project options and fixture setup. Storage and scroll history
-  are not carried across, so Activity's legitimate seen marker does not make this a revisit.
+  are not carried across, so History's legitimate seen marker does not make this a revisit.
   Each raw image must settle: at most five full-page captures are taken until two consecutive
   captures are byte-identical. Failure to settle fails the test and attaches the last two PNGs.
   The settled images are then compared exactly between contexts; a mismatch attaches both PNGs.
@@ -89,7 +89,7 @@ page reads and fonts, and checks:
   a supported system CJK font on macOS/Windows. Installing a font without rendering its
   glyphs does not satisfy the guard. The page language must match the project's configured
   locale before the font check, so a failed locale switch cannot silently bypass it.
-- Activity must show example event rows and day headings before capturing a baseline.
+- History must show example event rows and day headings before capturing a baseline.
 
 The separate **jobs reason at 1280 zh with panel open** check now requires no clipped reasons
 with the beside panel open, using the same text geometry and occlusion checks after
@@ -98,7 +98,7 @@ this guarantee when it adds table column priorities.
 Other browser errors and focus-coverage failures still fail directly. DOM findings are
 compared with their reviewed baselines rather than marked expected-fail.
 
-中文：1280-zh 下打开旁侧面板时，作业原因必须完全可见；原有文字几何和遮挡检查不变，
+中文：1280-zh 下打开旁侧面板时，任务原因必须完全可见；原有文字几何和遮挡检查不变，
 失败时报告被裁剪的文字。此用例不再要求重现旧缺陷；P2 增加表格列优先级时必须保留
 原因完整可见的要求。
 
@@ -278,10 +278,10 @@ files still use Prettier. `check.sh` and `npm run build` run `check:tokens`: gen
 freshness, component colour lint, every fallback context (including both explicit themes
 and contrast-more), and a WCAG/APCA report. Vitest gates the WCAG matrix, gamut and identity
 separation, the 21 compatibility names, and device-preference persistence/blocked storage.
-APCA Lc is advisory; it is never used as a pass threshold. Fallback declarations reference
-the matching primitive, with no `light-dark()` call. The lint checks both that reference and
-the primitive's value; removing or changing any declaration in any of the eight fallback
-contexts must fail the mutation test.
+APCA Lc is advisory; it is never used as a pass threshold. Fallback declarations hold the
+matching colour itself, with no `light-dark()` call. The lint checks each against `tokens.ts`;
+removing or changing any declaration in any of the eight fallback contexts must fail the
+mutation test.
 
 The light warning shape uses OKLCH `.60 .1299 70`: the proposed chroma `.13` produces
 linear-sRGB blue `-0.00002774`. The tiny chroma adjustment keeps the hue/lightness and passes
@@ -409,7 +409,7 @@ hello 和兼容渲染版。按三种宽度、六组语言/主题组合检查有�
 `theme.spec.ts` checks that Plan's waiting verdict retains exactly one clock, uncoloured
 and `.wait` pills gain no shape, and coloured pills never add a mask beside an existing
 icon. `checkLayout` reports visible text below 12 px or outside weights 400/500/600; Plan,
-Activity and Usage must have zero such findings. A probe verifies the guard detects both
+History and Usage must have zero such findings. A probe verifies the guard detects both
 violations and ignores hidden text. The base styles set heading weights to 600 and give
 `small` a 12 px floor. The current navigation item uses a straight 2 px pseudo-element bar.
 
@@ -426,7 +426,7 @@ including their effect on inline `.link` controls and compact toolbars.
 
 中文：主题测试检查 Plan 等待标签恰有一个时钟，无颜色及 `.wait` 标签不添加形状，
 带图标的彩色标签不重复添加掩码。`checkLayout` 报告可见文字小于 12 像素或字重不属于
-400/500/600；Plan、Activity、Usage 必须零违规，并有探针验证检测与隐藏文字排除。
+400/500/600；Plan、History、Usage 必须零违规，并有探针验证检测与隐藏文字排除。
 基础样式将标题字重设为 600、`small` 下限设为 12 像素；当前导航使用笔直的 2 像素指示条。
 外观控件使用带命名空间的 ID，测试按角色和名称定位。head 内联脚本在应用脚本加载前
 设置主题、密度及浏览器栏主题色；单元测试覆盖两种主题、无效值与存储受限，浏览器测试
@@ -634,7 +634,7 @@ compression negotiation and the combined unchanged payload budget. Source checks
 streaming their NDJSON without gzip buffering. The health path remains dashboard-free.
 
 `live.spec.ts` 检查精细／粗略指针的轮询周期、四个未变响应正文总计不超过 1 KB、行元素与
-焦点保留，以及两种语言共用一个礼貌播报区域。测试复用固定示例数据并注入一次作业状态
+焦点保留，以及两种语言共用一个礼貌播报区域。测试复用固定示例数据并注入一次任务状态
 变化，不访问外部服务，也不新增截图基线。现有页面截图应保持一致。
 
 Vitest 对 Jobs 中挂载的 App 计数，精细和粗略指针的未变轮询都必须产生零次 React 提交。
@@ -666,7 +666,7 @@ dashboard held pending: required plugin pages keep their state and health props 
 remounting, and plugin, Notify and Chat links stay present. Transition tests also check
 sentence separators and a localized health prefix, including an Unknown status after a 401.
 
-- **P3/Q2:** move Activity's 15-second polling to `usePollCadence` and its arrivals
+- **P3/Q2:** move History's 15-second polling to `usePollCadence` and its arrivals
   announcement into the shared toast region, avoiding duplicate job-change announcements.
 - **Q2:** avoid serializing dashboard rows once for revisions and again for the response.
 - **Q2:** replace the streaming `Content-Encoding: identity` workaround with content-type
@@ -677,10 +677,10 @@ sentence separators and a localized health prefix, including an Unknown status a
   on a timer; `format.relativeTime` output does not tick by itself. Plugins own their time
   updates and timer cleanup. Record the streaming-route compression guidance in plugins.md.
 
-中文：按仪表盘作业 ID 判断变化，双登录仅切换来源时不播报；失败表和详情的结束时间
+中文：按仪表盘任务 ID 判断变化，双登录仅切换来源时不播报；失败表和详情的结束时间
 按分钟更新，Usage 的运行费用显示条件也使用共享时钟。WebKit 消息处理器不覆盖指针周期。
 401 后即使保留仪表盘，健康按钮仍显示未知；面板已有令牌失效时接收 null 数据的保护。
-变化播报在 4.5 秒后清除，播报区域保持挂载。双语单测覆盖上述作业、时间及认证回归，
+变化播报在 4.5 秒后清除，播报区域保持挂载。双语单测覆盖上述任务、时间及认证回归，
 另查粗指针 WebKit、播报替换和过期不影响持续错误；浏览器测试验证过期、区域及行焦点
 保留。无预期截图基线、CSS 或 API 约定变更。
 
@@ -688,7 +688,7 @@ sentence separators and a localized health prefix, including an Unknown status a
 页面保留状态和健康属性、不重新挂载，插件、Notify 与 Chat 链接持续显示。变化播报测试
 另查句子分隔符及本地化健康前缀，包括 401 后的未知状态。
 
-后续：P3/Q2 统一 Activity 的轮询周期和播报区域；Q2 避免行重复序列化，并用内容类型
+后续：P3/Q2 统一 History 的轮询周期和播报区域；Q2 避免行重复序列化，并用内容类型
 排除替换流式响应的 identity 临时措施（需单独核查当前依赖范围内的兼容性）。
 Q3 的 CHANGELOG「For plugin authors」须说明宿主不再定时重绘插件、relativeTime 不会
 自动更新、插件自行管理计时器及清理，并保留 plugins.md 的流式路由压缩说明。
@@ -696,7 +696,7 @@ Q3 的 CHANGELOG「For plugin authors」须说明宿主不再定时重绘插件�
 ## Chart kit checks
 
 The Usage trend deliberately changes to stacked plots. `chart.spec.ts` covers keyboard
-and click/tap pinning, range changes, restored historical windows, the exact Activity
+and click/tap pinning, range changes, restored historical windows, the exact History
 request bounds, table paging, axe, and normal/forced-colors screenshots in all six
 Chromium combinations. The existing Usage UI screenshots also change; other page
 baselines should remain unchanged. Review the local Usage and new `chart-*.png`
@@ -705,9 +705,9 @@ Linux baselines follow the existing CI artifact procedure.
 
 Python tests cover raw (unthinned) aggregation, all bucket sizes and edges, unknown
 versus zero, min/mean/max, source coverage, collection intervals, lower bounds, old
-records, deterministic demo states and Activity bounds before grouping. Cadence tests write
+records, deterministic demo states and History bounds before grouping. Cadence tests write
 10-minute and hourly history, check held readings and stale expiry, and keep expected-sample
-shortfalls separate from source completeness. Invalid Activity end dates name the end time. Vitest covers
+shortfalls separate from source completeness. Invalid History end dates name the end time. Vitest covers
 one plot tab stop, all chart keys, IME/modifier guards, pin retention across updates,
 mouse/touch behavior, table equality, identity collisions and disconnected geometry. Checks
 also cover Escape bubbling, merged gap bands, CSS-pixel sizing, axis labels, compact time
@@ -723,13 +723,13 @@ in its shared key registry. No chart gestures perform writes to a cluster or clo
 ### 图表检查
 
 Usage 趋势有意改成上下分图。`chart.spec.ts` 在六种 Chromium 组合检查键盘、点击/轻触
-固定、切换范围、历史窗口重载、动态精确边界、表格分页、axe 和正常/强制颜色截图。
+固定、切换范围、历史窗口重载、历史精确边界、表格分页、axe 和正常/强制颜色截图。
 既有 Usage 截图及新增 `chart-*.png` 需要审阅更新，其余页面应不变。更新后重新运行
 完整门禁；Linux 基线仍按 CI 产物流程生成。
 
 Python 覆盖原始未抽稀分桶、边界、未知与零、极值均值、覆盖数、周期、下界、旧记录、
 确定性示例和分组前时间过滤；另写入 10 分钟及小时采集历史，检查沿用读数、过期和
-预期样本不足不影响源完整性，并检查动态结束时间错误提示。Vitest 覆盖单焦点、全部键位、输入法/修饰键、更新后
+预期样本不足不影响源完整性，并检查历史结束时间错误提示。Vitest 覆盖单焦点、全部键位、输入法/修饰键、更新后
 固定读数、触摸、表格一致性、身份色冲突及断线，还检查 Escape 传递、合并间隙、实际
 像素尺寸、纵轴、紧凑时间展开及跨桶仅刷新图表并保留汇总。Playwright 检查各宽度工具
 行的内边距和时长标签。旧图的断档/不完整测试迁移为服务端
@@ -744,7 +744,7 @@ Regression tests cover idle/CPU-only/linked-instance utilization exclusions and 
 allocation subjects (a failing source and an unreachable monitored manual machine)
 remaining in the utilization total, contiguous gap runs, demo source counts/cadence,
 `[` / `]` paging with retained plot focus and the live no-op, compact readouts, live/dated
-edge ticks, and labelled empty states. Activity tests
+edge ticks, and labelled empty states. History tests
 cover valid, invalid, reversed and equal intervals, range-chip replacement, both Clear
 controls and filtered empty wording in English and Chinese. The Playwright chart checks
 also assert that coarse-pointer hints remain described but are visually hidden.
@@ -760,7 +760,7 @@ Other baselines stay unchanged. Linux baselines still come only from CI.
 中文：回归测试覆盖空闲/纯 CPU/同节点来源不计入利用率总数，以及分配量未知的对象
 （故障来源、无法连接的受监测手动机器）仍计入利用率总数、连续缺失段、示例来源数及
 周期、`[` / `]` 翻页保留图表焦点和最新窗口无操作、紧凑读数、现在/日期端点、带标签
-空状态。动态测试覆盖有效/无效/倒序/相等时段、范围切换、两个清除入口及双语筛选空状态。
+空状态。历史测试覆盖有效/无效/倒序/相等时段、范围切换、两个清除入口及双语筛选空状态。
 浏览器用例另查粗指针提示视觉隐藏且保留无障碍描述。额外周汇总请求不带 `chart=1` 或
 `end`。后续仍为 P4 本地日期日区间、Q2 评估 `points=0`。Usage 与 `chart-*.png` 基线
 因实时“现在”刻度、现在虚线、带日期的边缘刻度、紧凑的 24 小时读数、粗指针下隐藏
@@ -820,33 +820,29 @@ kept for existing callers; its removal is deferred rather than changing their ro
 
 ## Quiet interface
 
-A row is one line and a cell holds one value. A fact that matters in a list has its own column,
-named by its header; anything else is in the detail drawer. A number's meaning comes from its
-tile label or column header. A secondary line stays only where it shows an exception the user
-must act on, such as a collection error under a Clusters account. When reviewing a screenshot
-diff, check that:
+Shown for three seconds, a page must say what it answers: how many GPUs are free and where, what
+failed and why, where the next job should go, what was spent. When reviewing a screenshot diff,
+check that:
 
-- A partial total keeps `≥`, and the number itself is the trigger: “≥ 27” has a dotted
-  underline and the accessible name “≥ 27, 6 not counted”. It opens a list of each
-  unmeasured source or machine with its reason; each entry opens its diagnosis or machine. No
-  “not counted”, “unpriced” or “jobs unknown” text appears beside numbers. Unknown stays `—`.
-  Vitest covers this in `quiet-markers.test.tsx`.
-- A main page shows what and its state, never why; the reason is one click away in a detail
-  pane, and no row text is truncated. Attention rows: dot, short title, age, one dismiss (×)
-  button; snoozing is in the item's detail pane; example data dismisses on the page only.
-  Activity rows: dot, what happened in a few words, source, time; the full sentence, changed
-  fields and notification results are in the event's details.
-- Job rows read Job, User, Cluster, Queue, GPUs (“8 × H100”), State, Node or reason (the node,
-  or a short reason label such as “User limit”), Time. The reason sentence and the raw
-  scheduler code are in the job drawer; a stale row is dimmed with one mark in its
-  State cell. Columns leave lowest priority first as the table narrows (container queries), so
-  no row wraps at 1280 px; beside an open drawer the reason column stays fully readable.
-- On a phone a list row is a card: name and state on the first line, one meta line under it.
-- The phone top bar and the example-data banner each fit on one line; filter chips scroll
-  sideways in one row.
+- One thing leads each page, in the largest type, and one button is blue. There are five type
+  sizes and two weights; a row has one bold item and at most two lines.
+- Cards are white on the canvas, without borders and never inside another card.
+- A colour has one meaning: blue can be pressed, green is a free GPU, red is something of the
+  user's that broke, amber is old data, an idle paid machine or a long wait. A normal state has
+  no mark, and no meaning rests on colour alone.
+- A partial total is a plain figure, and one line says once per page which connection or price
+  is missing and that totals may be higher. An unknown value is the word "Unknown", never zero; a value
+  that does not apply is left out.
+- A job row reads name, place and GPUs, what is happening (the cause, the progress or why it
+  waits), and time. Tasks of one array and jobs of one name share a row. The scheduler's own
+  code and the commands for a terminal are in the panel.
+- A narrow list stacks a row's parts; nothing scrolls sideways and no reason is cut.
+- Messages appear at the top of the page and never cover a panel's buttons.
+- Words come from the user's world (cluster, login, job, queue, machine, connection). The Chinese
+  text is written, not translated.
 
-中文：一行只有一行，一个单元格只放一个值。列表里重要的事实有自己的列，由列头说明；其余放在
-详情抽屉。部分合计保留 `≥`，数字本身就是按钮（虚线下划线，读屏名称如“≥ 27，6 项未计入”），
-点开列出每个未计入的来源或机器及原因；数字旁不再有“未计入”“未定价”等文字，未知仍显示
-`—`。待处理和活动各占一行；作业表列为作业、用户、集群、队列、GPU、状态、节点或原因、时间，
-窄时先隐藏优先级低的列。手机上每行是卡片：第一行名称和状态，下面一行信息。
+中文：页面在三秒内要让人看出它回答什么问题。每页只有一个主角和一个蓝色按钮；字号五种，字重两种；
+卡片不加边框，也不互相嵌套。颜色各有一个含义：蓝色可以点，绿色是空闲 GPU，红色是你的任务或
+设置出了问题，黄色是数据过旧、付费机器闲置或等待过久；正常状态不加标记。部分合计照常写数字，
+缺少哪个连接或价格、实际合计可能更高，每页只说明一次；未知写“未知”，不写零。任务行依次是名称、位置与 GPU、
+正在发生什么、时间；调度器原始代码和终端命令放在面板里。窄屏时一行分成几行，不横向滚动。

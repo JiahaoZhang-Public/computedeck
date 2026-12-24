@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 584" width="960" height="584" role="img" aria-labelledby="title desc">
   <title id="title">Three ways to run ComputeDeck</title>
-  <desc id="desc">1. On your computer, which reaches clusters over SSH, cloud GPU accounts over their HTTPS APIs and SSH machines directly. 2. On your computer, with some sources reached through another machine: a jump host with nothing installed forwards your SSH connection to a cluster on a private network, or a collection machine with ComputeDeck installed runs computedeck collect and reaches any source type with its own keys and network. 3. On an always-on server that collects your sources, viewed from your laptop's browser through an SSH tunnel opened by computedeck connect.</desc>
+  <desc id="desc">1. On your computer, which reaches clusters over SSH, cloud GPU accounts over their HTTPS APIs and SSH machines directly. 2. On your computer, with some sources reached through another machine: a jump host with nothing installed forwards your SSH connection to a cluster on a private network, or a reading machine with ComputeDeck installed runs computedeck collect and reaches any source type with its own keys and network. 3. On an always-on server that collects your sources, viewed from your laptop's browser through an SSH tunnel opened by computedeck connect.</desc>
   <style>
     .bg { fill: #ffffff; stroke: #d0d7de; }
     .box { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.25; }
@@ -65,7 +65,7 @@
   <text class="b" x="376" y="261">Jump host</text>
   <text class="m" x="376" y="280">nothing installed</text>
   <rect class="cd" x="360" y="316" width="220" height="60" rx="8"/>
-  <text class="b" x="376" y="341">Collection machine</text>
+  <text class="b" x="376" y="341">Reading machine</text>
   <text class="m" x="376" y="360">runs computedeck collect</text>
   <text class="l" x="630" y="258" text-anchor="middle">forwarded</text>
   <path class="line" d="M580,266 H680" marker-end="url(#arrow)"/>

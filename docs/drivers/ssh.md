@@ -23,16 +23,16 @@ Nothing is installed, and nothing is written on the machine.
 
 Each collection opens one SSH session and runs a short Python script with `python3 -I -c`. The script prints one JSON object; all parsing happens in ComputeDeck.
 
-| Data | Source |
-| --- | --- |
-| CPU utilization | `/proc/stat`, two samples 0.3 s apart |
-| Memory utilization | `/proc/meminfo` (`MemTotal`, `MemAvailable`) |
-| Login user | the user the SSH session runs as |
+| Data                                                          | Source                                                                                                          |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| CPU utilization                                               | `/proc/stat`, two samples 0.3 s apart                                                                           |
+| Memory utilization                                            | `/proc/meminfo` (`MemTotal`, `MemAvailable`)                                                                    |
+| Login user                                                    | the user the SSH session runs as                                                                                |
 | Per-GPU index, name, utilization, memory used and total (MiB) | `nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits` |
-| GPU processes: pid and GPU memory (MiB) | `nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits` |
-| Owner of each GPU process | `ps -o pid=,user= -p <pids>` (only digit-only pids from the previous command) |
-| AMD GPUs: name and utilization | `rocm-smi --showproductname --showuse --json` |
-| AMD GPUs: VRAM used and total | `rocm-smi --showmeminfo vram --json` |
+| GPU processes: pid and GPU memory (MiB)                       | `nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits`                        |
+| Owner of each GPU process                                     | `ps -o pid=,user= -p <pids>` (only digit-only pids from the previous command)                                   |
+| AMD GPUs: name and utilization                                | `rocm-smi --showproductname --showuse --json`                                                                   |
+| AMD GPUs: VRAM used and total                                 | `rocm-smi --showmeminfo vram --json`                                                                            |
 
 Each command has its own short timeout, and the whole collection is limited to 25 seconds.
 
@@ -55,11 +55,10 @@ The result is one instance with id `<cluster_id>:<alias>`, state `running` (the 
 
 ## Fields
 
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `ssh_alias` | yes | A Host in `~/.ssh/config` on the computer that runs ComputeDeck, e.g. `gpu-box`. |
-
-The driver has no options.
+| Field       | Required | Meaning                                                                                                                                                      |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ssh_alias` | yes      | A Host in `~/.ssh/config` on the computer that runs ComputeDeck, e.g. `gpu-box`.                                                                             |
+| `price`     | no       | What you pay for a rented machine an hour, e.g. `0.40` (US dollars) or `0,40 EUR`. The machine then counts in Cost; `0` is a machine that costs you nothing. |
 
 ## Capabilities and notices
 
@@ -83,9 +82,9 @@ Errors (the previous snapshot is kept):
 - The process owner is unknown (`null`) when `ps` cannot see the process: it has exited, runs in another PID namespace, or `/proc` is mounted with `hidepid`.
 - AMD GPUs have no per-process data, and VRAM is unknown when `rocm-smi --showmeminfo` is unavailable.
 - With MIG enabled, process rows may not match a listed GPU; processes are then reported as unavailable.
-- The cost of the machine is not known, so the hourly price is empty.
+- The machine does not know what it costs: without a `price` it is left out of Cost.
 - Changing the alias changes the instance id; the row under the old alias stays as `missing`.
-- **Check connection** on the instance page refreshes the summary numbers, not the per-GPU rows; those update on the next scheduled collection.
+- **Test connection** on the instance page refreshes the summary numbers, not the per-GPU rows; those update on the next scheduled collection.
 
 ## Per-GPU availability
 
@@ -118,12 +117,12 @@ Machines excluded for missing or old GPU samples have a separate count note.
 The copied setup is one command, for example:
 
 ```sh
-ssh -t 'lab-server' 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2; exec "${SHELL:-sh}" -l'
+ssh -t lab-server 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2; exec "${SHELL:-sh}" -l'
 ```
 
 Pasting it opens an SSH shell with the selected GPU settings; run your command in that shell.
-Copying runs nothing and reserves no GPU. Hand-added machines
-remain outside this panel because their probes do not retain per-GPU lists.
+Copying runs nothing and reserves no GPU. Hand-added machines are offered the same way while
+their last check is less than twenty minutes old.
 
 ## Sustained low GPU use
 
@@ -136,8 +135,8 @@ them preserves the window, sample count and acknowledgement. The displayed origi
 that of the latest reading. Failed checks preserve existing samples until gap/stale rules
 end coverage; an actual reading with an unreadable GPU still breaks the window. Provider
 readings are a separate family: a probe of a Vast.ai instance restarts its window.
-SSH-source hints contain duration only because the source has no listed hourly price.
-Hand-added monitored machines use the same measurement rule and may have a typed price.
+SSH-source hints contain the cost only when the connection has a `price`.
+Hand-added machines read automatically use the same measurement rule and may have a typed price.
 This does not change the separate process/memory rule for whether a GPU is free.
 
 ## Hosts managed by a scheduler
@@ -168,7 +167,7 @@ failure with the connection unchanged keeps the previous identity.
 
 Slurm's `NodeAddr` often defaults to a hostname, and PBS `Mom` is usually a hostname;
 when the scheduler supplies only names, no match is made and the machine's GPU
-readings still count separately. To avoid counting twice, turn off monitoring for
+readings still count separately. To avoid counting twice, turn off automatic reading for
 a hand-added machine (on-demand hardware checks remain available); an SSH source
-has no separate monitoring toggle, so pause the source, which also stops its
+has no switch for automatic reading, so pause the source, which also stops its
 scheduled readings.
