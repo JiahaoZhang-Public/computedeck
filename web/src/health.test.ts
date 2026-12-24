@@ -48,6 +48,8 @@ const dismissed = (item: Attention): Attention => ({
 
 describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
   it('is quiet with the server age when nothing needs attention, and keeps age while collecting', () => {
+    // The clock stands still: a slow run must not make the reading a minute older.
+    vi.useFakeTimers({ toFake: ['Date'] });
     setLocale(locale);
     const data = healthyDashboard();
     data.sources[0].enabled = false;
