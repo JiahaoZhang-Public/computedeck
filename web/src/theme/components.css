@@ -84,9 +84,14 @@
   .link,
   .switch,
   .nav-item,
+  .page-nav a,
   summary {
     min-height: 44px !important;
     min-width: 44px !important;
+  }
+  /* A row of a stacked table is as high as what is in it. */
+  td > .link {
+    margin-block: 0;
   }
   /* In a line of text, without pushing the lines around it apart. */
   .link.node-name {
@@ -96,8 +101,8 @@
      never set as running text, so it gives its padding back. */
   :is(small, .meta) .link {
     display: inline;
-    margin-block: -13px;
-    padding-block: 13px;
+    margin-block: -14px;
+    padding-block: 14px;
   }
   .partial-note a {
     margin-block: -14px;
