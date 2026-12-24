@@ -92,6 +92,20 @@ def _plain(path: str) -> bool:
     return bool(_PATH.fullmatch(path)) and path.isprintable()
 
 
+def _cores(details: str) -> int | None:
+    """The cores of a job that ran one task on each node. ``sbatch -c`` counts them for each
+    task: of a job with several, its script says how they are shared, and nothing is added."""
+    lines = {line.strip() for line in details.splitlines()}
+    counts = [line for line in lines if line.startswith("NumNodes=")]
+    if len(counts) != 1:
+        return None
+    fields = dict(word.split("=", 1) for word in counts[0].split() if "=" in word)
+    cores = fields.get("CPUs/Task", "")
+    return (
+        int(cores) if cores.isdecimal() and fields.get("NumTasks") == fields["NumNodes"] else None
+    )
+
+
 def _submitted(details: str) -> dict[str, str]:
     """The folder a job was submitted from, and its script where ``Command=`` is that alone.
 
@@ -174,11 +188,13 @@ async def _why_empty(run: Run, path: str) -> str:
     return "permission_denied" if error.endswith("Permission denied") else "unreadable"
 
 
-async def _read_log(run: Run, job_id: str, submitted: dict[str, str]) -> Part:
+async def _read_log(run: Run, job_id: str, submitted: dict[str, Any]) -> Part:
     details = await run(_show_job(job_id))
     if "JobId=" not in details:
         return None, "job_forgotten"
     submitted.update(_submitted(details))
+    if cores := _cores(details):
+        submitted["cpus"] = cores
     reason = None
     for path in _output_paths(details):
         # One line more than is shown tells whether the file has more.
@@ -250,7 +266,7 @@ def parse_memory(output: str, job_id: str) -> Part:
     return memory, reason
 
 
-async def _read_memory(run: Run, job_id: str, submitted: dict[str, str]) -> Part:
+async def _read_memory(run: Run, job_id: str, submitted: dict[str, Any]) -> Part:
     # WorkDir tells the folder of a job Slurm has forgotten. An sacct that does not know the
     # field refuses the whole query, which is then asked without it.
     for fields in ((*_SACCT_FIELDS, "WorkDir"), _SACCT_FIELDS):
@@ -290,8 +306,8 @@ async def _attempt(reading: Awaitable[Part]) -> Part:
         return None, "unreachable"
 
 
-def answer(log: Part, memory: Part, submitted: dict[str, str] | None = None) -> dict[str, Any]:
-    """``folder`` and ``script`` are there only where Slurm told them."""
+def answer(log: Part, memory: Part, submitted: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``folder``, ``script`` and ``cpus`` are there only where Slurm told them."""
     return {
         "log": log[0],
         "log_reason": log[1],
@@ -321,7 +337,7 @@ async def inspect(store: Store, source: dict[str, Any], job_id: str) -> dict[str
     except ValueError:
         return unavailable("unreachable")
     run = partial(ssh.run, alias, options=["-l", username])
-    submitted: dict[str, str] = {}
+    submitted: dict[str, Any] = {}
     with route:
         log = await _attempt(_read_log(run, job_id, submitted))
         # A host that did not answer is not asked again.

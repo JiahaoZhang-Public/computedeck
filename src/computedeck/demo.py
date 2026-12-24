@@ -1258,6 +1258,7 @@ def evidence(source_id: str, job_id: str) -> dict[str, Any] | None:
             if slurm and job["name"] in _SUBMITTED
             else {}
         ),
+        **({"cpus": job["cpu_count"]} if slurm and job.get("cpu_count") else {}),
     }
 
 

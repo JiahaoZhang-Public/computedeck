@@ -223,10 +223,10 @@ describe('what is pressed in the panel', () => {
       (item) => item.textContent,
     );
     expect(commands).toEqual([
-      'ssh cluster-a scancel 48210',
-      "ssh cluster-a 'scontrol update JobId=48300 ArrayTaskThrottle=3 && scancel 48300_4'",
+      'ssh alice@cluster-a scancel 48210',
+      "ssh alice@cluster-a 'scontrol update JobId=48300 ArrayTaskThrottle=3 && scancel 48300_4'",
       // The way back, for later: as many at once as before.
-      'ssh cluster-a scontrol update JobId=48300 ArrayTaskThrottle=4',
+      'ssh alice@cluster-a scontrol update JobId=48300 ArrayTaskThrottle=4',
     ]);
     // The panel of another waiting job, opened in its place, keeps none of these.
     await render(job('cluster-b:48215'));
@@ -237,6 +237,45 @@ describe('what is pressed in the panel', () => {
     const said = container.querySelector('.job-holders .job-commands')!.textContent;
     expect(said).toContain(t('job.holders.tasksHeld', { name, count: 1, total: 4, left: 3 }));
     expect(said).toContain(t('job.holders.restore', { name, count: 4 }));
+  });
+
+  it('holds the queue of a run that would give up all it runs', async () => {
+    const run = data.jobs.filter((item) => item.array_id === '48300');
+    const running = run.filter((item) => item.state === 'RUNNING');
+    const one = {
+      ...ctx,
+      data: {
+        ...data,
+        jobs: data.jobs.filter((item) => !running.includes(item) || item === running[0]),
+      },
+    };
+    await act(async () =>
+      root.render(
+        <CopyContext value={copy}>
+          <JobDetail job={job('cluster-a:48214')} ctx={one} />
+        </CopyContext>,
+      ),
+    );
+    const said = container.querySelector('.job-holders .job-commands')!.textContent;
+    // A throttle of zero would lift the run's own limit, and Slurm would start the next task.
+    expect(said).toContain(`'scontrol hold 48300 && scancel 48300_${running[0].array_index}'`);
+    expect(said).toContain('ssh alice@cluster-a scontrol release 48300');
+    expect(said).toContain(t('job.holders.stop', { name: running[0].name }));
+    expect(said).not.toContain('ArrayTaskThrottle');
+  });
+
+  it('never offers to cancel tasks of the run that waits', async () => {
+    const own = data.jobs.find((item) => item.array_id === '48300' && item.state === 'RUNNING')!;
+    const waiting = {
+      ...job('cluster-a:48214'),
+      id: 'cluster-a:48300_99',
+      array_id: '48300',
+      array_index: '99',
+    };
+    await render(waiting as Job);
+    const said = container.querySelector('.job-holders .job-commands')!.textContent;
+    expect(said).toContain('scancel 48210');
+    expect(said).not.toContain(`48300_${own.array_index}`);
   });
 
   const failed = data.recent_failures!.find((item) => item.state === 'OUT_OF_MEMORY')!;

@@ -160,6 +160,10 @@ it('builds one copy-only command per driver and shell-quotes untrusted arguments
   expect(
     inspectionCommand(job({ id: 'cluster-a:research/train-abc', name: 'train' }), 'kubernetes'),
   ).toBe("kubectl describe pod -n 'research' 'train-abc'");
+  // The cluster the connection reads, which need not be the current one of kubectl.
+  expect(
+    inspectionCommand(job({ id: 'cluster-a:research/train-abc' }), 'kubernetes', 'lab@eu'),
+  ).toBe("kubectl --context='lab@eu' describe pod -n 'research' 'train-abc'");
   expect(inspectionCommand(job({ id: "cluster-a:1'; touch /tmp/example" }), 'lsf')).toBe(
     "bhist -l '1'\\''; touch /tmp/example'",
   );

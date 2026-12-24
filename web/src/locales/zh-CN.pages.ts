@@ -122,7 +122,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'lowUse.not_running': '尚未确认机器正在运行。',
   'lowUse.no_reading': '没有完整的 GPU 利用率读数。',
   'lowUse.providerMissing':
-    '{platform} 不提供 GPU 利用率，无法判断这台机器是否闲置。开启“付费机器闲置”提醒后，它连续运行满 24 小时会通知一次。',
+    '{platform} 不提供 GPU 利用率，无法判断机器是否闲置。开启“付费机器闲置”提醒后，连续运行满 24 小时会通知一次。',
   'lowUse.console': '打开服务商控制台',
   'lowUse.pointer': '{count} 台付费机器闲置',
   'lowUse.pointer.one': '{name} 闲置，每小时 {price}',
@@ -376,7 +376,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'instance.sshState': 'SSH 状态',
   'instance.checked': '{time}检查',
   'instance.sameNode':
-    '和 {cluster} 的节点 {node} 是同一台机器。GPU 已计入集群，请通过调度器运行任务。',
+    '和 {cluster} 的节点 {node} 是同一台机器，GPU 已计入集群。请通过调度器运行任务。',
   'instance.gpusBusy': '被程序占用的 GPU',
   'instance.hostPort': '主机 / 端口',
   'instance.existingAlias': 'SSH 配置中的名称',
@@ -1056,7 +1056,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'job.expects': '{scheduler} 估计{relative}开始。',
   'job.quota.full': '要 {count} 张 GPU；QoS {queue} 给你的上限是 {limit} 张，现在只剩 {free} 张。',
   'job.quota.room':
-    '调度器说你到了 GPU 配额上限，但 QoS {queue} 还有余量（已用 {used}/{limit}）。限制来自别处，这里看不到。',
+    '调度器说你到了 GPU 配额上限，但 QoS {queue} 还有余量（已用 {used}/{limit}），另有这里看不到的限制。',
   'job.quota.over': '这个任务要 {need} 张 GPU，而 QoS {queue} 每人最多 {limit} 张。',
   'job.memory': 'CPU 内存',
   'job.memory.of': '{peak} / {requested}',
@@ -1180,7 +1180,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'notify.testNamed': '发送测试：{name}',
   'notify.testHint': '“发送测试”只向对应的渠道发一条消息。',
   'notify.mend.reference':
-    'ComputeDeck 在那里什么也没读到。请编辑这个渠道，把它存到本机；或在运行 ComputeDeck 的终端里设好这个变量并重启。',
+    'ComputeDeck 在那里什么也没读到。请编辑这个渠道，把它存到本机；或在运行 ComputeDeck 的电脑上设好这个变量并重启。',
   'settings.who.open': '关闭时，能登录{where}的人都能看到所有账号的任务、费用和留言。',
   'field.rejected': '有一项没被接受。请检查改过的地方，再保存。',
   'plan.queue': 'QoS {qos}，时限最长 {time}',
@@ -1190,9 +1190,9 @@ const zhCN: Record<keyof typeof en, string> = {
   'plan.step.loginAs': '以 {name} 账号登录 {cluster}',
   'plan.step.copyLogin': '复制登录命令：{cluster}',
   'plan.step.command':
-    '把启动程序的命令写成 shell 脚本，存到集群上，命名为 your-job.sh（首行写 #!/bin/bash），再提交',
+    '把启动程序的命令写成 shell 脚本（首行 #!/bin/bash），在集群上存为 your-job.sh，再提交',
   'plan.step.line': '把这些参数加到你自己的 sbatch 命令里',
-  'plan.step.header': '在集群上粘贴运行，会生成文件 your-job.sh',
+  'plan.step.header': '在集群上粘贴运行，会生成文件 your-job.sh，同名文件会被覆盖',
   'plan.loginCopied': '已复制登录命令。',
   'plan.why.longer': '时限更长的 QoS 现在没有余量给你。',
   'plan.stop.model': '哪里都没有 {model}。',
@@ -1233,7 +1233,7 @@ const zhCN: Record<keyof typeof en, string> = {
     '给这个登录地址起名 {name}。在{where}的终端里运行一次，它会把名称写进 SSH 配置（~/.ssh/config）：',
   'sshAddress.copy': '复制命令',
   'sshAddress.then':
-    '再运行一次 {command}。问是否信任这台机器时回答 yes。如果要输入密码，登录后输入 exit 退回来，再运行下一条命令：ComputeDeck 只用密钥登录。',
+    '再运行一次 {command}。问是否信任这台机器时回答 yes。如果要输入密码，登录后输入 exit 退出，再运行下一条命令：ComputeDeck 只用密钥登录。',
   'sshAddress.use': '使用名称 {name}',
   'sshAddress.error': '这样的地址要先在 SSH 配置里起个别名，请按下面的步骤做。',
   'machine.sendKey': '在服务商的控制台添加你的公钥。在终端运行 cat ~/.ssh/*.pub 可以看到它。',
@@ -1632,7 +1632,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'source.check.read': '读取数据',
   'toast.showMachine': '在 GPU 页查看',
   'plan.step.after':
-    '下次读取或刷新后，任务会出现在“任务”页，在那里能看输出和取消命令。输出写在提交时所在文件夹的 slurm-<编号>.out 里，除非脚本另有指定。',
+    '下次读取或刷新后，“任务”页会列出它，可以看输出和取消命令。输出写在提交时所在文件夹的 slurm-<编号>.out 里，除非脚本另有指定。',
   'job.resubmit.whole': '再运行下面这行；上次提交时另加过的参数也要带上：',
   'job.resubmit.folder':
     '再把 YOUR-SCRIPT.sh 换成你的脚本名后运行；上次提交时另加过的参数也要带上：',
@@ -1717,7 +1717,7 @@ const zhCN: Record<keyof typeof en, string> = {
   'usage.up': '{spent}（现在多 {percent}%）',
   'usage.down': '{spent}（现在少 {percent}%）',
   'plan.step.send':
-    '在你自己的电脑上，把程序传到 {cluster}。在程序所在的文件夹里运行；文件不叫 train.py 的话，这里和下面都换成你的文件名。那边的同名文件会被覆盖',
+    '在你自己的电脑上，进入程序所在的文件夹，运行这条命令把它传到 {cluster}。文件不叫 train.py 的话，这里和下面都换成你的文件名。同名文件会被覆盖',
   'help.does': '会做什么，不会做什么',
   'notify.limit.kept': '上限仍是 {limit}。不想要这个提醒，请关掉右边的开关。',
   'usage.unread': '没有读取的时段，一直在运行的机器照样计入，启动时间未知的除外。',
@@ -1738,6 +1738,8 @@ const zhCN: Record<keyof typeof en, string> = {
   'plan.step.running':
     '“任务”页不列出它，GPU 页能看到它占用的卡。看输出：tail -f train.log。停止：kill 加上这里打印的较长编号，也可用 pgrep -f train.py 查到。',
   'plan.step.limit': '到了 {time}，没跑完也会被停止，时间请留足。',
+  'job.holders.stop': '{name}：取消运行中的子任务，排队的先不开始',
+  'job.holders.release': '{name}：之后恢复为可以开始',
 };
 
 export default zhCN;

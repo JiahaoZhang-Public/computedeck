@@ -48,7 +48,7 @@ describe('a login typed where a Host name belongs', () => {
 
   it('writes the entry with one command', () => {
     expect(addHostCommand(sshAddress('me@orion')!)).toBe(
-      "mkdir -p ~/.ssh && cat >> ~/.ssh/config <<'END'\n\nHost orion\n  HostName orion\n  User me\nEND",
+      "(umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/config) <<'END'\n\nHost orion\n  HostName orion\n  User me\nEND",
     );
   });
 
@@ -58,6 +58,9 @@ describe('a login typed where a Host name belongs', () => {
     'alice@',
     '-oProxyCommand=x@host',
     'alice@host -J',
+    // Each would be a line SSH stops at, for every host of the file.
+    'alice@login..example.org',
+    'alice@login.-example.org',
     'alice@host -J gate,',
     'alice@host -J $(gate)',
     'alice@host -i key.pem',

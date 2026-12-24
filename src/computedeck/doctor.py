@@ -178,6 +178,14 @@ def reach_hints(name: str, alias: str) -> dict[str, tuple[str, str]]:
     }
 
 
+def by_hand(failure: str, target: list[str]) -> str:
+    """The command that shows what went wrong, or puts it right. The service's own options never
+    ask anything: left out where the way forward is to answer, as at the first login."""
+    strict = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
+    asks = failure in {"host_key", "unknown"}
+    return shlex.join(["ssh", *([] if asks else strict), *target, "true"])
+
+
 async def route_check(
     node: dict[str, Any],
     add: Callable[[dict[str, Any]], None],
@@ -229,9 +237,7 @@ async def route_check(
         hints = reach_hints(name, alias)
         fix_en, fix_zh = hints.get(failure, hints["unknown"])
         row["detail"] = {"en": fix_en, "zh-CN": fix_zh}
-        row["command"] = shlex.join(
-            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "--", alias, "true"]
-        )
+        row["command"] = by_hand(failure if failure in hints else "unknown", ["--", alias])
     add(row)
     return reached
 
@@ -420,20 +426,8 @@ async def _source_checks(
                 hints.update(beyond(route["name"]))
             en, zh = hints.get(failure, hints["unknown"])
             rows[-1]["detail"] = {"en": en, "zh-CN": zh}
-            rows[-1]["command"] = shlex.join(
-                [
-                    "ssh",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "StrictHostKeyChecking=yes",
-                    *(["-J", route["ssh_alias"]] if route is not None else []),
-                    *options,
-                    "--",
-                    alias,
-                    "true",
-                ]
-            )
+            hop = ["-J", route["ssh_alias"]] if route is not None else []
+            rows[-1]["command"] = by_hand(failure, [*hop, *options, "--", alias])
             if report:
                 report(rows[-1])
             return rows

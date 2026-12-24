@@ -97,7 +97,7 @@ describe('first collection check', () => {
   it('names the first step that failed once, with one advice, and tries nothing after it', () => {
     const rows = checkRows([step('ssh', 'ok'), step('reach', 'failed')], unreachable, SLURM);
     expect(rows.filter((row) => row.state === 'failed').map((row) => row.id)).toEqual(['reach']);
-    expect(rows[1].step?.command).toBe('ssh cluster-a');
+    expect(rows[1].step?.command).toBe('ssh alice@cluster-a');
     // The recorded failure's words and command stand in place of the check's own.
     expect(rows[1].command).toBeUndefined();
     expect(rows[1].detail).not.toBe('What the check advises.');

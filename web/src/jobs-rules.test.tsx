@@ -220,7 +220,7 @@ describe('a run that lost a node', () => {
     // The command runs again only the task the node was lost under, without that node, and asks
     // for what the task had.
     const gres = `--gres=gpu:${lost.gpu_type}:${lost.gpu_count}`;
-    const size = `${gres} -c ${lost.cpu_count} -t ${lost.time_limit}`;
+    const size = `${gres} -t ${lost.time_limit}`;
     const same = `sbatch -p gpu -q normal -A ${lost.account} ${size}`;
     expect(words(html)).toContain(`${same} --array=0 --exclude=${node} YOUR-SCRIPT.sh`);
     expect(words(html)).toContain(t('job.advice.nodeExclude'));

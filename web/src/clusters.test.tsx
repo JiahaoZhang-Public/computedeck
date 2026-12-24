@@ -527,7 +527,9 @@ describe.each(['en', 'zh-CN'] as const)('cluster cards in %s', (locale) => {
       { nodes: [] },
     );
     const alias = source().ssh_alias;
-    expect(page.querySelector('.node-reason code')?.textContent).toBe(`ssh ${alias} sinfo -R`);
+    expect(page.querySelector('.node-reason code')?.textContent).toBe(
+      `ssh alice@${alias} sinfo -R`,
+    );
     const fine = await mount(dash({}), { nodes: [] });
     expect(fine.querySelector('.node-reason')).toBeNull();
   });

@@ -169,7 +169,7 @@ describe.each(['en', 'zh-CN'] as const)('a node panel in %s', (locale) => {
     expect(page.querySelector('.pane-answer')?.classList).toContain('red');
     expect(page.textContent).toContain(t('node.note.down'));
     expect(page.textContent).not.toContain('CPU');
-    expect(page.querySelector('.node-reason code')?.textContent).toBe('ssh a sinfo -R -n g1');
+    expect(page.querySelector('.node-reason code')?.textContent).toBe('ssh alice@a sinfo -R -n g1');
   });
 
   it("gives the scheduler's reason and its age in place of the command", () => {

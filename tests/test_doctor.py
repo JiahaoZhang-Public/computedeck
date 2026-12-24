@@ -251,7 +251,9 @@ async def test_the_first_step_that_fails_is_named_and_is_the_last(
     rows = await doctor.source_checks(source())
     steps = [(row["id"], row["state"]) for row in rows if row["id"] in {"reach", "ssh_login"}]
     assert steps == expected
-    assert rows[-1]["command"].startswith("ssh -o BatchMode=yes")
+    # At the first login SSH asks about the host's key: a command that may not ask goes nowhere.
+    asks = error in ("Host key verification failed.", "Something else entirely")
+    assert ("BatchMode" not in rows[-1]["command"]) == asks
 
 
 @pytest.mark.parametrize(
@@ -271,10 +273,8 @@ async def test_ssh_failure_has_specific_safe_repair_guidance(monkeypatch, connec
     result = await doctor.source_checks(source())
     assert hint in result[-1]["detail"]["en"]
     assert "private-secret-example" not in json.dumps(result)
-    assert (
-        result[-1]["command"]
-        == "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -l alice -- cluster-a true"
-    )
+    strict = "" if "Host key" in error else "-o BatchMode=yes -o StrictHostKeyChecking=yes "
+    assert result[-1]["command"] == f"ssh {strict}-l alice -- cluster-a true"
 
 
 def test_web_stream_sends_progress_and_a_complete_result(tmp_path, connected):

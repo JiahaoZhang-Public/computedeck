@@ -144,8 +144,11 @@ export function schedulerId(job: Pick<Job, 'id' | 'cluster_id'>) {
   return job.id.startsWith(prefix) ? job.id.slice(prefix.length) : null;
 }
 
-/** IDs come from driver rows, not display names. Quote every shell argument. */
-export function inspectionCommand(job: Job, driver: string): string | null {
+/**
+ * IDs come from driver rows, not display names. Quote every shell argument. `context` is the
+ * one of kubectl that the connection reads.
+ */
+export function inspectionCommand(job: Job, driver: string, context?: string): string | null {
   const id = schedulerId(job);
   if (!id || id.startsWith('-')) return null;
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -159,7 +162,7 @@ export function inspectionCommand(job: Job, driver: string): string | null {
     case 'kubernetes': {
       const [namespace, name] = id.split('/');
       return namespace && name && !name.startsWith('-')
-        ? `kubectl describe pod -n ${quote(namespace)} ${quote(name)}`
+        ? `kubectl ${context ? `--context=${quote(context)} ` : ''}describe pod -n ${quote(namespace)} ${quote(name)}`
         : null;
     }
     default:

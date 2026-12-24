@@ -72,6 +72,8 @@ export function sshAddress(text: string, taken: string[] = []): SshAddress | nul
   const port = given.Port ?? colonPort;
   const more = !!(given.ProxyJump || given.IdentityFile);
   if (!HOST.test(host) || (at >= 0 && !USER.test(user))) return null;
+  // Every part becomes a name in a file that one bad line makes useless: "login..org", "x.-y".
+  if (/\.\.|\.-/.test(host)) return null;
   if (port && !(+port >= 1 && +port <= 65535)) return null;
   // One word is a name that SSH knows, unless what is said with it shows that it does not.
   if (at < 0 && !host.includes('.') && !more && !port) return null;
@@ -103,10 +105,23 @@ export function sshAddress(text: string, taken: string[] = []): SshAddress | nul
   };
 }
 
-/** Adds the entry at the end of the SSH configuration: nothing to open, nothing to edit. */
+/**
+ * Adds the entry at the end of the SSH configuration: nothing to open, nothing to edit. SSH
+ * refuses a file that others may write to, which a new one is on many Linux systems.
+ */
 export const addHostCommand = ({ config }: SshAddress) =>
-  `mkdir -p ~/.ssh && cat >> ~/.ssh/config <<'END'\n\n${config}\nEND`;
+  `(umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/config) <<'END'\n\n${config}\nEND`;
 
-/** What follows `ssh` for a login: a host's full name, unlike a `Host` entry, names no user. */
-export const sshTarget = ({ ssh_alias, username }: Pick<Source, 'ssh_alias' | 'username'>) =>
-  username && ssh_alias.includes('.') ? `${username}@${ssh_alias}` : ssh_alias;
+/** The kinds whose user name is the one that logs in; Kubernetes keeps a namespace there. */
+const LOGS_IN = ['slurm', 'pbs', 'lsf', 'ssh'];
+
+/**
+ * What follows `ssh` for a login, as ComputeDeck itself logs in: a `Host` entry may name another
+ * user or none, and one entry may serve two logins.
+ */
+export const sshTarget = ({
+  ssh_alias,
+  username,
+  driver,
+}: Pick<Source, 'ssh_alias' | 'username' | 'driver'>) =>
+  username && ssh_alias && LOGS_IN.includes(driver) ? `${username}@${ssh_alias}` : ssh_alias;

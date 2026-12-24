@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { jobCommands, limitCommand, onCluster, submitCommand, taskRanges } from './jobCommands';
+import {
+  excludeLost,
+  jobCommands,
+  limitCommand,
+  onCluster,
+  submitCommand,
+  taskRanges,
+} from './jobCommands';
+import type { Job } from './types';
 
 describe('the tasks of an array, as `--array` takes them', () => {
   it('runs neighbours together, in order, each task once', () => {
@@ -12,6 +20,17 @@ describe('the tasks of an array, as `--array` takes them', () => {
   // A list with a task left out would look like the whole of it.
   it.each([[[]], [[1, null]], [[1, undefined]], [['1-3']]])('offers none for %o', (indexes) => {
     expect(taskRanges(indexes)).toBeNull();
+  });
+});
+
+describe('the option that leaves lost nodes out', () => {
+  const on = (...nodes: (string | null)[]) => excludeLost(nodes.map((node) => ({ node }) as Job));
+
+  it('names each node once, and none of a job on several, where one of them failed', () => {
+    expect(on('gpu-07', 'gpu-09', 'gpu-07')).toBe('--exclude=gpu-07,gpu-09');
+    expect(on('gpu-[1-4]', 'gpu-07')).toBe('--exclude=gpu-07');
+    expect(on('gpu-[1-4]')).toBeNull();
+    expect(on(null, '$(id)')).toBeNull();
   });
 });
 

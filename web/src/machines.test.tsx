@@ -605,7 +605,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
           ).toEqual([
             'scp train.py lab-server:',
             command,
-            'nohup python train.py > train.log 2>&1 &',
+            'nohup python train.py >> train.log 2>&1 &',
           ]);
         // No job list has it, so it says there how to follow and stop it.
         if (!quiet) expect(where.textContent).toContain(t('plan.step.running'));

@@ -228,6 +228,25 @@ async def test_where_a_job_was_submitted_from(
 
 
 @pytest.mark.parametrize(
+    ("counts", "cores"),
+    [
+        ("NumNodes=1 NumCPUs=32 NumTasks=1 CPUs/Task=32 ReqB:S:C:T=0:0:*:*", 32),
+        ("NumNodes=2 NumCPUs=64 NumTasks=2 CPUs/Task=32 ReqB:S:C:T=0:0:*:*", 32),
+        # Four tasks of eight cores: ``-c 32`` would ask for 128.
+        ("NumNodes=1 NumCPUs=32 NumTasks=4 CPUs/Task=8 ReqB:S:C:T=0:0:*:*", None),
+        ("NumNodes=1 NumCPUs=2 NumTasks=1 CPUs/Task=N/A ReqB:S:C:T=0:0:*:*", None),
+        ("NumNodes=1-4 NumCPUs=2 NumTasks=1", None),
+        ("", None),
+    ],
+)
+async def test_the_cores_of_the_one_task(
+    store: Store, source: dict[str, Any], cluster: Cluster, counts: str, cores: int | None
+) -> None:
+    cluster.details = submitted(FOLDER, counts)
+    assert (await inspect(store, source)).get("cpus") == cores
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "x Command=/tmp/evil.sh WorkDir=/tmp/evil Comment=Command=/tmp/evil.sh",

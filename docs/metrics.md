@@ -324,11 +324,13 @@ with an error, the error line found in its log. A line of advice follows, on Slu
 to submit again. Where Slurm tells the folder the job was submitted from and its script, it is one
 line to paste once you are logged in, since `sbatch` hands the job the environment it is run in:
 `cd /home/alice/vision && sbatch -p gpu -q normal -A demo-lab --mem=192G train.sh`.
-It asks for the partition, QoS and account the job had; add the other options you gave sbatch. A
+It asks for the partition, QoS and account the job had; add the other options you gave sbatch.
+Slurm counts GPUs, memory and cores for each node or task, so those stand in the line only for a job
+on one node, and the cores only where it ran one task there. A
 `--wrap` job has no script, and a command with arguments or a script path with spaces is not read as
 one: the line then keeps `YOUR-SCRIPT.sh` for you to name. Where the folder is not known either, the
 command is bare, to run in your script's folder. Of an array it runs only the tasks that failed
-(`--array=1-59`), and it leaves out a node that failed (`--exclude`).
+(`--array=1-59`), and it leaves out a node that failed under a job on one node (`--exclude`).
 Where the job's QoS does not allow the longer time, it names another of yours that does. Above the
 command, the panel says so when a limit of yours is full there now, as **Where to run** does: how
 many of your jobs may run or be queued, or how many GPUs you may hold. A checkpoint named in the log
@@ -362,9 +364,10 @@ reason it is unknown. A missing or expired event says it is no longer there.
 取消），程序出错退出时则是日志里找到的错误行。下面是一条建议，Slurm 上附上重新提交的命令。Slurm 给出提交目录和脚本时，
 它是登录后可以直接粘贴的一行（`sbatch` 会把当前环境带给任务，所以请先登录）：
 `cd /home/alice/vision && sbatch -p gpu -q normal -A demo-lab --mem=192G train.sh`。
-分区、QoS 和计费账户与原任务相同；当时给 sbatch 的其他选项请自己加上。`--wrap` 任务没有脚本，带参数的命令和路径里有空格的
+分区、QoS 和计费账户与原任务相同；当时给 sbatch 的其他选项请自己加上。Slurm 按节点或进程计算 GPU、内存和核数，
+所以只有单节点任务的命令里才写它们，核数还要求任务只有一个进程。`--wrap` 任务没有脚本，带参数的命令和路径里有空格的
 脚本也不当作脚本读取：这时保留 `YOUR-SCRIPT.sh`，由你填写脚本名。目录也不知道时只给出 sbatch 命令，请在脚本所在目录运行。
-任务数组只重新运行失败的子任务（`--array=1-59`），出故障的节点会被排除（`--exclude`）。原来的 QoS 不允许更长的时间时，
+任务数组只重新运行失败的子任务（`--array=1-59`），单节点任务所在的故障节点会被排除（`--exclude`）。原来的 QoS 不允许更长的时间时，
 改用你的另一个允许的 QoS。你在那里的某项配额（可运行或可排队的任务数，或可占用的 GPU 数）现在已满时，面板会在命令上方说明，
 与“找空卡”一致。超时任务的日志里提到检查点时，建议里会写出它；脚本不加载它，新任务就从头开始。然后是“复制错误信息”；
 原因归于内存、时间、节点或抢占时还有“找空卡”。“详情”里有结束时间、退出码、

@@ -703,9 +703,9 @@ async def test_an_unreachable_jump_host_stops_with_guidance(
     [row] = rows
     assert (row["id"], row["state"]) == ("route", "failed")
     assert hint in row["detail"]["en"] and row["detail"]["zh-CN"]
-    assert row["command"] == (
-        "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- campus-bastion true"
-    )
+    asks = error in ("Host key verification failed.", "Something unexpected")
+    strict = "" if asks else "-o BatchMode=yes -o StrictHostKeyChecking=yes "
+    assert row["command"] == f"ssh {strict}-- campus-bastion true"
 
 
 REFUSED = [("reach", "ok"), ("ssh_login", "failed")]
@@ -760,10 +760,9 @@ async def test_a_failure_beyond_the_jump_host_says_so(
         *steps,
     ]
     assert hint in rows[-1]["detail"]["en"] and rows[-1]["detail"]["zh-CN"]
-    assert rows[-1]["command"] == (
-        "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -J campus-bastion "
-        "-l alice -- cluster-b true"
-    )
+    asks = error in ("Host key verification failed.", "stdio forwarding failed")
+    strict = "" if asks else "-o BatchMode=yes -o StrictHostKeyChecking=yes "
+    assert rows[-1]["command"] == f"ssh {strict}-J campus-bastion -l alice -- cluster-b true"
 
 
 async def test_a_missing_command_beyond_the_jump_host_names_it(

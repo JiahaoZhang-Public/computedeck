@@ -566,7 +566,7 @@ function MachineSteps({
       <p className="plan-step">2. {t('plan.step.login', { cluster: instance.name })}</p>
       <MachineCommand view={view} place={place} primary={primary} />
       <p className="plan-step">3. {t('plan.step.start')}</p>
-      {copied('nohup python train.py > train.log 2>&1 &')}
+      {copied('nohup python train.py >> train.log 2>&1 &')}
       <p className="meta">{t('plan.step.running')}</p>
     </>
   );
@@ -1647,9 +1647,9 @@ export function PlanPage({ ctx }: { ctx: Ctx }) {
     gpuType,
     hours: invalid.hours ? null : time,
     memory,
-    // As many CPU cores for each GPU as the job had.
+    // As many CPU cores for each GPU as the job had, where one task had them.
     cpus:
-      fromJob?.cpu_count && fromJob.gpu_count
+      evidence.data?.cpus && fromJob?.cpu_count && fromJob.gpu_count
         ? Math.ceil((fromJob.cpu_count / fromJob.gpu_count) * (invalid.gpus ? 1 : count))
         : null,
   };

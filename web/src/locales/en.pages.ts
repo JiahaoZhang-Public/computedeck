@@ -1228,7 +1228,8 @@ const en = {
   'plan.step.command':
     'Save a shell script there as your-job.sh: first line #!/bin/bash, then the commands that start your program. Submit it',
   'plan.step.line': 'Add these flags to your own sbatch command',
-  'plan.step.header': 'Paste this there. It makes the file your-job.sh',
+  'plan.step.header':
+    'Paste this there. It makes the file your-job.sh and replaces one of that name',
   'plan.loginCopied': 'Copied the login command.',
   'plan.why.longer': 'Longer queues there have no room for you now.',
   'plan.stop.model': 'No place has {model}.',
@@ -1504,7 +1505,7 @@ const en = {
   'plan.submit.noMemory': 'Its memory is not known here: add your own --mem.',
   'job.command.logEnded': 'Read the whole log (q to leave)',
   'job.command.limit': 'Check your limit on the cluster',
-  'job.holders.restore': '{name}: lets it run {count} at once again, for later',
+  'job.holders.restore': '{name}: lets it run up to {count} at once again, for later',
   'job.again': 'Runs only the {count} tasks that failed this way.',
   'job.again.one': 'Runs only the task that failed this way.',
   'chart.gapKey': 'grey: no data',
@@ -1816,6 +1817,8 @@ const en = {
     'Jobs does not list it; GPUs shows its GPU in use. What it prints goes to train.log: tail -f train.log shows it. To stop it, type kill and the longer number that this prints; pgrep -f train.py shows that number again.',
   'plan.step.limit':
     'The job is stopped after {time} even if it has not finished, so ask for more than you expect.',
+  'job.holders.stop': '{name}: cancels its running tasks, and holds those that wait',
+  'job.holders.release': '{name}: lets those that wait start again, for later',
 } as const;
 
 export default en;

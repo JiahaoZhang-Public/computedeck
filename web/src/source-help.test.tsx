@@ -120,14 +120,14 @@ describe.each(['en', 'zh-CN'] as const)('next steps in %s', (locale) => {
     expect(failed(error, unknown)).toEqual({
       line: t('msg.ssh_failed'),
       detail,
-      step: { text: t('help.copyKey'), command: 'ssh-copy-id cluster-c' },
+      step: { text: t('help.copyKey'), command: 'ssh-copy-id alice@cluster-c' },
     });
     const routed = { ...unknown, node: 'example:lab-gateway' };
     expect(failed(error, routed, [node('jump')])?.step?.command).toBe(
-      'ssh-copy-id -o ProxyJump=lab-gateway cluster-c',
+      'ssh-copy-id -o ProxyJump=lab-gateway alice@cluster-c',
     );
     expect(failed(error, routed, [node('collect')])?.step?.command).toBe(
-      'ssh -t lab-gateway ssh-copy-id cluster-c',
+      'ssh -t lab-gateway ssh-copy-id alice@cluster-c',
     );
   });
 
@@ -140,19 +140,19 @@ describe.each(['en', 'zh-CN'] as const)('next steps in %s', (locale) => {
     });
     expect(failed(error, { last_success: '2026-01-15T12:00:00Z' })?.step).toEqual({
       text: t('help.keyStopped'),
-      command: 'ssh cluster-c',
+      command: 'ssh alice@cluster-c',
     });
   });
 
   it('offers the login to repeat in a terminal, by the route the collector takes', () => {
     const error = { code: 'ssh_host_key' };
-    expect(failed(error)?.step).toEqual({ text: t('help.ssh'), command: 'ssh cluster-c' });
+    expect(failed(error)?.step).toEqual({ text: t('help.ssh'), command: 'ssh alice@cluster-c' });
     const routed = { node: 'example:lab-gateway' };
     expect(failed(error, routed, [node('jump')])?.step?.command).toBe(
-      'ssh -J lab-gateway cluster-c',
+      'ssh -J lab-gateway alice@cluster-c',
     );
     expect(failed(error, routed, [node('collect')])?.step?.command).toBe(
-      'ssh -t lab-gateway ssh cluster-c',
+      'ssh -t lab-gateway ssh alice@cluster-c',
     );
     // A route that is not known here, or an alias that is not one word: no command to get wrong.
     expect(failed(error, routed)?.step).toBeNull();
@@ -343,9 +343,9 @@ describe('a failing source on the page', () => {
       );
       expect(next().children[0].textContent).toBe('Permission denied (publickey).');
       expect(next().children[1].textContent).toContain(t('help.keyStopped'));
-      expect(next().querySelector('code')!.textContent).toBe('ssh cluster-c');
+      expect(next().querySelector('code')!.textContent).toBe('ssh alice@cluster-c');
       await act(async () => next().querySelector<HTMLButtonElement>('.command button')!.click());
-      expect(copy).toHaveBeenCalledWith('ssh cluster-c', { kind: 'command' });
+      expect(copy).toHaveBeenCalledWith('ssh alice@cluster-c', { kind: 'command' });
       expect(host.textContent).not.toContain(t('sources.errorNext'));
       // The note for someone else speaks to them: what the panel tells the reader to do is not in it.
       const ask = () =>
@@ -358,7 +358,7 @@ describe('a failing source on the page', () => {
           t('ask.unread', { name: `${source.name} · ${source.username} (cluster-c)` }),
           t('ask.error', { error: 'Permission denied (publickey).' }),
           t('ask.read', { time: dateTime(source.last_success) }),
-          t('ask.command', { command: 'ssh cluster-c' }),
+          t('ask.command', { command: 'ssh alice@cluster-c' }),
           t('ask.key'),
         ].join('\n'),
       );

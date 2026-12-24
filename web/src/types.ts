@@ -154,6 +154,8 @@ export interface JobEvidence {
   /** Where it was submitted from, and its script, where Slurm told them. */
   folder?: string;
   script?: string;
+  /** The cores of its one task on each node; not there for a job of several, or none known. */
+  cpus?: number;
 }
 export interface GpuRow {
   index: number | null;

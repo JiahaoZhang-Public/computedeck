@@ -74,6 +74,7 @@ import {
   loginCommand,
   planMemory,
   roomierMemory,
+  onOneNode,
   sameOptions,
   waitsForRoom,
 } from '../submit';
@@ -145,7 +146,8 @@ export function diagnosis(job: Job, driver: string, data?: JobEvidence) {
   const mark = error?.at ?? (signed < 0 ? undefined : signed);
   const limit = jobLimit(job.time_limit);
   const saved = kind === 'timeout' && log ? lastCheckpoint(log) : null;
-  const { requested } = memoryUse(data);
+  // Slurm counts memory for each node: the figure of a job on several is none to ask for.
+  const requested = onOneNode(job) ? memoryUse(data).requested : null;
   const larger = roomierLimits(job, data);
   // Slurm's own option for the advice, to copy; its name alone where no figure is known.
   const slurm = driver === 'slurm';
@@ -235,7 +237,7 @@ function resubmission(
 ) {
   const source = ctx.data.sources.find((item) => item.id === job.source_id);
   const longer = option?.startsWith('-t ') ? (elapsedSeconds(job.time_limit) * 2) / 3600 : 0;
-  const same = sameOptions(job, source, longer);
+  const same = sameOptions(job, source, longer, data?.cpus);
   const { folder, script } = data ?? {};
   if (!same || !(same.flags.length || option || tasks || script)) return null;
   const { flags, most, queue } = same;
@@ -467,27 +469,49 @@ function Commands({
 /**
  * How to make room, for the reader to run: a command for each job that holds the limit. A run
  * gives up only the tasks that are needed, one for a job limit and as many as hold the
- * `missing` GPUs for the other, and starts no more of its own in their place.
+ * `missing` GPUs for the other, and starts no more of its own in their place. The run that
+ * waits is none of them: one of its tasks lost for another gains nothing.
  */
-function EndCommands({ jobs, missing, ctx }: { jobs: Job[]; missing: number | null; ctx: Ctx }) {
+function EndCommands({
+  waiting,
+  jobs: holders,
+  missing,
+  ctx,
+}: {
+  waiting: Job;
+  jobs: Job[];
+  missing: number | null;
+  ctx: Ctx;
+}) {
+  const jobs = holders.filter((job) => !job.array_id || job.array_id !== waiting.array_id);
+  if (!jobs.length) return null;
   const login = loginOf(jobs[0], ctx);
   const commands = groupArrays(jobs).map((row) => {
-    if (!('jobs' in row)) return { what: row.name, command: `scancel ${schedulerId(row) ?? ''}` };
-    const tasks = row.jobs;
+    const tasks = 'jobs' in row ? row.jobs : [row];
     const each = tasks[0].gpu_count || 1;
     const count = Math.min(tasks.length, missing == null ? 1 : Math.ceil(missing / each));
     const ids = tasks.slice(-count).flatMap((task) => schedulerId(task) ?? []);
     const left = tasks.length - count;
-    // Zero would lift the run's own limit instead of closing it.
+    const run = tasks[0].array_id;
     const waits =
-      left > 0 &&
+      !!run &&
       ctx.data.jobs.some(
-        (job) =>
-          job.source_id === tasks[0].source_id && job.array_id === tasks[0].array_id && queued(job),
+        (job) => job.source_id === tasks[0].source_id && job.array_id === run && queued(job),
       );
-    const atOnce = (most: number) =>
-      `scontrol update JobId=${tasks[0].array_id} ArrayTaskThrottle=${most}`;
+    const atOnce = (most: number) => `scontrol update JobId=${run} ArrayTaskThrottle=${most}`;
     const cancel = `scancel ${ids.join(' ')}`;
+    // One job, or the last task of a run.
+    if (tasks.length === 1 && !waits) return { what: row.name, command: cancel };
+    // A limit of zero would lift the run's own instead of closing it: its queue is held.
+    if (waits && !left)
+      return {
+        what: t('job.holders.stop', { name: row.name }),
+        command: `scontrol hold ${run} && ${cancel}`,
+        undo: {
+          what: t('job.holders.release', { name: row.name }),
+          command: `scontrol release ${run}`,
+        },
+      };
     return {
       what: t(waits ? 'job.holders.tasksHeld' : 'job.holders.tasks', {
         name: row.name,
@@ -528,11 +552,14 @@ function EndCommands({ jobs, missing, ctx }: { jobs: Job[]; missing: number | nu
 
 /** The jobs that hold a limit, as rows of the list, so each opens its own panel. */
 function Holders({
+  waiting,
   jobs,
   missing,
   driver,
   ctx,
 }: {
+  /** The job they keep from starting. */
+  waiting: Job;
   jobs: Job[];
   missing: number | null;
   driver: string;
@@ -572,7 +599,9 @@ function Holders({
           ),
         )}
       </List>
-      {driver === 'slurm' && <EndCommands jobs={jobs} missing={missing} ctx={ctx} />}
+      {driver === 'slurm' && (
+        <EndCommands waiting={waiting} jobs={jobs} missing={missing} ctx={ctx} />
+      )}
     </section>
   );
 }
@@ -769,7 +798,8 @@ function Again({
 }
 
 function Inspection({ job, driver, ctx }: { job: Job; driver: string; ctx: Ctx }) {
-  const command = inspectionCommand(job, driver);
+  const source = ctx.data.sources.find((item) => item.id === job.source_id);
+  const command = inspectionCommand(job, driver, source?.options?.context);
   if (!command) return null;
   return (
     <Command
@@ -1215,7 +1245,13 @@ export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: Dec
           {repeat && <Again repeat={repeat} cluster={cluster} unread={unread} ctx={ctx} />}
         </div>
         {!!wait?.holders.length && (
-          <Holders jobs={wait.holders} missing={wait.missing} driver={driver} ctx={ctx} />
+          <Holders
+            waiting={job}
+            jobs={wait.holders}
+            missing={wait.missing}
+            driver={driver}
+            ctx={ctx}
+          />
         )}
         {silent && source && (
           <div className="job-stale">
@@ -1492,7 +1528,13 @@ export function ArrayDetail({ jobs, of, ctx }: { jobs: Job[]; of?: number; ctx: 
           )}
         </div>
         {!!wait?.holders.length && (
-          <Holders jobs={wait.holders} missing={wait.missing} driver={driver} ctx={ctx} />
+          <Holders
+            waiting={pending[0]}
+            jobs={wait.holders}
+            missing={wait.missing}
+            driver={driver}
+            ctx={ctx}
+          />
         )}
         <div className="job-tasks job-rows">
           {groups.map((group) => (

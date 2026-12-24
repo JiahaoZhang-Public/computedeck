@@ -5,6 +5,8 @@ import type { Job } from './types';
 /** Ids and paths are written as they are, so only those a shell reads as written are offered. */
 const ID = /^[0-9A-Za-z_.+]+$/;
 const PATH = /^[\w./~][\w./~@:+=,-]*$/;
+/** One node, not a list such as "gpu-[1-4]". */
+export const NODE = /^[\w.-]+$/;
 
 /** One word for a shell: bare where it reads the same, else quoted. */
 export function quoted(word: string) {
@@ -88,10 +90,13 @@ export function readRanges(text: string) {
   });
 }
 
-/** The option that leaves out every node these tasks were lost with. */
+/**
+ * The option that leaves out every node these tasks were lost with. A task on several does not
+ * say which of them failed: Slurm itself keeps new jobs off a node that is down.
+ */
 export function excludeLost(tasks: Job[]) {
-  const nodes = [...new Set(tasks.flatMap((task) => task.node || []))];
-  return nodes.length ? `--exclude=${quoted(nodes.join(','))}` : null;
+  const nodes = [...new Set(tasks.flatMap(({ node }) => (node && NODE.test(node) ? node : [])))];
+  return nodes.length ? `--exclude=${nodes.join(',')}` : null;
 }
 
 /** What shows how large the limit is that holds a job: ComputeDeck does not read those. */

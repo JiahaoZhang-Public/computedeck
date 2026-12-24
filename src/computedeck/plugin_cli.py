@@ -1,6 +1,7 @@
 """``computedeck plugin``: marketplaces, installing plugins, and starting a new one."""
 
 import argparse
+import shlex
 import sys
 from typing import Any
 
@@ -193,7 +194,8 @@ def new(args: argparse.Namespace) -> int:
     except ValueError as error:
         raise MarketplaceError(str(error)) from None
     print(f"Created {directory} ({len(written)} files). Next:")
-    print(f"  cd {directory} && uv sync && uv run pytest && uv run computedeck plugin validate .")
+    folder = shlex.quote(str(directory))
+    print(f"  cd {folder} && uv sync && uv run pytest && uv run computedeck plugin validate .")
     return 0
 
 

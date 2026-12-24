@@ -796,6 +796,8 @@ it.each(['en', 'zh-CN'] as const)(
     const job = outOfMemory();
     const from = `#/plan?from=${encodeURIComponent(job.id)}&record=failure`;
     window.history.replaceState(null, '', `${from}&memory=96`);
+    // As one task had them: Slurm gives `-c` to each.
+    vi.mocked(api).mockResolvedValueOnce({ log: null, memory: null, cpus: 32 } as never);
     await render();
     expect(shown()).toMatch(/ -c 32 .*--mem=96G /);
     expect(host.querySelector('.plan-origin')!.textContent).toContain(
@@ -938,7 +940,7 @@ it.each(['en', 'zh-CN'] as const)(
     expect(wait.open).toBe(false);
     expect(host.querySelectorAll('.plan-answer .button.primary')).toHaveLength(1);
     await click(host.querySelector<HTMLElement>('.plan-wait .command .icon-button')!);
-    expect(ctx.copy).toHaveBeenLastCalledWith('ssh -t lab-gateway ssh cluster-b', {
+    expect(ctx.copy).toHaveBeenLastCalledWith('ssh -t lab-gateway ssh alice@cluster-b', {
       kind: 'command',
       message: t('plan.loginCopied'),
     });

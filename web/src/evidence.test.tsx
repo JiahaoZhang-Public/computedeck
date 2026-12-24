@@ -209,7 +209,7 @@ it.each([
     expect(shown()).toBe(true);
     expect(line()).toMatch(command);
     // Logging in is its own command, ahead of the one to run there.
-    expect(again().querySelector('code')!.textContent).toBe('ssh cluster-a');
+    expect(again().querySelector('code')!.textContent).toBe('ssh alice@cluster-a');
     expect(said().at(-2)).toContain(t('job.resubmit.login', { cluster: failed.cluster_id }));
     expect(said().at(-1)).toBe(t(sentence));
     const details = container.querySelector('.job-details')!.textContent;
@@ -217,6 +217,21 @@ it.each([
     else expect(details).not.toContain(t('job.folder'));
   },
 );
+
+it('asks for more memory by a figure on one node only, and for the cores of one task', async () => {
+  request.mockResolvedValue({ ...found, cpus: 32 });
+  await render(failed);
+  expect(line()).toMatch(/ -c 32 .*--mem=/);
+  // Slurm reads both for each node: the whole job's would be asked for on every one.
+  await render({ ...failed, node: 'a-gpu-[03-04]' });
+  expect(line()).not.toMatch(/ -c |--mem=/);
+  expect(container.textContent).toContain('--mem');
+  // Without a count of its tasks, the job's cores are not taken for those of one.
+  request.mockResolvedValue(found);
+  await render({ ...failed, id: `${failed.id}1` });
+  expect(line()).toMatch(/^sbatch .*--mem=/);
+  expect(line()).not.toContain(' -c ');
+});
 
 it('gives the placeholder when the reading fails, and keeps it in view while read again', async () => {
   request.mockRejectedValue(new Error('offline'));

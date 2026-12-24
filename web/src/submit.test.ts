@@ -70,24 +70,37 @@ describe('the options a job is submitted again with', () => {
 
   it('keeps the partition, the queue, the account, the GPUs and the time', () => {
     expect(sameOptions(job, source(qos('normal', '1-00:00:00')))).toEqual({
-      flags: ['-p gpu', '-q normal', '-A demo-lab', '--gres=gpu:A100:2', '-c 16', '-t 12:00:00'],
+      flags: ['-p gpu', '-q normal', '-A demo-lab', '--gres=gpu:A100:2', '-t 12:00:00'],
       most: 24,
       queue: null,
     });
     // What is not known, or not safe to type, is left out.
     const odd = { ...job, account: 'lab; rm', partition: null, gpu_count: null, time_limit: null };
-    expect(sameOptions(odd, undefined)!.flags).toEqual(['-q normal', '-c 16']);
+    expect(sameOptions(odd, undefined)!.flags).toEqual(['-q normal']);
+  });
+
+  it('asks for cores only as many as its one task had', () => {
+    // The record has the cores of the whole job: four tasks would each get them all.
+    const cores = (change: Partial<typeof job>, cpus?: number) =>
+      sameOptions({ ...job, ...change }, undefined, 0, cpus)!.flags.filter((flag) =>
+        flag.startsWith('-c'),
+      );
+    expect(cores({})).toEqual([]);
+    expect(cores({}, 16)).toEqual(['-c 16']);
+    expect(cores({ node: 'a-gpu-[01-02]' }, 16)).toEqual([]);
   });
 
   it('leaves the GPUs out where the record does not say how many each node gave', () => {
     const gres = (change: Partial<typeof job>) =>
-      sameOptions({ ...job, ...change }, undefined)!.flags.filter((flag) => /gres|-c/.test(flag));
+      sameOptions({ ...job, ...change }, undefined)!.flags.filter((flag) =>
+        flag.startsWith('--gres'),
+      );
     expect(gres({ node: 'a-gpu-[01-02]' })).toEqual([]);
     expect(gres({ gpu_type: 'A100, H100' })).toEqual([]);
-    expect(gres({ gpu_type: null! })).toEqual(['--gres=gpu:2', '-c 16']);
+    expect(gres({ gpu_type: null! })).toEqual(['--gres=gpu:2']);
     // A model that is no word of Slurm's is not named: without a number it would get no GPU.
-    expect(gres({ gpu_type: 'A100 80GB' })).toEqual(['--gres=gpu:2', '-c 16']);
-    expect(gres({ gpu_type: '$(touch x)' })).toEqual(['--gres=gpu:2', '-c 16']);
+    expect(gres({ gpu_type: 'A100 80GB' })).toEqual(['--gres=gpu:2']);
+    expect(gres({ gpu_type: '$(touch x)' })).toEqual(['--gres=gpu:2']);
   });
 
   it('goes to the shortest queue that allows a longer run, or says that there is none', () => {
@@ -497,11 +510,11 @@ describe('copy-only Slurm flags', () => {
       { id: 'gate', name: 'Gateway', ssh_alias: 'lab-gateway', mode: 'collect' },
       { id: 'jump', name: 'Bastion', ssh_alias: 'bastion', mode: 'jump' },
     ] as CollectionNode[];
-    expect(loginCommand(source, hosts)).toBe('ssh cluster-b');
+    expect(loginCommand(source, hosts)).toBe('ssh alice@cluster-b');
     expect(loginCommand({ ...source, node: 'gate' }, hosts)).toBe(
-      'ssh -t lab-gateway ssh cluster-b',
+      'ssh -t lab-gateway ssh alice@cluster-b',
     );
-    expect(loginCommand({ ...source, node: 'jump' }, hosts)).toBe('ssh -J bastion cluster-b');
+    expect(loginCommand({ ...source, node: 'jump' }, hosts)).toBe('ssh -J bastion alice@cluster-b');
     for (const unsure of [
       { ...source, ssh_alias: '' },
       { ...source, ssh_alias: 'x; rm -rf /' },

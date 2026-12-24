@@ -5,7 +5,7 @@ import type { MessageKey } from './i18n';
 import { gpuModels, holdsMemory, hoursText, wallHours } from './plan';
 import type { PlanOption, PlanRequest } from './plan';
 import { sshTarget } from './sshAddress';
-import { submitCommand } from './jobCommands';
+import { NODE, submitCommand } from './jobCommands';
 import type { CollectionNode, ComputeNode, Dashboard, Job, JobEvidence, Source } from './types';
 
 export type SubmitFormat = 'command' | 'line' | 'header';
@@ -209,7 +209,7 @@ export function submitFlags(
     return { text: '', notes: [t(even ? 'plan.submit.uneven' : 'plan.submit.multiNode', params)] };
   }
   flags.push(`--gres=gpu${request.gpuType && model ? `:${model}` : ''}:${perNode}`);
-  // What the job this one repeats had, shared out over the nodes. Slurm counts both per node here.
+  // What the job this one repeats had, shared out over the nodes, each of which runs one task.
   if (request.cpus) flags.push(`-c ${Math.ceil(request.cpus / nodeCount)}`);
   if (request.hours != null && request.hours > 0) {
     // Keep a positive sub-minute request from becoming Slurm's unlimited zero.
@@ -261,13 +261,16 @@ export function stoppedByTime(job: Job) {
 /** Safe in shell arguments and #SBATCH directives alike. */
 const TOKEN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
+export const onOneNode = ({ node }: Pick<Job, 'node'>) => NODE.test(node ?? '');
+
 /**
  * The options a job is submitted again with, as far as its record says: its partition, queue,
  * account, GPUs and time, so that one submitted without them in its script asks for the same.
  * A run of `hours` goes to the login's shortest queue that allows it where its own
- * does not; null where none does, as Slurm would refuse the command.
+ * does not; null where none does, as Slurm would refuse the command. `cpus` are the cores of
+ * its one task, where that is known.
  */
-export function sameOptions(job: Job, source: Source | undefined, hours = 0) {
+export function sameOptions(job: Job, source: Source | undefined, hours = 0, cpus?: number) {
   const longest = (name: string | null) =>
     wallHours(source?.qos.find((qos) => qos.name === name)?.limits?.MaxWallPJ);
   let queue = job.qos;
@@ -287,14 +290,14 @@ export function sameOptions(job: Job, source: Source | undefined, hours = 0) {
   const flags = Object.entries({ '-p': job.partition, '-q': queue, '-A': job.account })
     .filter(([, value]) => value && TOKEN.test(value))
     .map(([flag, value]) => `${flag} ${value}`);
-  // Slurm counts GPUs and cores for each node here: of a job on several, or with several models,
-  // the record does not say how many each gave.
+  // Slurm counts GPUs for each node here: of a job on several, or with several models, the
+  // record does not say how many each gave.
   const type = job.gpu_type ?? '';
-  if (TOKEN.test(job.node ?? '') && !type.includes(',')) {
+  if (onOneNode(job) && !type.includes(',')) {
     // A model that no option can name, such as "A100 80GB", is left out; the number stays.
     const model = TOKEN.test(type) ? `:${type}` : '';
     if (job.gpu_count) flags.push(`--gres=gpu${model}:${job.gpu_count}`);
-    if (job.cpu_count) flags.push(`-c ${job.cpu_count}`);
+    if (cpus) flags.push(`-c ${cpus}`);
   }
   if (!hours && /^(\d+-)?\d+:\d\d:\d\d$/.test(job.time_limit ?? ''))
     flags.push(`-t ${job.time_limit}`);
