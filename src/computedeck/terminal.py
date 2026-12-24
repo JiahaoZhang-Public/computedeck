@@ -2,7 +2,7 @@
 
 These commands read the database the service writes. They need no open page and no access
 token, never connect to a cluster and never change anything. A figure means what it means in
-the web app: ``≥ 4`` is a known part of an unknown total, and ``-`` is not known.
+the web app: ``4+`` is a known part of an unknown total, and ``-`` is not known.
 """
 
 import argparse
@@ -27,15 +27,16 @@ POLL_SECONDS = 5.0
 # `wait` results. A shell reads 0 as success, and timeout(1) uses 124.
 SUCCEEDED, FAILED, NOT_FOUND, UNKNOWN, TIMED_OUT = 0, 1, 2, 3, 124
 _COLORS = {"red": "31", "green": "32", "yellow": "33", "dim": "2", "bold": "1"}
+# A state has the name and colour it has in the web app: red where the reader must act,
+# yellow where it mends itself or warns. A failed connection's is in ``_failure``.
 _ATTENTION = {
-    "source_failed": "collection failed",
-    "source_stale": "data is stale",
-    "cluster_unavailable": "cluster unavailable",
-    "cluster_degraded": "cluster degraded",
+    "source_stale": "no recent update",
+    "cluster_unavailable": "cluster down",
+    "cluster_degraded": "partly down",
     "capability_regressed": "data missing",
     "partial_data": "some data missing",
-    "instance_low_use": "low GPU use",
-    "instance_ssh_failed": "SSH check failed",
+    "instance_low_use": "idle",
+    "instance_ssh_failed": "not connected",
     "service_loop_failed": "background task failed",
     "database_damaged": "the database is damaged",
     "backup_failed": "the daily backup failed",
@@ -45,14 +46,27 @@ _ATTENTION = {
 }
 # Worst first: a cluster shows the state of its worst login.
 _STATES = (
-    ("error", "failed", "red"),
-    ("unavailable", "unavailable", "red"),
-    ("stale", "stale", "yellow"),
-    ("degraded", "degraded", "yellow"),
-    ("waiting", "not collected yet", "dim"),
-    ("ok", "ok", "green"),
-    ("disabled", "off", "dim"),
+    ("error", "not connected", "red"),
+    ("unavailable", "cluster down", "red"),
+    ("interrupted", "interrupted", "yellow"),
+    ("stale", "no recent update", "yellow"),
+    ("degraded", "partly down", "yellow"),
+    ("waiting", "not read yet", "dim"),
+    ("ok", "connected", "green"),
+    ("disabled", "paused", "dim"),
 )
+_MENDING = {"interrupted", "limiting requests", "failing on its side"}
+
+
+def _failure(error: Any) -> str:
+    """What a failed connection is, as ``web/src/standing.ts`` has it."""
+    error = error if isinstance(error, dict) else {}
+    status = str(error.get("status")) if error.get("code") == "http_status" else ""
+    if error.get("code") == "collection_interrupted":
+        return "interrupted"
+    if status == "429":
+        return "limiting requests"
+    return "failing on its side" if status.startswith("5") else "not connected"
 
 
 # ---- Text ----
@@ -96,7 +110,7 @@ def partial(total: Any, known: Any) -> str:
     """A total, or the known part of an unknown one as a lower bound; as in the web app."""
     if total is not None:
         return str(total)
-    return f"≥ {known}" if known else "-"
+    return f"{known}+" if known else "-"
 
 
 def duration(seconds: float) -> str:
@@ -231,13 +245,20 @@ def _dump(value: Any) -> int:
 # ---- status ----
 
 
+def _color(row: Row) -> str:
+    if row["kind"] == "source_failed":
+        return "yellow" if row["problem"] in _MENDING else "red"
+    return "red" if row["severity"] == "error" and row["kind"] != "source_stale" else "yellow"
+
+
 def _state(sources: list[Row]) -> str:
     states = set()
     for source in sources:
         if not source["enabled"]:
             states.add("disabled")
         elif source.get("status") == "error" or source.get("error"):
-            states.add("error")
+            interrupted = _failure(source.get("error")) == "interrupted"
+            states.add("interrupted" if interrupted else "error")
         elif not source.get("last_success"):
             states.add("waiting")
         elif source.get("stale"):
@@ -260,11 +281,15 @@ def _attention_row(item: Row, snapshot: Snapshot) -> Row:
         ),
         None,
     )
+    if item["kind"] == "source_failed":
+        problem = _failure(next(iter(item.get("details") or []), None))
+    else:
+        problem = _ATTENTION.get(item["kind"], item["kind"].replace("_", " "))
     return {
         "kind": item["kind"],
         "severity": item["severity"],
         "name": name,
-        "problem": _ATTENTION.get(item["kind"], item["kind"].replace("_", " ")),
+        "problem": problem,
         "detail": detail,
         # A plugin's error has no time of its own: the time it was written down.
         "since": item.get("since")
@@ -362,7 +387,7 @@ def status(args: argparse.Namespace) -> int:
     if data["attention"]:
         print(f"\n{paint('Needs attention', 'bold')} ({len(data['attention'])})")
         for item in data["attention"]:
-            color = "red" if item["severity"] == "error" else "yellow"
+            color = _color(item)
             detail = f" ({item['detail']})" if item["detail"] else ""
             since = paint(age(item["since"], snapshot.now), "dim")
             print(f"  {paint('●', color)} {item['name']}: {item['problem']}{detail}  {since}")
@@ -624,8 +649,17 @@ def gpus_data(snapshot: Snapshot, model: str, clusters: set[str] | None) -> list
                 "free_on_one_node": free,
                 "usable": count,
                 "partial": not known,
-                "current": known and (source is None or fresh(source, "instances")),
+                # A machine entered by hand has only its own last check to go by.
+                "current": known
+                and (
+                    item.get("state") == "running" if source is None else fresh(source, "instances")
+                ),
                 "observed_at": item.get("observed_at"),
+                **(
+                    {"automatic_reading": bool(item.get("monitoring"))}
+                    if item.get("manual")
+                    else {}
+                ),
             }
         )
     if not wanted:
@@ -649,6 +683,17 @@ def gpus_data(snapshot: Snapshot, model: str, clusters: set[str] | None) -> list
                 )
     rows.sort(key=lambda row: (not row["current"], -row["free"], row["place"]))
     return rows
+
+
+def _updated(row: Row, at: datetime) -> str:
+    """When a place was read, and why that may not hold any more."""
+    read = row["observed_at"] or row["current"]
+    said = age(row["observed_at"], at) if read else "not read"
+    if row.get("automatic_reading") is False:
+        said += ", automatic reading off"
+    elif read and not row["current"]:
+        said += ", not current"
+    return said if row["current"] else paint(said, "yellow")
 
 
 def gpus(args: argparse.Namespace) -> int:
@@ -686,14 +731,7 @@ def gpus(args: argparse.Namespace) -> int:
                 ),
                 str(row["free_on_one_node"]) if row["free"] or not row["partial"] else "-",
                 "-" if row["usable"] is None else str(row["usable"]),
-                age(row["observed_at"], snapshot.now)
-                if row["current"]
-                else paint(
-                    f"{age(row['observed_at'], snapshot.now)}, not current"
-                    if row["observed_at"]
-                    else "not read",
-                    "yellow",
-                ),
+                _updated(row, snapshot.now),
             ]
         )
     print(

@@ -6,6 +6,7 @@ import pytest
 
 from computedeck import attention
 from computedeck.drivers.base import cluster_state, node_health
+from computedeck.history import machine_history
 from computedeck.store import now
 from computedeck.summary import summarize
 
@@ -323,7 +324,7 @@ def test_summary_keys_are_snake_case_and_job_ids_only_appear_at_fleet_level():
         assert ("listed_ids" in scope["jobs"]) == (scope is summary)
         assert ("running_ids" in scope["jobs"]) == (scope is summary)
         assert ("pending_ids" in scope["jobs"]) == (scope is summary)
-    assert len(summary["jobs"]["current_ids"]) == summary["jobs"]["known"] == 36
+    assert len(summary["jobs"]["current_ids"]) == summary["jobs"]["known"] == 37
 
 
 @pytest.mark.parametrize("known_source", [True, False])
@@ -648,6 +649,38 @@ def test_spend_rates_are_scoped_partial_and_never_mix_currencies(store, add_sour
     assert spend["applies"] is True
     assert spend["rates"] == {"USD": 2, "EUR": 2}
     assert spend["unpriced"][-1]["reason"]["code"] == "summary_lifecycle_unknown"
+
+
+def test_an_ssh_machine_costs_something_once_its_user_gave_a_price(store, add_source) -> None:
+    source = add_source(name="Rented", driver="ssh", kind="cloud")
+    box = {
+        "id": "box",
+        "source_id": source["id"],
+        "name": "gpu-box",
+        "state": "reported_running",
+        "metrics_scope": "host_visible",
+        "gpu_count": 2,
+        "gpu_allocated": 1,
+        "hourly_cost": None,
+        "currency": "USD",
+        "observed_at": now(),
+    }
+    store.save_snapshot(source["id"], {"instances": [box]})
+    assert store.dashboard()["summary"]["spend"]["applies"] is False
+    store.save_snapshot(
+        source["id"], {"instances": [{**box, "hourly_cost": 0.4, "currency": "EUR"}]}
+    )
+    data = store.dashboard()
+    spend = data["summary"]["spend"]
+    assert (spend["applies"], spend["rates"], spend["unpriced"]) == (True, {"EUR": 0.4}, [])
+    recorded = machine_history(data)["box"]
+    assert (recorded["rate"], recorded["currency"], recorded["gpus"]) == (0.4, "EUR", 1)
+    # Once it stops answering, the total names it instead of counting it on.
+    saved = store.source(source["id"])
+    store.save_source({**saved, "status": "error", "error": {"code": "ssh_failed"}})
+    spend = store.dashboard()["summary"]["spend"]
+    assert spend["rates"] == {}
+    assert [item["subject"]["id"] for item in spend["unpriced"]] == [source["id"]]
 
 
 @pytest.mark.parametrize(

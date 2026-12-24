@@ -26,7 +26,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.utils import is_body_allowed_for_status_code
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictBool, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -52,8 +52,15 @@ from .demo import delivery_status as demo_delivery_status
 from .demo import demo_chart_history
 from .demo import now as demo_now
 from .errors import SourceError, message
-from .events import CHANGE_TYPES, GAP_TYPES, TYPES, filter_events, group_events
-from .history import BREAKDOWNS, breakdown_history, chart_history, rollup_history
+from .events import (
+    CHANGE_TYPES,
+    GAP_TYPES,
+    STANDING_TYPES,
+    TYPES,
+    filter_events,
+    group_events,
+)
+from .history import BREAKDOWNS, add_unread, breakdown_history, chart_history, rollup_history
 from .records import (
     InstanceInput,
     SettingsInput,
@@ -62,8 +69,11 @@ from .records import (
     instance_id,
     instance_record,
     keep_instance_probe,
+    name_digest,
     slug,
     source_record,
+    unused_id,
+    wide_letters,
 )
 from .ssh_config import (
     install_config,
@@ -93,6 +103,10 @@ class AttentionInput(BaseModel):
 
 class ConfirmInput(BaseModel):
     confirm: bool
+
+
+class AccessTokenInput(BaseModel):
+    required: StrictBool
 
 
 class DiscoverInput(BaseModel):
@@ -219,6 +233,10 @@ def check_node(store: Store, source: dict[str, Any]) -> dict[str, Any] | None:
     return node
 
 
+def has_login(sources: list[dict[str, Any]], cluster_id: str, login: str) -> bool:
+    return any(s["cluster_id"] == cluster_id and s.get("username") == login for s in sources)
+
+
 def create_source(store: Store, body: SourceInput) -> dict[str, Any]:
     """Save a new source and record it; its first collection is due at once."""
     try:
@@ -226,11 +244,25 @@ def create_source(store: Store, body: SourceInput) -> dict[str, Any]:
     except ValueError as error:
         raise HTTPException(422, message(str(error))) from None
     cluster_id = source["cluster_id"]
-    if store.source(source["id"]):
+    sources = store.sources()
+    same = {other["name"] for other in sources if other["cluster_id"] == cluster_id}
+    if not body.cluster_id and same and wide_letters(body.name) not in map(wide_letters, same):
+        # Two names alike only in their digits: another cluster, not a login of that one.
+        cluster_id = f"{cluster_id[:30]}-{name_digest(body.name)}"
+        source = source_record(body.model_copy(update={"cluster_id": cluster_id}))
+    taken = {other["id"] for other in sources}
+    login = source["username"]
+    if login:
+        if has_login(sources, cluster_id, login):
+            raise HTTPException(409, message("source_exists"))
+        # A source keeps its id when its login is corrected; the old login can be added again.
+        base, number = source["id"], 2
+        while source["id"] in taken:
+            source["id"], number = f"{base}-{number}", number + 1
+    elif source["id"] in taken:
         raise HTTPException(409, message("source_exists"))
     if any(
-        other["cluster_id"] == cluster_id and other["driver"] != body.driver
-        for other in store.sources()
+        other["cluster_id"] == cluster_id and other["driver"] != body.driver for other in sources
     ):
         raise HTTPException(409, message("cluster_driver_mismatch"))
     validate_source(source, check_node(store, source))
@@ -262,11 +294,34 @@ def create_app(
         plugin_host.discover(data_dir) if plugins is None else plugins, runtime
     )
     collector = Collector(runtime, contexts=contexts)
-    token = auth.ensure_token(data_dir) if auth.enabled() else None
+    # The data directory's token, once it has been asked for.
+    token: str | None = None
     browser_token = secrets.token_urlsafe(32)
     session_nonce = secrets.token_hex(32)
     started = now()
     background: list[asyncio.Task[Any]] = []
+
+    def required_token() -> str | None:
+        """The token requests must carry now; None while none is asked for."""
+        nonlocal token
+        if not auth.required(data_dir):
+            return None
+        token = token or auth.ensure_token(data_dir)
+        return token
+
+    def refused(request: Request) -> bool:
+        # The path that is routed: request.url is rebuilt from the Host header.
+        path = request.scope["path"]
+        if not path.startswith("/api/") or path in ("/api/ping", auth.SESSION_PATH):
+            return False
+        asked = required_token()
+        return asked is not None and not any(
+            auth.matches(secret, request.headers.get(auth.HEADER))
+            for secret in (asked, browser_token)
+        )
+
+    # At the start, so that a misspelt setting stops it and the token is there to be read.
+    required_token()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -358,16 +413,8 @@ def create_app(
     async def local_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        path = request.url.path
-        if (
-            token is not None
-            and path.startswith("/api/")
-            and path not in ("/api/ping", auth.SESSION_PATH)
-            and not any(
-                auth.matches(secret, request.headers.get(auth.HEADER))
-                for secret in (token, browser_token)
-            )
-        ):
+        path = request.scope["path"]
+        if refused(request):
             return JSONResponse({"detail": message("token_required")}, 401)
         # The session endpoint checks its own callers: it must accept the launcher's form.
         if request.method not in ("GET", "HEAD", "OPTIONS") and path != auth.SESSION_PATH:
@@ -391,6 +438,10 @@ def create_app(
             # Checked once here rather than in every input model, plugins' included.
             if kind == "application/json" and not encodable(await request.body()):
                 return JSONResponse({"detail": message("text_invalid")}, 422)
+            # A body can be held back for as long as its sender likes: ask again, in case
+            # the token became required while it was on its way.
+            if refused(request):
+                return JSONResponse({"detail": message("token_required")}, 401)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -421,6 +472,8 @@ def create_app(
             if len(body) + len(chunk) > 4096:
                 return JSONResponse({"detail": message("token_invalid")}, 413)
             body.extend(chunk)
+        # Asked only now that the whole body is here.
+        asked = required_token()
         form = kind == "application/x-www-form-urlencoded"
         supplied: str | None = None
         proved = False
@@ -442,26 +495,26 @@ def create_app(
             supplied = value if isinstance(value, str) else None
             challenge = data.get("challenge") if isinstance(data, dict) else None
             if (
-                token is not None
+                asked is not None
                 and isinstance(challenge, str)
                 and 0 < len(challenge) <= 128
                 and data.get("nonce") == session_nonce
             ):
                 proved = auth.matches(
-                    auth.session_proof(token, f"{session_nonce}:{challenge}"), data.get("proof")
+                    auth.session_proof(asked, f"{session_nonce}:{challenge}"), data.get("proof")
                 )
             next_path = "/"
         else:
             return JSONResponse({"detail": message("token_invalid")}, 400)
         if (
-            token is not None
+            asked is not None
             and not proved
-            and not any(auth.matches(secret, supplied) for secret in (token, browser_token))
+            and not any(auth.matches(secret, supplied) for secret in (asked, browser_token))
         ):
             return JSONResponse({"detail": message("token_invalid")}, 401)
         if not form:
             return JSONResponse({"token": browser_token})
-        if token is None:
+        if asked is None:
             return RedirectResponse(next_path, 303)
         page = HTMLResponse(auth.handoff_page(browser_token, next_path))
         page.headers["Cache-Control"] = "no-store"
@@ -475,15 +528,16 @@ def create_app(
         """Liveness; with a challenge, this process's nonce and a proof for a launcher that
         knows the persistent token. With a session challenge, a proof for a page that holds
         this process's browser session token, before it sends that token."""
-        reply: dict[str, Any] = {"status": "ok", "token_required": token is not None}
+        asked = required_token()
+        reply: dict[str, Any] = {"status": "ok", "token_required": asked is not None}
         if challenge:
             reply["nonce"] = session_nonce
             # Without the token switched on, the data directory's token (read by `connect`)
             # still proves this is the service a launcher means to open.
-            secret = token if token is not None else auth.existing_token(data_dir)
+            secret = asked if asked is not None else auth.existing_token(data_dir)
             if secret is not None:
                 reply["proof"] = auth.server_proof(secret, f"{session_nonce}:{challenge}")
-        if session_challenge and token is not None:
+        if session_challenge and asked is not None:
             reply["session_proof"] = auth.browser_proof(browser_token, session_challenge)
         return reply
 
@@ -541,14 +595,15 @@ def create_app(
 
     @app.get("/api/history")
     async def history(
-        hours: int = Query(default=24, ge=1, le=720),
+        # Up to two months: a calendar month and the one before it.
+        hours: int = Query(default=24, ge=1, le=1512),
         demo: bool = False,
         rollup: bool = False,
         chart: bool = False,
         breakdown: bool = False,
         end: datetime | None = None,
     ) -> dict[str, Any]:
-        """Chart points, with optional raw-observation rollups (up to 30 days)."""
+        """Chart points, with optional raw-observation rollups."""
 
         def build(data: Store) -> dict[str, Any]:
             points = demo_history(hours) if demo else data.history(hours)
@@ -579,13 +634,13 @@ def create_app(
             observed = datetime.fromisoformat(points[-1]["at"]) if demo else datetime.now(UTC)
             if rollup:
                 result["rollups"] = (
-                    rollup_history(points, hours, end=observed)
+                    add_unread(rollup_history(points, hours, end=observed), demo_dashboard())
                     if demo
                     else data.history_rollups(hours, observed)
                 )
             if breakdown:
                 result["breakdowns"] = (
-                    breakdown_history(points, hours, end=observed)
+                    breakdown_history(points, hours, demo_dashboard(), end=observed)
                     if demo
                     else data.history_breakdowns(hours, observed)
                 )
@@ -603,7 +658,11 @@ def create_app(
         queued = False
         for source in sources:
             queued = collector.enqueue(source["id"]) or queued
-        return {"status": "queued" if queued else "running" if collector.pending else "idle"}
+        # A refresh of everything reads the machines entered by hand as well.
+        if not body.source_id:
+            queued = collector.probe_monitored(due=False) or queued
+        busy = collector.pending or collector.probes
+        return {"status": "queued" if queued else "running" if busy else "idle"}
 
     @app.get("/api/drivers")
     async def driver_list() -> list[dict[str, Any]]:
@@ -775,9 +834,22 @@ def create_app(
             for key in ("ssh_alias", "credential", "username", "options", "node")
         )
         enabled_changed = "enabled" in changes and changes["enabled"] != source["enabled"]
+        name, cluster_id = source["name"], source["cluster_id"]
+        if "username" in fields and has_login(store().sources(), cluster_id, changes["username"]):
+            raise HTTPException(409, message("source_exists"))
+        # Two connections of one name could not be told apart, in a list or in a question.
+        if "name" in fields and any(
+            other["name"].casefold() == changes["name"].casefold()
+            for other in store().sources()
+            if other["id"] != source_id and other["cluster_id"] != cluster_id
+        ):
+            raise HTTPException(409, message("name_taken", setting="name"))
         source.update(changes)
         validate_source(source, check_node(store(), source))
         source["next_due_at"] = now()
+        if "username" in fields:
+            # The scheduler's account and QOS access belong to a login.
+            source.update(account=None, qos=[])
         if connection_changed or enabled_changed:
             source.update(
                 status="ready" if source["enabled"] else "unconfigured",
@@ -795,6 +867,10 @@ def create_app(
                 cluster_state="unknown",
             )
         store().save_source(source)
+        # A cluster is named once: its other logins take the new name.
+        for other in store().sources():
+            if "name" in fields and other["cluster_id"] == cluster_id and other["name"] == name:
+                store().save_source({**other, "name": source["name"]})
         action = ("enabled" if source["enabled"] else "disabled") if enabled_changed else "edited"
         if fields:
             store().add_change(
@@ -887,9 +963,27 @@ def create_app(
         store().save_node(current)
         return current
 
+    async def forget_key(source: dict[str, Any]) -> None:
+        """Only an entry that ComputeDeck made here and that nothing else names."""
+        reference = source.get("credential") or ""
+        node = store().node(source["node"]) if source.get("node") else None
+        if (
+            not reference.startswith(credentials.KEPT)
+            or (node and routes.mode(node) == "collect")
+            or store().credential_shared(reference, source["id"])
+        ):
+            raise HTTPException(409, message("key_not_deleted"))
+        try:
+            await asyncio.to_thread(credentials.forget, reference)
+        except SourceError as error:
+            raise HTTPException(503, error.message()) from None
+
     @app.delete("/api/sources/{source_id}")
-    async def delete_source(source_id: str) -> dict[str, bool]:
+    async def delete_source(source_id: str, delete_key: bool = False) -> dict[str, bool]:
         source = store().source(source_id)
+        # The key goes first: where it cannot, the connection stays, to be tried again.
+        if source and delete_key:
+            await forget_key(source)
         if not store().delete_source(source_id):
             raise HTTPException(404, message("source_not_found"))
         store().add_change(
@@ -913,6 +1007,13 @@ def create_app(
             raise HTTPException(422, message(str(error))) from None
         if existing and existing["id"] != instance["id"]:
             raise HTTPException(400, message("instance_identity_fixed"))
+        # A key path the SSH config cannot hold is said at the key's own field.
+        if instance.get("identity_file") and not instance.get("existing_alias"):
+            try:
+                quote_path(instance["identity_file"])
+            except ValueError as error:
+                detail = message("invalid_field", field="identity_file", problem="value_error")
+                raise HTTPException(422, detail) from error
         try:
             render_config([instance])
         except ValueError as error:
@@ -930,11 +1031,14 @@ def create_app(
 
     @app.post("/api/instances", status_code=201)
     async def add_instance(body: InstanceInput) -> dict[str, Any]:
+        taken = {row["id"] for row in store().manual_instances()}
         try:
+            if not body.external_id:
+                body = body.model_copy(update={"external_id": unused_id(body, taken)})
             key = instance_id(body)
         except ValueError as error:
             raise HTTPException(422, message(str(error))) from None
-        if any(row["id"] == key for row in store().manual_instances()):
+        if key in taken:
             raise HTTPException(409, message("instance_exists"))
         instance = save_manual(body)
         store().add_change(
@@ -949,6 +1053,8 @@ def create_app(
     @app.put("/api/instances/{instance_id}")
     async def update_instance(instance_id: str, body: InstanceInput) -> dict[str, Any]:
         current = manual(instance_id)
+        if not body.external_id:
+            body = body.model_copy(update={"external_id": current["external_id"]})
         instance = save_manual(body, current)
         fields = [key for key in body.model_dump() if instance.get(key) != current.get(key)]
         if fields:
@@ -1018,6 +1124,33 @@ def create_app(
             raise HTTPException(422, message("ssh_install_failed", detail=str(error))) from error
         return ssh_state()
 
+    @app.post("/api/credentials", status_code=201)
+    async def keep_credential(request: Request) -> dict[str, str]:
+        """Write-only: a pasted secret goes to the OS keychain, and its reference comes back."""
+        # Read by hand, because a validation error would send the secret back.
+        try:
+            body = await request.json()
+            secret, name = body["value"].strip(), str(body["name"])
+            kind = body.get("kind", "key")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise HTTPException(422, message("secret_invalid")) from None
+        # A password may hold spaces; a key or a web address never does.
+        if kind != "password" and (" " in secret or not secret.isprintable()):
+            raise HTTPException(
+                422, message("address_spaced" if kind == "address" else "key_spaced")
+            )
+        if not 0 < len(secret) <= 4096 or not secret.isprintable():
+            raise HTTPException(422, message("secret_invalid"))
+        try:
+            label = slug(name)
+        except ValueError:
+            label = "secret"
+        try:
+            reference = await asyncio.to_thread(credentials.keep, secret, label)
+        except SourceError as error:
+            raise HTTPException(503, error.message()) from None
+        return {"reference": reference}
+
     @app.get("/api/settings")
     async def settings() -> dict[str, Any]:
         return {**store().settings(), "language_set": store().language_set()}
@@ -1025,6 +1158,32 @@ def create_app(
     @app.put("/api/settings")
     async def save_settings(body: SettingsInput) -> dict[str, Any]:
         return store().save_settings(body.model_dump(exclude_unset=True))
+
+    @app.put("/api/access-token")
+    async def set_access_token(body: AccessTokenInput, request: Request) -> dict[str, Any]:
+        """The switch in Settings. The answer that turns the requirement on carries this
+        page's new session, so that the page that asked for it is not locked out."""
+        nonlocal token, browser_token
+        # Nothing is awaited below: the check, the change and the answer are one step.
+        if refused(request):
+            raise HTTPException(401, message("token_required"))
+        if auth.from_environment() is not None:
+            raise HTTPException(409, message("token_fixed"))
+        was = auth.required(data_dir)
+        if body.required and not was:
+            # Read again: the file may have been replaced since it was last asked for.
+            token = auth.ensure_token(data_dir)
+            auth.require(data_dir, True)
+            # Every earlier session ends: while the token was off, anyone could get one.
+            browser_token = secrets.token_urlsafe(32)
+        elif was and not body.required:
+            auth.require(data_dir, False)
+        if body.required != was:
+            action = "on" if body.required else "off"
+            store().add_change("change.token", "token", "token", action, [])
+        if body.required:
+            return {"required": True, "token": browser_token}
+        return {"required": False}
 
     @app.get("/api/health")
     async def health(since: str | None = None) -> Response:
@@ -1037,6 +1196,9 @@ def create_app(
             "server_name": store().settings()["server_name"],
             "started_at": started,
             "database_path": str(store().path),
+            "access_token": auth.required(data_dir),
+            # Set where the service starts: the switch shows it and cannot change it.
+            "access_token_fixed": auth.from_environment() is not None,
             "polling": polling,
             "ssh_installed": ssh_installed(),
             "source_count": len(sources),
@@ -1136,6 +1298,7 @@ def create_app(
         range: Literal["24h", "7d", "30d"] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        overlap: bool = False,
         q: str | None = Query(default=None, max_length=64),
     ) -> list[dict[str, Any]]:
         def with_delivery(
@@ -1146,7 +1309,8 @@ def create_app(
             return demo_delivery_status(rows) if data is None else delivery_status(data, rows)
 
         include_changes = include == "changes"
-        if type and any(kind not in (*TYPES, *GAP_TYPES, *CHANGE_TYPES) for kind in type):
+        known = (*TYPES, *GAP_TYPES, *CHANGE_TYPES, *STANDING_TYPES)
+        if type and any(kind not in known for kind in type):
             raise HTTPException(422, message("event_type_unknown"))
         if id is not None:
             rows = demo_events() if demo else store().events(id - 1, 1)
@@ -1185,6 +1349,7 @@ def create_app(
             until=until.isoformat() if until else None,
             q=q,
             include_changes=include_changes,
+            overlap=overlap,
         )
         if demo:
             rows = filter_events(

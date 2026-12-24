@@ -422,6 +422,8 @@ class Collector:
         source = self.store.source(instance.get("source_id") or "")
         node = self.store.node(source.get("node") or "") if source else None
         jump = routes.jump_alias(node)
+        if source and source["driver"] == "ssh":
+            instance = {**instance, "login": source["username"]}
         if node is None or jump is None:
             return await probe_instance(instance)
         try:
@@ -479,15 +481,26 @@ class Collector:
         for source in self.store.sources():
             if source["enabled"] and _due(source):
                 self.enqueue(source["id"])
+        self.probe_monitored()
+
+    def probe_monitored(self, *, due: bool = True) -> bool:
+        """Start a check of each machine with automatic reading that is due one, or of every
+        one when the reader asks. True if any was started."""
+        started = False
         for instance in self.store.manual_instances():
-            if instance.get("monitoring") and instance["id"] not in self.probes:
-                attempted = instance.get("last_probe_attempt")
-                # An attempt in the future was made before the clock was set back.
-                if (
-                    not attempted
-                    or abs(datetime.now(UTC) - datetime.fromisoformat(attempted)) >= PROBE_INTERVAL
-                ):
-                    self.spawn(self._auto_probe(instance["id"]))
+            if not instance.get("monitoring") or instance["id"] in self.probes:
+                continue
+            attempted = instance.get("last_probe_attempt")
+            # An attempt in the future was made before the clock was set back.
+            if (
+                due
+                and attempted
+                and abs(datetime.now(UTC) - datetime.fromisoformat(attempted)) < PROBE_INTERVAL
+            ):
+                continue
+            self.spawn(self._auto_probe(instance["id"]))
+            started = True
+        return started
 
     def _heartbeat(self) -> None:
         self.store.record_heartbeat(now())

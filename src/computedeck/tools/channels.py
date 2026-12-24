@@ -9,6 +9,7 @@ import asyncio
 import html
 import ipaddress
 import os
+import re
 import shutil
 import smtplib
 import socket
@@ -28,6 +29,7 @@ import httpx
 from .. import credentials
 from ..errors import SourceError
 from ..plugins import SettingField, Text
+from ..toolbox import SettingsError
 
 
 @dataclass(frozen=True)
@@ -188,19 +190,22 @@ EMAIL_FIELDS = (
     SettingField(key="username", label={"en": "Login", "zh-CN": "登录名"}),
     SettingField(
         key="password",
-        label={"en": "Password reference", "zh-CN": "密码引用"},
+        label={"en": "Password", "zh-CN": "密码"},
         kind="credential",
         placeholder="env:SMTP_PASSWORD",
         hint={
-            "en": "Where to read the password, e.g. env:SMTP_PASSWORD or "
-            "keychain:computedeck/smtp.",
-            "zh-CN": "填写读取密码的位置，例如 env:SMTP_PASSWORD 或 keychain:computedeck/smtp。",
+            "en": "Many mail services need an app password, not your usual one.",
+            "zh-CN": "很多邮箱要填授权码，而不是登录密码。",
         },
     ),
     SettingField(
         key="sender",
         label={"en": "From", "zh-CN": "发件人"},
-        placeholder="computedeck@example.com",
+        placeholder="alice@example.com",
+        hint={
+            "en": "The address the messages are sent from. It can be your own.",
+            "zh-CN": "用哪个邮箱发送，可以是你自己的。",
+        },
         required=True,
     ),
     SettingField(
@@ -218,16 +223,19 @@ def _addresses(value: str) -> list[str]:
 
 
 def _validate_email(config: dict[str, Any]) -> None:
-    for address in [config.get("sender") or "", *_addresses(config.get("recipients") or "")]:
-        if "@" not in address or any(char in address for char in "\r\n<>"):
-            raise ValueError("email_address_invalid")
-    if not _addresses(config.get("recipients") or ""):
-        raise ValueError("email_address_invalid")
+    if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?", config.get("host") or ""):
+        raise SettingsError("smtp_host_invalid", setting="host")
+    recipients = _addresses(config.get("recipients") or "")
+    fields = [("sender", config.get("sender") or "")]
+    fields += [("recipients", address) for address in recipients or [""]]
+    for setting, address in fields:
+        if not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address):
+            raise SettingsError("email_address_invalid", setting=setting)
     port = config.get("port")
     if port is not None and not (
         isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536
     ):
-        raise ValueError("setting_invalid")
+        raise SettingsError("setting_invalid", setting="port")
 
 
 def email_port(config: dict[str, Any]) -> Any:
@@ -335,16 +343,10 @@ WEBHOOK_FORMATS = ["json", "slack", "discord", "feishu", "dingtalk", "wecom"]
 WEBHOOK_FIELDS = (
     SettingField(
         key="url",
-        label={"en": "Webhook URL reference", "zh-CN": "Webhook 地址引用"},
+        label={"en": "Webhook address", "zh-CN": "Webhook 地址"},
         kind="credential",
         placeholder="env:TEAM_WEBHOOK_URL",
         required=True,
-        hint={
-            "en": "Webhook URLs usually contain a secret, so give where to read it: "
-            "env:NAME or keychain:service/account.",
-            "zh-CN": "Webhook 地址通常含有密钥，因此填写读取位置："
-            "env:变量名 或 keychain:服务/账户。",
-        },
     ),
     SettingField(
         key="format",
@@ -363,6 +365,9 @@ WEBHOOK_FIELDS = (
 
 def webhook_payload(kind: str, message: Message) -> dict[str, Any]:
     text = f"{message.subject}\n\n{message.body}"
+    # Their group bots can be set to accept only messages with a keyword; this one passes.
+    if kind in ("feishu", "dingtalk") and "ComputeDeck" not in text:
+        text = f"ComputeDeck · {text}"
     if kind == "slack":
         return {"text": text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}
     if kind == "discord":
@@ -388,6 +393,10 @@ def _safe_url(url: str) -> str:
     return url
 
 
+# Where a service that answers 200 puts its refusal.
+_REFUSALS = {"feishu": "code", "dingtalk": "errcode", "wecom": "errcode"}
+
+
 async def send_webhook(config: dict[str, Any], message: Message) -> None:
     url = _safe_url(await secret(config["url"]))
     try:
@@ -400,6 +409,13 @@ async def send_webhook(config: dict[str, Any], message: Message) -> None:
     if response.status_code >= 300:
         # The body may echo the URL token; report the status only.
         raise SourceError("http_status", status=response.status_code)
+    if field := _REFUSALS.get(config.get("format") or ""):
+        try:
+            code = response.json().get(field)
+        except (ValueError, AttributeError):
+            return
+        if code:
+            raise SourceError("send_failed", f"error {code}")
 
 
 register(
@@ -414,7 +430,7 @@ register(
 register(
     ChannelKind(
         kind="email",
-        label={"en": "Email (SMTP)", "zh-CN": "邮件（SMTP）"},
+        label={"en": "Email", "zh-CN": "邮件"},
         fields=EMAIL_FIELDS,
         send=send_email,
         validate=_validate_email,

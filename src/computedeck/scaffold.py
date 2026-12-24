@@ -94,7 +94,7 @@ plugin = Plugin(
     description={{"en": "Describe what this tool does.", "zh-CN": "说明这个工具做什么。"}},
     # Say plainly what switching it on lets it do; people read this before they do.
     permissions=(
-        {{"en": "prints failed jobs to the service log", "zh-CN": "把失败的作业写到服务日志"}},
+        {{"en": "prints failed jobs to the service log", "zh-CN": "把失败的任务写到服务日志"}},
     ),
     settings=(
         SettingField(key="greeting", label={{"en": "Greeting", "zh-CN": "问候语"}}, default="hello"),
@@ -124,7 +124,7 @@ class ExampleDriver:
         }},
         fields=[ssh_alias_field()],
         checks=[
-            DriverCheck(capability="jobs", command="jobs", label={{"en": "Jobs", "zh-CN": "作业"}})
+            DriverCheck(capability="jobs", command="jobs", label={{"en": "Jobs", "zh-CN": "任务"}})
         ],
         beta=True,
     )

@@ -247,6 +247,9 @@ def test_rows_without_an_id_are_unexpected(bad: Any) -> None:
         ({"region": "us-east-1", "profile": "-x"}, "invalid_option", "profile"),
         ({"region": "us-east-1", "profile": "two words"}, "invalid_option", "profile"),
         ({"region": "us-east-1", "ssh_user": "-oProxyCommand"}, "invalid_option", "ssh_user"),
+        ({"region": "us-east-1", "prices": "g5.xlarge"}, "invalid_option", "prices"),
+        ({"region": "us-east-1", "prices": "g5.xlarge=-1"}, "invalid_option", "prices"),
+        ({"region": "us-east-1", "prices": "g5.xlarge=1.5,"}, "invalid_option", "prices"),
     ],
 )
 def test_validate_rejects_missing_or_unsafe_options(
@@ -270,12 +273,29 @@ def test_validate_accepts_region_profile_and_user() -> None:
     assert instance["username"] == "ubuntu"
 
 
+def test_a_price_is_the_one_the_user_gave_for_the_instance_type() -> None:
+    options = {"region": "us-east-1", "prices": "g5.xlarge = 1.25，p4d.24xlarge=30"}
+    source = {**SOURCE, "options": options}
+    aws_ec2.AWSEC2Driver().validate(source)
+    rows = reservations(ec2(), ec2(InstanceId="i-0000000000000000a", InstanceType="g4dn.xlarge"))
+    known = {**types(), "g4dn.xlarge": (1, "NVIDIA T4")}
+    priced, other = aws_ec2.parse_instances(rows, known, source)
+    assert (priced["hourly_cost"], priced["currency"], priced["price_origin"]) == (
+        1.25,
+        "USD",
+        "user",
+    )
+    assert priced["instance_type"] == "g5.xlarge"
+    # A type without a price is unknown, not free, and nothing says it is the user's.
+    assert other["hourly_cost"] is None and "price_origin" not in other
+
+
 def test_driver_description() -> None:
     info = aws_ec2.AWSEC2Driver.info
     assert aws_ec2.AWSEC2Driver.name == "aws-ec2"
     assert aws_ec2.AWSEC2Driver.kind == "cloud"
-    assert [field.key for field in info.fields] == ["region", "profile", "ssh_user"]
-    assert [field.required for field in info.fields] == [True, False, False]
+    assert [field.key for field in info.fields] == ["region", "profile", "ssh_user", "prices"]
+    assert [field.required for field in info.fields] == [True, False, False, False]
     assert [check.command for check in info.checks] == [
         "describe-instances",
         "describe-instance-types",

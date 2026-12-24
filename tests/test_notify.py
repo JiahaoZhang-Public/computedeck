@@ -7,9 +7,12 @@ import socket
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -110,6 +113,7 @@ def test_channel_settings_are_checked_and_secrets_stay_references() -> None:
     assert check("email", **email)["port"] == 587
     for bad, code in [
         ({**email, "recipients": "not-an-address"}, "email_address_invalid"),
+        ({**email, "recipients": "a@example.orgb@example.org"}, "email_address_invalid"),
         ({**email, "password": "hunter2"}, "setting_invalid"),
         ({**email, "security": "tls9"}, "setting_invalid"),
         ({**email, "extra": "x"}, "setting_unknown"),
@@ -117,6 +121,17 @@ def test_channel_settings_are_checked_and_secrets_stay_references() -> None:
     ]:
         with pytest.raises(ValueError, match=code):
             check("email", **bad)
+    # Each refusal names its field, so the form can say it there.
+    for bad, setting in [
+        ({**email, "recipients": "not-an-address"}, "recipients"),
+        ({**email, "sender": ""}, "sender"),
+        ({**email, "port": 0}, "port"),
+        ({**email, "security": "tls9"}, "security"),
+        ({"host": "smtp.example.com"}, "sender"),
+    ]:
+        with pytest.raises(notify.SettingsError) as refused:
+            check("email", **bad)
+        assert refused.value.params["setting"] == setting
     assert check("webhook", url="env:TEAM_HOOK", format="feishu")["format"] == "feishu"
     with pytest.raises(ValueError, match="setting_invalid"):
         check("webhook", url="https://hooks.example.com/secret-token")
@@ -129,7 +144,7 @@ def test_webhook_payloads_and_addresses() -> None:
     assert channels.webhook_payload("slack", mail) == {"text": "S\n\nB"}
     assert channels.webhook_payload("feishu", mail) == {
         "msg_type": "text",
-        "content": {"text": "S\n\nB"},
+        "content": {"text": "ComputeDeck · S\n\nB"},
     }
     assert channels.webhook_payload("json", mail) == {
         "subject": "S",
@@ -153,10 +168,35 @@ async def test_webhook_sends_and_reports_status_only(monkeypatch: pytest.MonkeyP
     mock_http(monkeypatch, handler)
     config = {"url": "env:TEAM_HOOK", "format": "dingtalk"}
     await channels.send_webhook(config, Message(subject="S", body="B"))
-    assert seen[0] == {"msgtype": "text", "text": {"content": "S\n\nB"}}
+    assert seen[0] == {"msgtype": "text", "text": {"content": "ComputeDeck · S\n\nB"}}
     with pytest.raises(SourceError) as error:
         await channels.send_webhook(config, Message(subject="S", body="B"))
     assert error.value.message() == {"code": "http_status", "status": 403}
+
+
+@pytest.mark.parametrize(
+    ("kind", "reply", "refused"),
+    [
+        ("feishu", {"code": 19021, "msg": "sign match fail"}, "error 19021"),
+        ("dingtalk", {"errcode": 310000, "errmsg": "keywords not in content"}, "error 310000"),
+        ("wecom", {"errcode": 93000}, "error 93000"),
+        ("feishu", {"code": 0}, None),
+        ("wecom", {"errcode": 0}, None),
+        ("slack", "ok", None),
+    ],
+)
+async def test_a_chat_service_that_refuses_with_200_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, kind: str, reply: Any, refused: str | None
+) -> None:
+    monkeypatch.setenv("TEAM_HOOK", "https://hooks.example.com/T0K3N")
+    mock_http(monkeypatch, lambda request: httpx.Response(200, json=reply))
+    send = channels.send_webhook({"url": "env:TEAM_HOOK", "format": kind}, Message("S", "B"))
+    if refused is None:
+        await send
+        return
+    with pytest.raises(SourceError) as error:
+        await send
+    assert error.value.message() == {"code": "send_failed", "detail": refused}
 
 
 async def test_email_uses_starttls_and_the_referenced_password(
@@ -1209,7 +1249,8 @@ async def test_unknown_departure_message_uses_reconciled_fields(
         mail, _ = await notify.compose(store, {}, {}, row)
         assert f"{state_label}FAILED" in mail.body
         assert f"{exit_label}1:0" in mail.body
-        assert f"{end_label}{end}" in mail.body
+        # For a person to read, on this computer's clock.
+        assert f"{end_label}{notify.moment(end)}" in mail.body
 
 
 @pytest.mark.parametrize("kind", ["job.started", "job.ended", "job.failed"])
@@ -1222,6 +1263,15 @@ def test_legacy_notification_facts_keep_job_fields(kind: str) -> None:
     assert values["end"] == "Unknown"
 
 
+def test_times_in_messages_are_written_for_a_person() -> None:
+    local = datetime(2026, 1, 1, 12, 0, 5, 574363, tzinfo=UTC).astimezone()
+    assert notify.moment("2026-01-01T12:00:05.574363+00:00") == local.strftime("%Y-%m-%d %H:%M")
+    # A cluster's own clock, without a zone, and words that are no time stay as they are.
+    assert notify.moment("2026-01-01T12:00:05") == "2026-01-01 12:00"
+    assert notify.moment("Unknown") == "Unknown"
+    assert notify.moment(None) is None
+
+
 def test_finished_notification_facts_prefer_reconciled_fields() -> None:
     row = event("job.finished", state="RUNNING", exit_code="0:0", end="Unknown")
     row["data"].update(
@@ -1230,7 +1280,7 @@ def test_finished_notification_facts_prefer_reconciled_fields() -> None:
     values = notify.facts(row)
     assert values["state"] == "FAILED"
     assert values["exit_code"] == "1:0"
-    assert values["end"] == "2026-01-01T12:00:00+00:00"
+    assert values["end"] == notify.moment("2026-01-01T12:00:00+00:00")
     sample = notify.facts(notify.sample_event())
     assert sample["state"] == "FAILED"
     assert sample["exit_code"] == "1:0"
@@ -1438,10 +1488,10 @@ async def test_digest_reads_only_leader_log_and_passes_siblings_to_agent(
     assert sent[0].subject == "Custom train-sweep"
     body = sent[0].body
     window, tail, notice, heading = (
-        ("采集窗口", "另有 2 个事件", "已达到通知上限", "--- 作业日志最后几行 ---")
+        ("ComputeDeck 没有刷新", "另有 2 个事件", "已达到通知上限", "--- 任务日志最后几行 ---")
         if language == "zh-CN"
         else (
-            "Collection window",
+            "ComputeDeck did not read",
             "and 2 more",
             "Limit reached",
             "--- Last lines of the job log ---",
@@ -1613,7 +1663,8 @@ async def test_chinese_digest_punctuation_and_observation_window(store: Store) -
     row["digest"] = digest_events(3)[:3]
     row["digest"][-1]["data"]["job"]["name"] = "eval-b"
     mail, _ = await notify.compose(store, {}, {}, row)
-    assert "采集窗口：2026-01-01 08:10:00+00:00 至 2026-01-01 11:20:00+00:00" in mail.body
+    since, seen = (notify.moment(row["data"][key]) for key in ("since", "observed_at"))
+    assert f"发生在 {since} 至 {seen} 之间" in mail.body
     tail = notify.digest_tail(row, "zh-CN")
     assert "（失败；100_failed_0，100_failed_1）" in tail and "；eval-b" in tail
     assert "cluster-a:" not in tail
@@ -1823,10 +1874,12 @@ def list_jobs(store: Store, *jobs: dict[str, Any], waiting: Any = ()) -> None:
     store.save_snapshot("cluster-a-alice", {"jobs": list(jobs), "lifecycle_pending": [*waiting]})
 
 
-def ended(store: Store, job: dict[str, Any], outcome: str = "completed") -> dict[str, Any]:
+def ended(
+    store: Store, job: dict[str, Any], outcome: str = "completed", kind: str = "job.finished"
+) -> dict[str, Any]:
     row = {
-        "key": f"job.finished:{job['id']}",
-        "type": "job.finished",
+        "key": f"{kind}:{job['id']}",
+        "type": kind,
         "at": "2026-01-01T00:00:00+00:00",
         "source_id": "cluster-a-alice",
         "data": {
@@ -1874,6 +1927,24 @@ async def test_a_watched_job_sends_one_message_and_the_watch_is_gone(
     assert notifier.watches() == []
 
 
+async def test_a_queued_job_that_is_watched_tells_its_start_and_its_end(
+    notifier: notify.Notifier, store: Store, shown: list[Message]
+) -> None:
+    job = watched_job()
+    watch_rule(store, job["id"])
+    (rule,) = notifier.watches()
+    notify._save(store, "notify_rules", {**rule, "events": ["job.started", "job.finished"]})
+    list_jobs(store, job)
+    await notifier.on_event(ended(store, job, kind="job.started"))
+    # It has started: what is left to tell is how it ends.
+    assert [row["events"] for row in notifier.watches()] == [["job.finished"]]
+    list_jobs(store)
+    await notifier.on_event(ended(store, job))
+    subjects = [message.subject for message in shown]
+    assert subjects == ["train started on Cluster A", "train: completed on Cluster A"]
+    assert notifier.watches() == []
+
+
 async def test_a_watched_array_waits_for_its_last_element(
     notifier: notify.Notifier, store: Store, shown: list[Message]
 ) -> None:
@@ -1905,6 +1976,14 @@ async def test_messages_link_to_the_job_when_the_address_is_known(
     assert f"https://deck.example.com/#/activity?event={row['id']}" in shown[0].body
 
 
+def test_a_message_about_a_connection_opens_that_connection() -> None:
+    event = {"id": 7, "type": "source.failed", "source_id": "cluster-a:alice", "data": {}}
+    address = {"web_address": "https://deck.example.com"}
+    assert notify.event_link(address, event) == (
+        "https://deck.example.com/#/sources?source=cluster-a%3Aalice"
+    )
+
+
 @pytest.mark.parametrize(
     "address",
     ["deck.example.com", "ftp://a.example.com", "https://u:p@a.example.com", "https://a.b/?x=1"],
@@ -1932,12 +2011,11 @@ def test_api_watches_a_listed_job_on_this_computer(tmp_path: Path, shown: list[M
             )
         row = post("/watches", body).json()
         assert (row["name"], row["job"], row["channels"]) == ("train", "cluster-a:41", ["desktop"])
-        # The first one is shown at once; asking twice keeps one watch and shows nothing more.
-        assert [message.subject for message in shown] == ["ComputeDeck test"]
+        # Asking sends nothing (a test is sent only on request) and asking twice keeps one.
         assert post("/watches", body).json() == row
-        assert len(shown) == 1
+        assert shown == []
         state = client.get(base + "/watches").json()
-        assert state["watches"] == [row]
+        assert (state["watches"], state["failing"]) == ([row], [])
         assert [channel["kind"] for channel in state["channels"]] == ["desktop"]
         assert client.get(base).json()["rules"] == []
         assert post("/watches", {**body, "channels": ["nowhere"]}).status_code == 422
@@ -1946,6 +2024,27 @@ def test_api_watches_a_listed_job_on_this_computer(tmp_path: Path, shown: list[M
         stopped = client.request("DELETE", f"{base}/watches/{row['id']}", json={}, headers=HEADERS)
         assert stopped.status_code == 200
         assert client.get(base + "/watches").json()["watches"] == []
+
+
+@pytest.mark.parametrize(
+    ("job", "state", "starts"),
+    [("41", "PENDING", True), ("41", "RUNNING", False), ("41_3", "PENDING", False)],
+)
+def test_api_watches_the_start_of_one_queued_job(
+    tmp_path: Path,
+    shown: list[Message],
+    monkeypatch: pytest.MonkeyPatch,
+    job: str,
+    state: str,
+    starts: bool,
+) -> None:
+    monkeypatch.setattr(notify.watches, "live", lambda *args: [watched_job(job, state)])
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        body = {"source_id": "cluster-a-alice", "job": "cluster-a:41"}
+        row = client.post("/api/plugins/notify/watches", json=body, headers=HEADERS).json()
+        assert row["starts"] is starts
 
 
 def test_without_a_desktop_a_channel_must_be_named(
@@ -2035,8 +2134,8 @@ def test_api_a_rule_for_this_computer_needs_no_channel_first(
         client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
         rule = {"name": "Failed jobs", "channels": ["desktop"]}
         assert client.post(base + "/rules", json=rule, headers=HEADERS).status_code == 201
-        # The notification shown at once tells the user whether the system lets them through.
-        assert [message.subject for message in shown] == ["ComputeDeck test"]
+        # Nothing goes out until a job fails or the user asks for a test.
+        assert shown == []
         state = client.get(base).json()
         assert [row["name"] for row in state["rules"]] == ["Failed jobs"]
         assert [channel["id"] for channel in state["channels"]] == ["desktop"]
@@ -2054,3 +2153,645 @@ def test_api_example_data_never_shows_the_real_rules(tmp_path: Path, shown: list
         assert example.keys() == real.keys()
         assert example["rules"][0].keys() >= notify.RuleInput.model_fields.keys()
         assert example["watches"] and example["log"]
+        # The example has a paid machine sitting idle, and is told of it on this computer.
+        [idle] = [row for row in example["rules"] if row["events"] == ["machine.idle"]]
+        assert idle["enabled"] and idle["channels"] == ["desktop"]
+
+
+def test_a_rule_can_name_this_computer_without_sending_to_it(
+    tmp_path: Path, shown: list[Message]
+) -> None:
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    base = "/api/plugins/notify"
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        body = {"name": "PC", "kind": "desktop", "config": {}}
+        first = client.post(base + "/channels", json=body, headers=HEADERS).json()
+        assert first["id"] == "desktop"
+        client.request("DELETE", base + "/channels/desktop", json={}, headers=HEADERS)
+        rule = {"name": "Failed jobs", "channels": ["desktop"]}
+        created = client.post(base + "/rules", json=rule, headers=HEADERS).json()
+        client.request("DELETE", base + "/channels/desktop?detach=true", json={}, headers=HEADERS)
+        assert client.get(base).json()["rules"] == []
+        other = client.post(
+            base + "/channels",
+            json={"name": "Chat", "kind": "webhook", "config": {"url": "env:TEAM_HOOK"}},
+            headers=HEADERS,
+        ).json()
+        created = client.post(
+            base + "/rules", json={**rule, "channels": [other["id"]]}, headers=HEADERS
+        ).json()
+        both = {**rule, "channels": [other["id"], "desktop"]}
+        updated = client.put(f"{base}/rules/{created['id']}", json=both, headers=HEADERS)
+        assert updated.status_code == 200
+        assert [item["id"] for item in client.get(base).json()["channels"]] == [
+            other["id"],
+            "desktop",
+        ]
+        assert shown == []
+
+
+def test_removing_a_channel_takes_it_out_of_rules(tmp_path: Path) -> None:
+    app = api.create_app(tmp_path, polling=False, plugins=[notify.plugin])
+    base = "/api/plugins/notify"
+    with TestClient(app) as client:
+        client.put("/api/toolbox/notify", json={"enabled": True}, headers=HEADERS)
+        ids = [
+            client.post(
+                base + "/channels",
+                json={"name": name, "kind": "webhook", "config": {"url": "env:TEAM_HOOK"}},
+                headers=HEADERS,
+            ).json()["id"]
+            for name in ("One", "Two")
+        ]
+        for name, channels_ in (("Both", ids), ("Only", ids[:1])):
+            rule = {"name": name, "channels": channels_}
+            client.post(base + "/rules", json=rule, headers=HEADERS)
+        url = f"{base}/channels/{ids[0]}"
+        assert client.request("DELETE", url, json={}, headers=HEADERS).status_code == 409
+        removed = client.request("DELETE", url + "?detach=true", json={}, headers=HEADERS)
+        assert removed.status_code == 200
+        state = client.get(base).json()
+        assert [item["id"] for item in state["channels"]] == ids[1:]
+        assert [(rule["name"], rule["channels"]) for rule in state["rules"]] == [("Both", ids[1:])]
+
+
+async def test_the_log_says_what_each_message_is_about(
+    monkeypatch: pytest.MonkeyPatch, notifier: notify.Notifier, store: Store
+) -> None:
+    add_channel(store)
+
+    async def send(config: dict[str, Any], mail: Message) -> None:
+        pass
+
+    use_sender(monkeypatch, send)
+    add_rule(store, "plain", "team")
+    add_rule(store, "own", "team", subject="Look at {job}")
+    await notifier.on_event(event())
+    logged = {row["rule"]: row for row in notify._recent_log(store)}
+    assert logged["plain"]["about"] == {
+        "type": "job.failed",
+        "job": "llm-sft / eval",
+        "cluster": "Cluster A",
+    }
+    assert "about" not in logged["own"]
+    many = {**event("job.finished", array_id="100"), "digest": [event(array_id="100")]}
+    many["data"]["outcome"] = many["digest"][0]["data"]["outcome"] = "failed"
+    assert notify.about({}, many)["tasks"] == 2
+    many["digest"][0]["data"]["outcome"] = "completed"
+    assert "tasks" not in notify.about({}, many)
+
+
+# ---- Idle machines and clusters that are down ----
+
+LOOKED = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+def machine(low: str = "low", reason: str | None = None, **changes: Any) -> dict[str, Any]:
+    """A hand-added machine as the dashboard lists it, at €0.40 an hour."""
+    usage = {
+        "state": low,
+        "reason": reason,
+        "since": "2026-01-01T11:00:00+00:00",
+        "covered_minutes": 60,
+        "samples": 7,
+        "origin": "probe",
+    }
+    return {
+        "id": "manual:dev-box",
+        "source_id": "manual",
+        "manual": True,
+        "monitoring": True,
+        "name": "dev-box",
+        "platform": "Example cloud",
+        "hourly_cost": 0.4,
+        "currency": "EUR",
+        "low_use": usage,
+        **changes,
+    }
+
+
+def login(cluster_state: str = "available", **changes: Any) -> dict[str, Any]:
+    return {
+        "id": "cluster-d-alice",
+        "name": "Cluster D",
+        "cluster_id": "cluster-d",
+        "username": "alice",
+        "driver": "slurm",
+        "enabled": True,
+        "status": "ready",
+        "error": None,
+        "stale": False,
+        "last_success": LOOKED.isoformat(),
+        "interval_minutes": 10,
+        "capabilities": ["nodes"],
+        "cluster_state": cluster_state,
+        **changes,
+    }
+
+
+def look(told: dict[str, bool], *instances: Any, sources: Any = ()) -> list[str]:
+    """One look at these machines and logins: what it would tell."""
+    dashboard = {"sources": list(sources), "instances": list(instances)}
+    found = {
+        **notify.machines_idle(dashboard, LOOKED),
+        **notify.machines_long(dashboard, LOOKED),
+        **notify.clusters_down(dashboard, LOOKED),
+    }
+    events, changed = notify.began(told, found)
+    told.update(changed)
+    return [event["type"] for event in events]
+
+
+def test_an_idle_machine_is_told_once_when_it_begins_and_again_after_it_ended() -> None:
+    told: dict[str, bool] = {}
+    # A new machine: a few readings are not yet an idle hour.
+    assert look(told, machine("unknown", "coverage")) == []
+    assert look(told, machine()) == ["machine.idle"]
+    # Still idle, or nothing current to go by (after a restart, too): not told again.
+    for reading in (
+        machine(),
+        machine("unknown", "stale"),
+        # A check over SSH that failed: the dashboard no longer says the machine runs.
+        machine("unknown", "not_running", state="unknown", ssh_status="error"),
+        machine("unknown", "coverage"),
+        machine(),
+    ):
+        assert look(told, reading) == []
+    # Used again, or stopped, ends it; the next idle hour is told.
+    stopped = machine("unknown", "not_running", state="stopped", hourly_cost=0)
+    for ended in (machine("busy"), stopped):
+        assert look(told, ended) == []
+        assert look(told, machine("unknown", "coverage")) == []
+        assert look(told, machine()) == ["machine.idle"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"hourly_cost": None},
+        {"hourly_cost": 0},
+        {"monitoring": False},
+        {"same_node": {"id": "cluster-a:node001"}},
+    ],
+)
+def test_only_the_paid_machines_the_overview_names_are_told(changes: dict[str, Any]) -> None:
+    told: dict[str, bool] = {}
+    look(told, machine("busy", **changes))
+    assert look(told, machine(**changes)) == []
+
+
+def test_the_paid_machines_the_idle_alert_cannot_watch_are_named() -> None:
+    def rented(name: str, **changes: Any) -> dict[str, Any]:
+        given = {"state": "running", "id": name, "name": name, **changes}
+        return machine("unknown", "no_reading", **given)
+
+    instances = [
+        rented("unknown-use"),
+        rented("watched", low_use={"state": "busy"}),
+        rented("measured-once", gpu_utilization=35, monitoring=False),
+        rented("no-price", hourly_cost=None, manual=False),
+        rented("own", hourly_cost=None),
+        rented("free", hourly_cost=0),
+        rented("stopped", state="stopped"),
+        rented("cpu-only", gpu_count=0),
+    ]
+    dashboard = {"sources": [], "instances": instances}
+    names = [item["name"] for item in notify.unwatched_machines(dashboard, LOOKED)]
+    assert names == ["unknown-use", "no-price"]
+
+
+def test_a_paid_machine_nobody_can_measure_is_told_of_after_a_day() -> None:
+    def rented(started: str, **changes: Any) -> dict[str, Any]:
+        given = {"state": "running", "started_at": started, "source_id": "cloud", "manual": False}
+        return machine("unknown", "no_reading", **{**given, **changes})
+
+    cloud = login(id="cloud", capabilities=["instances"])
+    told: dict[str, bool] = {}
+    yesterday, today = "2025-12-31T11:59:00+00:00", "2026-01-01T09:00:00+00:00"
+    assert look(told, rented(today), sources=[cloud]) == []
+    # An old list does not say that it still runs.
+    assert look(told, rented(yesterday), sources=[{**cloud, "stale": True}]) == []
+    assert look(told, rented(yesterday), sources=[cloud]) == ["machine.idle"]
+    assert look(told, rented(yesterday), sources=[cloud]) == []
+    # Started again: the next day is told as well.
+    assert look(told, rented(today), sources=[cloud]) == []
+    assert look(told, rented(yesterday), sources=[cloud]) == ["machine.idle"]
+    # What had run for longer when the watch began is not news.
+    assert look({}, rented(yesterday), sources=[cloud]) == []
+
+
+@pytest.mark.parametrize(
+    ("cost", "language", "subject", "said"),
+    [
+        (0.69, "en", "dev-box has been running for 1 d", "costs €0.69 an hour"),
+        (None, "en", "dev-box has been running for 1 d", "nor what it costs"),
+        (0.69, "zh-CN", "dev-box 已运行 1 天", "每小时 €0.69"),
+        (None, "zh-CN", "dev-box 已运行 1 天", "利用率和价格"),
+    ],
+)
+async def test_the_message_of_a_long_run_says_that_its_use_is_unknown(
+    store: Store, cost: float | None, language: str, subject: str, said: str
+) -> None:
+    store.save_settings({"language": language})
+    item = machine(
+        "unknown",
+        "no_reading",
+        state="running",
+        hourly_cost=cost,
+        manual=False,
+        source_id="cloud",
+        started_at="2025-12-31T11:50:00+00:00",
+    )
+    dashboard = {
+        "sources": [login(id="cloud", capabilities=["instances"])],
+        "instances": [item],
+    }
+    ((holds, told),) = notify.machines_long(dashboard, LOOKED).values()
+    assert holds
+    mail, _notes = await notify.compose(store, {}, {}, {**told, "id": 1})
+    assert mail.subject == subject
+    assert said in mail.body and "—" not in mail.body
+    assert notify.about({}, told) == {"type": "machine.running", "machine": "dev-box"}
+
+
+def test_a_machine_of_a_paused_connection_is_not_told() -> None:
+    told = {"machine:manual:dev-box": False}
+    paused = [login(id="cloud", enabled=False)]
+    assert look(told, machine(source_id="cloud", manual=False), sources=paused) == []
+
+
+def test_a_cluster_is_told_down_once_and_never_for_a_login_that_stopped_answering() -> None:
+    told: dict[str, bool] = {}
+    assert look(told, sources=[login("available")]) == []
+    # The login no longer answers, or was last read long ago: that says nothing of the cluster,
+    # whatever it last saw.
+    for silent in (
+        {"status": "error", "error": {"code": "ssh_timeout"}},
+        {"stale": True},
+        {"enabled": False},
+    ):
+        assert look(told, sources=[login("unavailable", **silent)]) == []
+    assert look(told, sources=[login("unavailable")]) == ["cluster.down"]
+    # Still down, or unread, or not known: the same outage.
+    for same in (
+        login("unavailable"),
+        login("unavailable", status="error", error={"code": "ssh_timeout"}),
+        login("unknown"),
+        login("unavailable", status="syncing"),
+    ):
+        assert look(told, sources=[same]) == []
+    # It came back, then went down again.
+    assert look(told, sources=[login("degraded")]) == []
+    assert look(told, sources=[login("unavailable")]) == ["cluster.down"]
+
+
+def test_two_logins_on_one_cluster_tell_one_outage() -> None:
+    told = {"cluster:cluster-d": False}
+    both = [login("unavailable"), login("unavailable", id="cluster-d-bob", username="bob")]
+    assert look(told, sources=both) == ["cluster.down"]
+
+
+def test_what_is_already_so_at_the_first_look_is_not_news() -> None:
+    told: dict[str, bool] = {}
+    assert look(told, machine(), sources=[login("unavailable")]) == []
+    assert look(told, machine(), sources=[login("unavailable")]) == []
+
+
+def sample(store: Store, row: dict[str, Any], start: datetime, *ages: int) -> None:
+    """Readings of an idle GPU, this many minutes before ``start``."""
+    for age in ages:
+        at = (start - timedelta(minutes=age)).isoformat()
+        store.record_instance_sample({**row, "state": "running"}, row, at)
+
+
+async def test_a_beginning_is_told_once_across_a_restart_in_either_language(
+    monkeypatch: pytest.MonkeyPatch, store: Store, tmp_path: Path
+) -> None:
+    context = runtime_context(store, tmp_path)
+    add_channel(store)
+    add_rule(store, "r", "team", events=["machine.idle", "cluster.down"])
+    store.save_plugin_settings("notify", {"web_address": "https://deck.example.org"})
+    row = {
+        "id": "manual:dev-box",
+        "name": "dev-box",
+        "platform": "Example cloud",
+        "manual": True,
+        "monitoring": True,
+        "state": "unknown",
+        "ssh_status": "reachable",
+        "gpu_count": 1,
+        "gpu_observed_count": 1,
+        "gpu_utilization": 2,
+        "gpu_utilization_max": 2,
+        "hourly_cost": 0.4,
+        "currency": "EUR",
+    }
+    start = datetime.now(UTC)
+    row["observed_at"] = start.isoformat()
+    store.save_instance(row)
+    sample(store, row, start, 20, 10, 0)
+    cluster = make_source(store, "Cluster D", capabilities=["nodes"], cluster_state="available")
+    first = notify.Notifier(context)
+    first.note_standing()
+    assert store.events() == []
+
+    sample(store, row, start, 60, 50, 40, 30)
+    store.save_source({**cluster, "cluster_state": "unavailable"})
+    first.note_standing()
+    first.note_standing()
+    # The same after a restart: what was told is kept.
+    notify.Notifier(context).note_standing()
+    idle, down = sorted(store.events(), key=lambda row: row["type"], reverse=True)
+    assert (idle["type"], down["type"]) == ("machine.idle", "cluster.down")
+    assert down["source_id"] == cluster["id"] and idle["source_id"] is None
+
+    sent: list[Message] = []
+
+    async def send(config: dict[str, Any], mail: Message) -> None:
+        sent.append(mail)
+
+    use_sender(monkeypatch, send)
+    await run_runtime_once(context, store)
+    bodies = {mail.subject: mail.body for mail in sent}
+    assert set(bodies) == {"dev-box has been idle for 1 h at €0.40 an hour", "Cluster D is down"}
+    assert bodies["dev-box has been idle for 1 h at €0.40 an hour"].endswith(
+        "https://deck.example.org/#/cloud?instance=manual%3Adev-box"
+    )
+    assert bodies["Cluster D is down"].endswith(
+        f"https://deck.example.org/#/resources?group={quote(cluster['cluster_id'], safe='')}"
+    )
+    # A webhook gets the same shape as for the other events.
+    assert set(sent[0].event) == {"id", "key", "type", "at", "source_id", "silent", "data"}
+    about = {entry["about"]["type"]: entry["about"] for entry in notify._recent_log(store)}
+    assert about["machine.idle"]["machine"] == "dev-box"
+    assert about["cluster.down"]["cluster"] == "Cluster D"
+
+    # History lists the outage, among what failed too; a machine sitting idle is not news there.
+    assert [row["type"] for row in store.recent_events()] == ["cluster.down"]
+    assert [row["type"] for row in store.query_events(category="failed")] == ["cluster.down"]
+    assert [row["type"] for row in store.recent_event_collections(10)] == ["cluster.down"]
+    # A preview of a rule for idle machines still finds the last one.
+    every = [row["type"] for row in store.recent_events(listed_only=False)]
+    assert sorted(every) == ["cluster.down", "machine.idle"]
+
+    store.save_settings({"language": "zh-CN"})
+    chinese = [await notify.compose(store, {}, {}, row) for row in (idle, down)]
+    assert [mail.subject for mail, _ in chinese] == [
+        "dev-box 已闲置 1 小时，仍按每小时 €0.40 计费",
+        "Cluster D 停机",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "amount", "currency", "text"),
+    [
+        (90, 1.89, "USD", "1 h 30 min at $1.89"),
+        (1500, 3.0, "CHF", "1 d 1 h at CHF 3.00"),
+        (30, 0.5, None, "30 min at 0.50"),
+    ],
+)
+def test_how_long_and_how_much_read_as_the_web_app_writes_them(
+    minutes: int, amount: float, currency: str | None, text: str
+) -> None:
+    row = notify.sample_event("machine.idle")
+    row["data"].update(idle_minutes=minutes, hourly_cost=amount, currency=currency)
+    assert notify.render("{idle} at {price}", notify.facts(row)) == text
+
+
+@pytest.mark.parametrize("switched_off", [True, False])
+async def test_switching_the_tool_off_forgets_what_was_so(
+    store: Store, tmp_path: Path, switched_off: bool
+) -> None:
+    context = runtime_context(store, tmp_path)
+    store.set_plugin_enabled("notify", True)
+    with store.db:
+        store.db.execute("INSERT INTO notify_standing VALUES ('cluster:cluster-d', 1)")
+    task = asyncio.create_task(notify.Notifier(context).standing_loop())
+    await asyncio.sleep(0)
+    store.set_plugin_enabled("notify", not switched_off)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    kept = store.db.execute("SELECT COUNT(*) FROM notify_standing").fetchone()[0]
+    assert kept == (0 if switched_off else 1)
+
+
+# ---- A day that costs more than the limit ----
+
+
+@pytest.fixture
+def berlin() -> Iterator[None]:
+    """A computer whose clock goes forward on 29 March 2026 and back on 25 October."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "Europe/Berlin")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def spending(
+    store: Store, start: str, hours: float, spend: dict[str, float], unknown: int = 0
+) -> None:
+    """Readings every ten minutes from ``start``, a time of the day in this computer's zone."""
+    first = datetime.fromisoformat(start).astimezone(UTC)
+    sample = {
+        "allocated": 1,
+        "known_allocated": 1,
+        "unknown_allocation_sources": 0,
+        "spend": spend,
+        "spend_unknown": unknown,
+    }
+    with store.db:
+        for step in range(int(hours * 6)):
+            at = (first + timedelta(minutes=10 * step)).isoformat()
+            point = {"at": at, "by_group": {"cluster-a": sample}}
+            store.db.execute(
+                "INSERT OR REPLACE INTO history VALUES (?, ?)", (at, json.dumps(point))
+            )
+
+
+def rented(store: Store) -> None:
+    """A machine whose price was typed, reached just now."""
+    store.save_instance(
+        {
+            "id": "manual:dev-box",
+            "name": "dev-box",
+            "platform": "Example cloud",
+            "manual": True,
+            "monitoring": True,
+            "ssh_status": "reachable",
+            "observed_at": datetime.now(UTC).isoformat(),
+            "gpu_count": 1,
+            "hourly_cost": 2.0,
+            "currency": "USD",
+        }
+    )
+
+
+def at(local: str) -> datetime:
+    return datetime.fromisoformat(local).astimezone(UTC)
+
+
+def costs(store: Store) -> list[dict[str, Any]]:
+    """The data of each cost event, oldest first."""
+    rows = store.db.execute("SELECT data FROM events WHERE type = 'cost.limit' ORDER BY id")
+    return [json.loads(data) for (data,) in rows]
+
+
+def watch_cost(store: Store, tmp_path: Path, amount: float = 10) -> notify.Notifier:
+    context = runtime_context(store, tmp_path)
+    add_channel(store)
+    add_rule(store, "cost", "team", events=["cost.limit"])
+    store.save_settings({"cost_limits": {"USD": amount}})
+    return notify.Notifier(context)
+
+
+def test_a_day_is_told_once_again_past_a_higher_limit_and_the_next_day(
+    store: Store, tmp_path: Path, berlin: None
+) -> None:
+    rented(store)
+    spending(store, "2026-03-10T00:00", 36, {"USD": 2.0, "EUR": 9.0})
+    first = watch_cost(store, tmp_path)
+    # 8 USD, then 12: the euros count for nothing against a limit in dollars.
+    first.note_standing(at("2026-03-10T04:00"))
+    assert costs(store) == []
+    first.note_standing(at("2026-03-10T06:00"))
+    (told,) = costs(store)
+    assert (told["amount"], told["limit"], told["currency"]) == (12, 10, "USD")
+    assert (told["name"], told["hourly_cost"], told["partial"]) == ("dev-box", 2.0, False)
+    first.note_standing(at("2026-03-10T07:00"))
+    # A restart keeps what was told.
+    again = notify.Notifier(first.ctx)
+    again.note_standing(at("2026-03-10T08:00"))
+    assert len(costs(store)) == 1
+
+    store.save_settings({"cost_limits": {"USD": 20}})
+    again.note_standing(at("2026-03-10T09:00"))
+    assert len(costs(store)) == 1
+    again.note_standing(at("2026-03-10T11:00"))
+    again.note_standing(at("2026-03-10T11:30"))
+    assert [row["amount"] for row in costs(store)] == [12, 22]
+    # Raised to less than is already spent, or lowered, a limit has not been passed again.
+    again.note_standing(at("2026-03-10T12:30"))
+    for amount in (24, 15):
+        store.save_settings({"cost_limits": {"USD": amount}})
+        again.note_standing(at("2026-03-10T13:00"))
+    assert len(costs(store)) == 2
+
+    store.save_settings({"cost_limits": {"USD": 20}})
+    again.note_standing(at("2026-03-11T02:00"))
+    again.note_standing(at("2026-03-11T11:00"))
+    assert [row["amount"] for row in costs(store)] == [12, 22, 22]
+
+
+def test_a_day_already_over_when_the_watch_begins_is_not_news(
+    store: Store, tmp_path: Path, berlin: None
+) -> None:
+    rented(store)
+    spending(store, "2026-03-10T00:00", 36, {"USD": 2.0, "EUR": 3.0})
+    watch = watch_cost(store, tmp_path)
+    watch.note_standing(at("2026-03-10T08:00"))
+    watch.note_standing(at("2026-03-10T09:00"))
+    # Another currency has an amount of its own, and is not passed yet; both are watched.
+    store.save_settings({"cost_limits": {"USD": 25, "EUR": 30}})
+    watch.note_standing(at("2026-03-10T09:30"))
+    assert costs(store) == []
+    watch.note_standing(at("2026-03-10T11:00"))
+    assert [(row["amount"], row["currency"]) for row in costs(store)] == [(33, "EUR")]
+    watch.note_standing(at("2026-03-10T13:00"))
+    assert [(row["amount"], row["currency"]) for row in costs(store)] == [(33, "EUR"), (26, "USD")]
+
+
+def test_the_cost_is_watched_only_while_a_rule_asks(
+    store: Store, tmp_path: Path, berlin: None
+) -> None:
+    rented(store)
+    spending(store, "2026-03-10T00:00", 12, {"USD": 2.0})
+    watch = watch_cost(store, tmp_path)
+    watch.note_standing(at("2026-03-10T01:00"))
+    add_rule(store, "cost", "team", events=["cost.limit"], enabled=False)
+    watch.note_standing(at("2026-03-10T08:00"))
+    assert costs(store) == []
+    # On again when the day is over the limit: already so.
+    add_rule(store, "cost", "team", events=["cost.limit"])
+    watch.note_standing(at("2026-03-10T09:00"))
+    store.save_settings({"cost_limits": {}})
+    watch.note_standing(at("2026-03-10T10:00"))
+    assert costs(store) == []
+    assert store.db.execute("SELECT COUNT(*) FROM notify_spend").fetchone()[0] == 0
+
+
+def test_missing_readings_and_unknown_prices_tell_nothing_and_are_named(
+    store: Store, tmp_path: Path, berlin: None
+) -> None:
+    rented(store)
+    watch = watch_cost(store, tmp_path)
+    watch.note_standing(at("2026-03-10T01:00"))
+    # No reading at all, then a machine of unknown price: nothing is filled in.
+    spending(store, "2026-03-10T04:00", 4, {}, unknown=1)
+    watch.note_standing(at("2026-03-10T08:00"))
+    assert costs(store) == []
+    spending(store, "2026-03-10T08:00", 6, {"USD": 2.0}, unknown=1)
+    watch.note_standing(at("2026-03-10T14:00"))
+    (told,) = costs(store)
+    assert (told["amount"], told["partial"]) == (12, True)
+
+
+@pytest.mark.parametrize(
+    ("now", "start", "amount"),
+    [
+        # 25 hours: the first of them is more than 24 hours back.
+        ("2026-10-25T23:30", "2026-10-24T12:00", 24.5),
+        # 23 hours: an hour was skipped at two.
+        ("2026-03-29T23:30", "2026-03-28T12:00", 22.5),
+    ],
+)
+def test_a_day_of_a_clock_change_is_counted_from_its_midnight(
+    store: Store, tmp_path: Path, berlin: None, now: str, start: str, amount: float
+) -> None:
+    rented(store)
+    spending(store, start, 37, {"USD": 1.0})
+    watch = watch_cost(store, tmp_path)
+    watch.note_standing(at(start[:10] + "T13:00"))
+    watch.note_standing(at(now))
+    assert [row["amount"] for row in costs(store)] == [amount]
+
+
+async def test_the_cost_message_says_how_much_and_what_costs_most(
+    monkeypatch: pytest.MonkeyPatch, store: Store, tmp_path: Path, berlin: None
+) -> None:
+    rented(store)
+    spending(store, "2026-03-10T00:00", 12, {"USD": 2.0})
+    watch = watch_cost(store, tmp_path)
+    store.save_plugin_settings("notify", {"web_address": "https://deck.example.org"})
+    watch.note_standing(at("2026-03-10T01:00"))
+    watch.note_standing(at("2026-03-10T06:00"))
+
+    sent: list[Message] = []
+
+    async def send(config: dict[str, Any], mail: Message) -> None:
+        sent.append(mail)
+
+    use_sender(monkeypatch, send)
+    await run_runtime_once(watch.ctx, store)
+    (mail,) = sent
+    assert mail.subject == "Today's cost is over $10.00"
+    assert mail.body == (
+        "About $12.00 so far today, over your limit of $10.00; dev-box costs the most now, "
+        "at $2.00 an hour.\n\nhttps://deck.example.org/#/usage?range=24h"
+    )
+    (entry,) = notify._recent_log(store)
+    assert entry["about"] == {"type": "cost.limit", "limit": 10, "currency": "USD"}
+    # History lists it, and a filter can name it.
+    (row,) = store.recent_events()
+    assert [each["type"] for each in store.query_events(types=["cost.limit"])] == ["cost.limit"]
+
+    store.save_settings({"language": "zh-CN"})
+    row["data"].update(name=None, hourly_cost=None, partial=True)
+    chinese, _ = await notify.compose(store, {}, {}, row)
+    assert chinese.subject == "今天的费用超过 $10.00"
+    assert chinese.body == (
+        "今天至今约 $12.00，超过了上限 $10.00；现在没有正在计费的机器。\n\n"
+        "有些价格或读数缺失，实际金额可能更高。"
+    )

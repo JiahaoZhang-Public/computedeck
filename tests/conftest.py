@@ -8,6 +8,7 @@ from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
 
+import keyring
 import pytest
 from fastapi.testclient import TestClient
 
@@ -40,6 +41,24 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Locks bind to the event loop that first waits on them; each test has its own loop.
     monkeypatch.setattr(ssh, "_LOCKS", {})
     return home
+
+
+@pytest.fixture(autouse=True)
+def keychain(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
+    """A keychain in memory: no test reads or writes the one of this computer."""
+    entries: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(
+        keyring, "get_password", lambda service, account: entries.get((service, account))
+    )
+    monkeypatch.setattr(
+        keyring,
+        "set_password",
+        lambda service, account, secret: entries.update({(service, account): secret}),
+    )
+    monkeypatch.setattr(
+        keyring, "delete_password", lambda service, account: entries.pop((service, account))
+    )
+    return entries
 
 
 @pytest.fixture(autouse=True)

@@ -1,4 +1,4 @@
-"""Team messages: channels, files, limits and housekeeping."""
+"""The message board: channels, files, limits and housekeeping."""
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path

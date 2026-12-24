@@ -165,21 +165,30 @@ class VastAIDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Vast.ai", "zh-CN": "Vast.ai"},
         description={
-            "en": "Instances and their prices.",
-            "zh-CN": "实例和单价。",
+            "en": "Machines and their prices.",
+            "zh-CN": "机器和单价。",
         },
         details={
-            "en": "Lists the account's instances with an API key that the service on {where} "
-            "can read. GPU utilization is the value Vast.ai reports for running instances.",
-            "zh-CN": "使用{where}服务能读取到的 API Key 列出账户下的实例。"
-            "GPU 利用率取自 Vast.ai 为运行中实例报告的数值。",
+            "en": "Lists the account's machines with an API key that the service on {where} "
+            "can read. GPU utilization is the value Vast.ai reports for running machines.",
+            "zh-CN": "ComputeDeck 用{where}上保存的 API 密钥读取账户下的机器列表。"
+            "GPU 利用率取自 Vast.ai 为运行中的机器报告的数值。",
         },
-        fields=[credential_field("env:VAST_API_KEY")],
+        fields=[
+            credential_field(
+                "env:VAST_API_KEY",
+                hint={
+                    "en": "From cloud.vast.ai/manage-keys. "
+                    "A key that can read instances is enough.",
+                    "zh-CN": "在 cloud.vast.ai/manage-keys 创建，能读取实例就够。",
+                },
+            )
+        ],
         checks=[
             DriverCheck(
                 capability="instances",
                 command="API",
-                label={"en": "Instances", "zh-CN": "实例列表"},
+                label={"en": "Machines", "zh-CN": "机器列表"},
             )
         ],
         default_name="Vast.ai",

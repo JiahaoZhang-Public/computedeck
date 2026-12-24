@@ -13,20 +13,23 @@ from .drivers import ssh, ssh_host
 from .drivers.base import now
 from .errors import SourceError
 from .host_identity import ssh_endpoint
-from .ssh_config import validate_alias, validate_endpoint
+from .ssh_config import validate_alias, validate_endpoint, validate_username
 
 
 def parse_probe(output: str) -> dict[str, Any]:
     snapshot = ssh_host.read_output(output)
     readings, _, warnings = ssh_host.measure(snapshot)
-    # Per-GPU processes and their users stay on the machine; the row keeps the counts.
-    readings.pop("gpus")
+    observed = now()
     return {
         **readings,
+        # Processes and their users stay on the machine; the row keeps whether a GPU is taken.
+        "gpus": readings["gpus"]
+        and [{**gpu, "processes": None, "processes_omitted": 0} for gpu in readings["gpus"]],
+        "gpus_observed_at": observed,
         "ssh_endpoint": ssh_endpoint(snapshot.get("ssh_connection")),
         "host_name": snapshot.get("hostname"),
         "metrics_scope": "host_visible",
-        "observed_at": now(),
+        "observed_at": observed,
         "ssh_status": "reachable",
         # Why a reading is unknown, e.g. gpu_processes_unavailable on an AMD host.
         "probe_warnings": warnings,
@@ -36,11 +39,16 @@ def parse_probe(output: str) -> dict[str, Any]:
 async def probe_instance(instance: dict[str, Any]) -> dict[str, Any]:
     if instance.get("existing_alias"):
         # The host field names an alias already defined in the user's SSH config.
-        destination, options = validate_alias(instance["host"]), []
+        destination = validate_alias(instance["host"])
+        # `login`: who logs in, where the connection says it instead of that config.
+        login = instance.get("login")
+        options = ["-l", validate_username(login)] if login else []
     else:
         validate_endpoint(instance)
         destination = instance["host"]
-        options = ["-p", str(instance["port"]), "-l", instance["username"]]
+        options = ["-p", str(instance["port"])]
+        if instance.get("username"):
+            options.extend(["-l", instance["username"]])
         if instance.get("identity_file"):
             identity = await asyncio.to_thread(os.path.expanduser, instance["identity_file"])
             options.extend(["-i", identity])

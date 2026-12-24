@@ -71,6 +71,22 @@ async def test_misspelled_alias_has_a_specific_fix(monkeypatch, connected):
     assert connected == []
 
 
+async def test_a_typed_address_that_is_not_found_is_not_sent_to_the_ssh_config(monkeypatch):
+    async def config(alias, options):
+        return {"hostname": alias, "port": "22"}
+
+    async def unresolved(*args, **kwargs):
+        raise socket.gaierror("not found")
+
+    monkeypatch.setattr(doctor, "ssh_config", config)
+    monkeypatch.setattr(doctor.shutil, "which", lambda _: "/usr/bin/ssh")
+    monkeypatch.setattr(doctor.asyncio.get_running_loop(), "getaddrinfo", unresolved)
+    rows = await doctor.source_checks(source(ssh_alias="login.missing.invalid"))
+    assert rows[-1]["state"] == "failed"
+    assert "login.missing.invalid was not found" in rows[-1]["detail"]["en"]
+    assert "HostName" not in rows[-1]["detail"]["en"]
+
+
 async def test_missing_ssh_client_stops_before_connecting(monkeypatch, connected):
     monkeypatch.setattr(doctor.shutil, "which", lambda _: None)
     rows = await doctor.source_checks(source())
@@ -103,6 +119,20 @@ async def test_failed_login_and_credentials_do_not_echo_secrets(monkeypatch, con
     rows = await doctor.source_checks(cloud)
     assert rows[-1]["state"] == "failed"
     assert secret not in json.dumps(rows)
+
+
+async def test_a_cloud_key_with_a_space_fails_its_own_step(monkeypatch, connected):
+    monkeypatch.setenv("EXAMPLE_API_KEY", "example sensitive value")
+    cloud = {
+        "id": "cloud-a",
+        "driver": "runpod",
+        "credential": "env:EXAMPLE_API_KEY",
+        "enabled": True,
+    }
+    row = (await doctor.source_checks(cloud))[-1]
+    assert (row["id"], row["state"]) == ("credential", "failed")
+    assert "no spaces or line breaks" in row["detail"]["en"]
+    assert "sensitive" not in json.dumps(row)
 
 
 async def test_missing_accounting_command_is_optional(monkeypatch, connected):
@@ -193,12 +223,35 @@ async def test_reports_the_current_step_before_ssh_completes(monkeypatch, connec
     monkeypatch.setattr(ssh, "run", run)
     task = asyncio.create_task(doctor.source_checks(source(), report=observed.append))
     await asyncio.sleep(0)
-    assert observed[-1]["id"] == "ssh_login"
+    assert observed[-1]["id"] == "reach"
     assert observed[-1]["state"] == "checking"
     assert not task.done()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("Connection timed out", [("reach", "failed")]),
+        ("Connection refused", [("reach", "failed")]),
+        ("Permission denied (publickey).", [("reach", "ok"), ("ssh_login", "failed")]),
+        ("Host key verification failed.", [("reach", "ok"), ("ssh_login", "failed")]),
+        ("Something else entirely", [("ssh_login", "failed")]),
+    ],
+)
+async def test_the_first_step_that_fails_is_named_and_is_the_last(
+    monkeypatch, connected, error, expected
+):
+    async def run(*args):
+        raise ssh.SSHError(error, returncode=255)
+
+    monkeypatch.setattr(ssh, "run", run)
+    rows = await doctor.source_checks(source())
+    steps = [(row["id"], row["state"]) for row in rows if row["id"] in {"reach", "ssh_login"}]
+    assert steps == expected
+    assert rows[-1]["command"].startswith("ssh -o BatchMode=yes")
 
 
 @pytest.mark.parametrize(
@@ -316,7 +369,7 @@ async def test_a_check_timeout_does_not_claim_the_host_is_unreachable(monkeypatc
 
     monkeypatch.setattr(ssh, "run", run)
     rows = await doctor.source_checks(source())
-    assert "active collection" in rows[-1]["detail"]["en"]
+    assert "running refresh" in rows[-1]["detail"]["en"]
     assert "host is unreachable" not in rows[-1]["detail"]["en"]
 
 

@@ -13,9 +13,12 @@ from computedeck.history import (
     HOLD_SECONDS,
     account_history,
     account_points,
+    add_unread,
     breakdown_history,
+    day_spend,
     group_history,
     login_history,
+    machine_history,
     rollup_history,
 )
 from computedeck.store import Store, now
@@ -23,6 +26,7 @@ from computedeck.store import Store, now
 from .conftest import AddSource, settle_clock
 
 END = datetime(2026, 1, 2, tzinfo=UTC)
+NOTHING: dict[str, Any] = {"sources": [], "instances": [], "summary": {"unmeasured": []}}
 
 
 def point(
@@ -101,18 +105,24 @@ def test_store_rollups_use_unthinned_samples_and_history_omits_groups(store: Sto
     assert all("by_group" not in p for p in store.dashboard()["history"])
 
 
-def test_records_group_summary_and_keeps_thirty_days(store: Store) -> None:
+def test_records_group_summary_and_keeps_two_months(store: Store) -> None:
     current = datetime.now(UTC)
+    # The start of a ten-minute step forty days ago: past the longest period.
+    step = int((current - timedelta(days=40)).timestamp()) // 600 * 600
+    older = [datetime.fromtimestamp(step + seconds, UTC) for seconds in (1, 2, 601)]
+    recent = [current - timedelta(days=31, seconds=seconds) for seconds in (2, 1)]
     with store.db:
-        for days in (10, 31):
-            at = (current - timedelta(days=days)).isoformat()
+        for moment in (current - timedelta(days=64), *older, *recent):
+            at = moment.isoformat()
             store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))
     settle_clock(store)
     store.record_history()
     raw = [json.loads(row[0]) for row in store.db.execute("SELECT data FROM history ORDER BY at")]
-    assert len(raw) == 3
     assert raw[-1]["by_group"] == group_history(store.dashboard())
-    assert (current - datetime.fromisoformat(raw[0]["at"])).days == 10
+    # Gone past two months; one point in ten minutes before the last 32 days; all of those.
+    kept = [older[0], older[2], *recent]
+    assert [row["at"] for row in raw[: len(kept)]] == [moment.isoformat() for moment in kept]
+    assert len(raw) == len(kept) + 2
 
 
 def test_demo_exercises_missing_days() -> None:
@@ -130,6 +140,7 @@ def test_demo_history_agrees_across_ranges(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr("computedeck.demo.datetime", Clock)
     data = dashboard()
+    [launch] = [item["started_at"] for item in data["instances"] if item["name"] == "gpu-eval"]
     traces = [demo_history(hours, data) for hours in (24, 168, 720)]
     shared = {point["at"]: point for point in traces[0]}
     for trace in traces:
@@ -137,7 +148,21 @@ def test_demo_history_agrees_across_ranges(monkeypatch: pytest.MonkeyPatch) -> N
             if sample["at"] in shared:
                 assert sample == shared[sample["at"]]
             if "by_group" in sample:
-                assert sample["by_group"]["example:ec2"]["known_allocated"] == 1
+                # It used a GPU only since its one machine was launched.
+                ec2 = sample["by_group"]["example:ec2"]
+                assert ec2["known_allocated"] == (sample["at"] >= launch)
+                # Its price is unknown from then on, and nothing is before.
+                assert ec2["spend_unknown"] == (sample["at"] >= launch)
+                assert ("example:ec2:i-00000000000000001" in sample["by_machine"]) == (
+                    sample["at"] >= launch
+                )
+                # Where machines make up a group, they account for each of its GPUs.
+                for key in ("example:runpod", "example:ec2", "platform:lab workstation"):
+                    machines = [m for m in sample["by_machine"].values() if m["group"] == key]
+                    assert (
+                        sum(m["gpus"] or 0 for m in machines)
+                        == (sample["by_group"][key]["known_allocated"])
+                    )
         shared.update((sample["at"], sample) for sample in trace)
         assert rollup_history(trace, 24, end=END) == rollup_history(traces[0], 24, end=END)
     for hours, trace in zip((168, 720), traces[1:], strict=True):
@@ -305,7 +330,7 @@ def test_accounts_are_zero_while_absent_and_no_more_certain_than_their_cluster()
     filled = account_points(points)
     assert "by_account" not in filled[0]
     assert filled[4]["by_account"]["cluster-a/vision"]["allocated"] == 0
-    result = breakdown_history(points, 4, end=END)["account"]
+    result = breakdown_history(points, 4, NOTHING, end=END)["account"]
     first, second, third, fourth = [bucket["groups"] for bucket in result["buckets"]]
     assert first == {}
     assert second["cluster-a/vision"]["gpu_hours"] == 2
@@ -332,7 +357,7 @@ def test_login_breakdown_integrates_like_groups_and_is_not_recorded_before_upgra
         "spend_unknown": 0,
     }
     points = [point(120), point(60) | {"by_login": {"cluster-a-alice": sample}}]
-    result = breakdown_history(points, 2, end=END)
+    result = breakdown_history(points, 2, NOTHING, end=END)
     first, second = result["login"]["buckets"]
     assert first["groups"] == {} and first["observed_seconds"] == 0
     assert second["observed_seconds"] == 1800
@@ -433,3 +458,188 @@ def test_demo_logins_and_accounts_follow_each_group() -> None:
         # A login is unknown from its own last collection, and counted before it.
         known = logins[carol["id"]]["known_allocated"]
         assert (known is None) == (sample["at"] >= carol["last_success"])
+
+
+def test_machines_cost_what_their_groups_do() -> None:
+    data = dashboard()
+    machines = machine_history(data)
+    for key, group in group_history(data).items():
+        spend: dict[str, float] = {}
+        for machine in machines.values():
+            if machine["group"] == key and machine["rate"] is not None:
+                currency = machine["currency"]
+                spend[currency] = spend.get(currency, 0) + machine["rate"]
+        assert spend == pytest.approx(group["spend"] or {})
+    # One without a price is there for its GPU-hours, and is no machine that costs nothing.
+    unpriced = {item["id"] for item in data["instances"] if item.get("hourly_cost") is None}
+    assert unpriced & machines.keys()
+    assert all(machines[key]["rate"] is None for key in unpriced & machines.keys())
+    # Where machines make up a whole group, their GPUs are the group's GPUs.
+    for key in ("example:runpod", "example:ec2", "platform:lab workstation"):
+        held = [machine["gpus"] or 0 for machine in machines.values() if machine["group"] == key]
+        assert held and sum(held) == group_history(data)[key]["known_allocated"]
+
+
+def test_each_machine_has_its_gpu_hours_priced_or_not() -> None:
+    def machine(gpus: int | None, rate: float | None) -> dict[str, Any]:
+        name = {"name": "gpu", "group": "ec2", "gpu_type": "A10G", "gpu_count": gpus}
+        return name | {"gpus": gpus, "rate": rate, "currency": None if rate is None else "USD"}
+
+    # A record from before GPUs were kept names the machine and what it cost.
+    before = {"name": "gpu", "group": "ec2", "gpu_type": "A10G", "gpu_count": 2, "rate": 1.5}
+    points = [
+        point(90) | {"by_machine": {"old": before | {"currency": "USD"}}},
+        point(60) | {"by_machine": {"new": machine(2, None)}},
+        point(30) | {"by_machine": {"new": machine(2, None)}},
+    ]
+    hours = breakdown_history(points, 2, NOTHING, end=END)["machine"]["buckets"]
+    groups = [bucket["groups"] for bucket in hours]
+    assert [(g["old"]["gpu_hours"], g["old"]["spend"]) for g in groups if "old" in g] == [
+        (None, {"USD": 0.75})
+    ]
+    assert sum(g["new"]["gpu_hours"] for g in groups if "new" in g) == 2
+    assert all(g["new"]["spend"] == {} and g["new"]["spend_partial"] for g in groups if "new" in g)
+
+
+def test_an_ended_machine_keeps_its_name_and_what_it_cost() -> None:
+    def machine(name: str, rate: float) -> dict[str, Any]:
+        gpu = {"gpu_type": "A100", "gpu_count": 1}
+        return {"name": name, "group": "runpod", **gpu, "rate": rate, "currency": "USD"}
+
+    ended, kept = machine("old-pod", 2), machine("pod", 1)
+    points: list[dict[str, Any]] = [
+        point(240),  # Recorded before machines were.
+        point(120) | {"by_machine": {"a": ended, "b": kept}},
+        point(90) | {"by_machine": {"a": ended, "b": kept}},
+        point(60) | {"by_machine": {"b": kept}},
+        point(30) | {"by_machine": {"b": kept}},
+    ]
+    result = breakdown_history(points, 4, NOTHING, end=END)["machine"]
+    assert [
+        {key: group["spend"].get("USD", 0) for key, group in bucket["groups"].items()}
+        for bucket in result["buckets"]
+    ][2:] == [{"a": 2, "b": 1}, {"b": 1}]
+    assert result["machines"]["a"]["name"] == "old-pod"
+    assert result["machines"]["a"]["last"] == points[2]["at"]
+    assert result["machines"]["b"]["last"] == points[4]["at"]
+
+
+def test_a_running_machine_costs_while_nothing_was_read_inside_the_record() -> None:
+    def at(hours: float) -> str:
+        return (END - timedelta(hours=hours)).isoformat()
+
+    source = {
+        "id": "example-pods",
+        "cluster_id": "pods",
+        "enabled": True,
+        "status": "ready",
+        "last_success": at(0),
+        "capabilities": ["instances"],
+    }
+    pod = {
+        "id": "example-pod",
+        "source_id": "example-pods",
+        "state": "running",
+        "started_at": at(8),
+        "gpu_count": 1,
+        "hourly_cost": 0.5,
+        "currency": "USD",
+    }
+
+    sample = {
+        "allocated": 1,
+        "known_allocated": 1,
+        "unknown_allocation_sources": 0,
+        "spend": {"USD": 0.5},
+        "spend_unknown": 0,
+    }
+
+    def read() -> dict[str, Any]:
+        """Buckets of the last ten hours: readings over nine of them, but for two."""
+        points = [
+            {"at": at(age - step / 2), "by_group": {"pods": sample}}
+            for age in range(9, 0, -1)
+            for step in range(2)
+            if age not in (3, 4)
+        ]
+        return rollup_history(points, 10, end=END)
+
+    def listing(source: dict[str, Any] = source, pod: dict[str, Any] = pod) -> dict[str, Any]:
+        return {"sources": [source], "instances": [pod], "summary": {"unmeasured": []}}
+
+    def hours(rollups: dict[str, Any]) -> float:
+        return sum(b["groups"].get("pods", {}).get("gpu_hours") or 0 for b in rollups["buckets"])
+
+    def added(source: dict[str, Any] = source, pod: dict[str, Any] = pod) -> float:
+        since = END - timedelta(hours=10)
+        rollups = add_unread(read(), listing(source, pod))
+        cost = day_spend(rollups, since)[0]["USD"] - day_spend(read(), since)[0]["USD"]
+        # Its GPUs were held for as long as it was billed.
+        assert hours(rollups) - hours(read()) == pytest.approx(cost / 0.5)
+        return cost
+
+    # Nothing is added before the record began; the two hours missing in it are.
+    assert added() == pytest.approx(1)
+    assert day_spend(read(), END - timedelta(hours=10))[1]
+    # A listing that stopped answering vouches for nothing after its last answer.
+    assert added({**source, "status": "error", "last_success": at(3)}) == pytest.approx(0.5)
+    assert added(pod={**pod, "state": "stopped"}) == 0
+    assert added({**source, "enabled": False}) == 0
+    # Without a price its hours are known all the same; a host's use was seen or it was not.
+    unpriced = add_unread(read(), listing(pod={**pod, "hourly_cost": None}))
+    assert hours(unpriced) - hours(read()) == pytest.approx(2)
+    host = add_unread(read(), listing(pod={**pod, "metrics_scope": "host_visible"}))
+    assert hours(host) == hours(read())
+
+
+@pytest.mark.parametrize(
+    ("read_at", "last_answer", "expected"),
+    [
+        # Read from the minute it began: nothing of its hour was missed.
+        ((40, 10), None, 40),
+        # Found ten minutes late: only those are added, not the time before it began.
+        ((30, 0), None, 40),
+        # A listing that stopped answering vouches for the run up to that answer.
+        ((40,), 10, 30),
+    ],
+)
+def test_a_run_that_began_within_an_hour_is_not_counted_from_the_hour(
+    read_at: tuple[int, ...], last_answer: int | None, expected: int
+) -> None:
+    def at(minutes: float) -> str:
+        return (END - timedelta(minutes=minutes)).isoformat()
+
+    sample = {
+        "allocated": 1,
+        "known_allocated": 1,
+        "unknown_allocation_sources": 0,
+        "spend": {"USD": 0.5},
+        "spend_unknown": 0,
+    }
+    # Another machine's group is read all the hour.
+    points = [{"at": at(age), "by_group": {}} for age in (60, 50)]
+    points += [{"at": at(age), "by_group": {"pods": sample}} for age in read_at]
+    source = {
+        "id": "example-pods",
+        "cluster_id": "pods",
+        "enabled": True,
+        "status": "ready" if last_answer is None else "error",
+        "last_success": at(last_answer or 0),
+        "capabilities": ["instances"],
+    }
+    pod = {
+        "id": "example-pod",
+        "source_id": "example-pods",
+        "state": "running",
+        "started_at": at(40),
+        "gpu_count": 1,
+        "hourly_cost": 0.5,
+        "currency": "USD",
+    }
+    rollups = add_unread(
+        rollup_history(points, 1, end=END),
+        {"sources": [source], "instances": [pod], "summary": {"unmeasured": []}},
+    )
+    group = rollups["buckets"][-1]["groups"]["pods"]
+    assert group["gpu_hours"] * 60 == pytest.approx(expected)
+    assert group["spend"]["USD"] == pytest.approx(0.5 * expected / 60)

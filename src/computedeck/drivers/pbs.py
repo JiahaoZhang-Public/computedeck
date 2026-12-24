@@ -32,6 +32,8 @@ from .base import (
     cluster_state,
     integer,
     message,
+    node_health,
+    node_reason,
     now,
     ssh_alias_field,
     username_field,
@@ -344,6 +346,14 @@ def node_gpu_count(available: dict[str, Any]) -> int | None:
     return 0
 
 
+def _megabytes(value: Any) -> int | None:
+    """A size such as ``"515000mb"``, in MB; without a unit it is bytes. Words are not read."""
+    match = re.fullmatch(r"(\d+)(?:([kmgtp]?)b)?", str(value).strip().lower())
+    if not match:
+        return None
+    return int(match[1]) * 1024 ** " kmgtp".index(match[2] or " ") // 1024**2
+
+
 def _assigned(assigned: dict[str, Any], resource: str, capacity: int | None) -> int | None:
     # pbsnodes -F json leaves zero values out of resources_assigned (pbsnodes.c
     # encode_to_json, pbs_cjson.c pbs_json_insert_parsed), so absent means none assigned.
@@ -381,6 +391,9 @@ def parse_nodes(output: str, source: dict[str, Any]) -> list[dict[str, Any]]:
         allocated = _assigned(assigned, GPU, capacity)
         cpu_allocated = _assigned(assigned, "ncpus", cpus)
         busy = bool(node.get("jobs")) or bool(cpu_allocated) or bool(allocated)
+        memory = _megabytes(available.get("mem")) or None
+        # Left out like the other resources where nothing is assigned.
+        given = assigned.get("mem", "0b" if memory else None)
         node_id = f"{source['cluster_id']}:{name}"
         nodes[node_id] = {
             "id": node_id,
@@ -394,9 +407,15 @@ def parse_nodes(output: str, source: dict[str, Any]) -> list[dict[str, Any]]:
             "gpu_type": _gpu_model(available),
             "cpu_count": cpus,
             "cpu_allocated": cpu_allocated,
+            "memory_mb": memory,
+            "memory_allocated_mb": _megabytes(given),
             "partitions": [str(node["queue"])] if str(node.get("queue") or "") else [],
             "observed_at": observed_at,
         }
+        # The comment an operator or the server left on a node that cannot take work.
+        reason = node_reason(node.get("comment"))
+        if reason and node_health(nodes[node_id]["state"]) != "usable":
+            nodes[node_id]["reason"] = reason
     return list(nodes.values())
 
 
@@ -567,22 +586,22 @@ class PbsDriver:
         label={"en": "PBS cluster", "zh-CN": "PBS 集群"},
         description={
             "en": "Your jobs, nodes and queue limits.",
-            "zh-CN": "你的作业、节点和队列上限。",
+            "zh-CN": "你的任务、节点和队列上限。",
         },
         details={
             "en": "Read-only qselect, qstat and pbsnodes queries with JSON output, through an "
             "SSH host alias on {where}. ProxyJump and keys come from that SSH config. GPUs are "
             "read from the ngpus resource; failures need job history on the server.",
-            "zh-CN": "通过{where}的 SSH Host 别名只读调用 qselect、qstat 和 pbsnodes（JSON 输出）。"
-            "ProxyJump 和密钥沿用该 SSH 配置。GPU 数量读取 ngpus 资源；"
-            "失败记录需要服务器开启作业历史。",
+            "zh-CN": "通过{where}的 SSH 别名只读调用 qselect、qstat 和 pbsnodes（JSON 输出）。"
+            "ProxyJump 和密钥沿用该 SSH 配置。GPU 数量取自 ngpus 资源；"
+            "失败记录需要服务器开启任务历史。",
         },
         fields=[username_field(), ssh_alias_field()],
         checks=[
             DriverCheck(
                 capability="jobs",
                 command="qstat",
-                label={"en": "Your jobs (qstat)", "zh-CN": "你的作业（qstat）"},
+                label={"en": "Your jobs (qstat)", "zh-CN": "你的任务（qstat）"},
             ),
             DriverCheck(
                 capability="nodes",
@@ -601,7 +620,7 @@ class PbsDriver:
                 command="qstat -x",
                 label={
                     "en": "Failures in the last 24 h (qstat -x)",
-                    "zh-CN": "24 小时内的失败（qstat -x）",
+                    "zh-CN": "24 小时内失败的任务（qstat -x）",
                 },
                 warning="history_unavailable",
             ),

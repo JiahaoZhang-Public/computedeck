@@ -175,12 +175,11 @@ def derive(
 
     for instance in dashboard["instances"]:
         source = sources.get(instance.get("source_id"))
-        if instance.get("manual") and not instance.get("monitoring"):
-            continue
         if source and not source["enabled"]:
             continue
         usage = instance.get("low_use", {})
-        if usage.get("state") == "low":
+        watched = not instance.get("manual") or instance.get("monitoring")
+        if watched and usage.get("state") == "low":
             settings = dashboard.get("low_use_settings", {"threshold": 10, "window_minutes": 60})
             cost = instance.get("hourly_cost")
             add(
@@ -205,7 +204,9 @@ def derive(
                     else None
                 ),
             )
-        if instance.get("ssh_status") == "error":
+        # Every failed check is the reader's to see; a failing SSH connection has said its own.
+        said = source and source.get("driver") == "ssh" and source.get("status") == "error"
+        if instance.get("ssh_status") == "error" and not said:
             add(
                 "instance_ssh_failed",
                 {"kind": "instance", "id": instance["id"], "name": instance["name"]},

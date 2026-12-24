@@ -95,12 +95,40 @@ def serve(args: argparse.Namespace) -> int:
         print(f"Data and log: {paths.data_dir()}", flush=True)
         if args.open:
             # Only this process: never whatever else may answer on the port.
-            token = auth.ensure_token(paths.data_dir()) if auth.enabled() else None
+            data_dir = paths.data_dir()
+            token = auth.ensure_token(data_dir) if auth.required(data_dir) else None
             _open_page(port, token, name="open.html", nonce=nonce)
 
     if not run(port=port, ready=ready):
         print(f"ComputeDeck did not start on 127.0.0.1:{port}.", file=sys.stderr)
         return 1
+    return 0
+
+
+def open_running(args: argparse.Namespace) -> int:
+    """Open the service that already runs, signed in when it asks for the token."""
+    _with_data_dir(args)
+    from . import auth
+
+    port = args.port or paths.port()
+    if auth.service_nonce(port) is None:
+        print(
+            f"ComputeDeck does not answer on port {port}. Start it: computedeck serve --open",
+            file=sys.stderr,
+        )
+        return 1
+    page = paths.data_dir() / "open.html"
+    page.unlink(missing_ok=True)
+    # The service says whether it asks, and first proves that it holds this token.
+    if not _open_page(port, auth.ensure_token(paths.data_dir()), name=page.name):
+        return 1
+    if page.exists():
+        # This command ends, so it waits here for the browser to read the page.
+        try:
+            time.sleep(10)
+        except KeyboardInterrupt:
+            pass
+        page.unlink(missing_ok=True)
     return 0
 
 
@@ -298,8 +326,12 @@ def token(args: argparse.Namespace) -> int:
     from . import auth
 
     print(auth.ensure_token(paths.data_dir()))
-    if not auth.enabled():
-        print("The service does not ask for it unless COMPUTEDECK_AUTH=token.", file=sys.stderr)
+    if not auth.required(paths.data_dir()):
+        print(
+            "The service does not ask for it unless it is turned on in Settings "
+            "or with COMPUTEDECK_AUTH=token.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -407,6 +439,10 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--open", action="store_true", help="open the web app in a browser")
     run.set_defaults(handler=serve)
 
+    show = commands.add_parser("open", help="open the running service in a browser, signed in")
+    show.add_argument("--port", type=_port, help=f"port (default {paths.DEFAULT_PORT})")
+    show.set_defaults(handler=open_running)
+
     terminal.add_parsers(commands, _with_data_dir)
 
     load = commands.add_parser(
@@ -513,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import auth
 
     try:
-        auth.enabled()
+        auth.from_environment()
     except ValueError as error:
         print(f"computedeck: {error}", file=sys.stderr)
         return 2

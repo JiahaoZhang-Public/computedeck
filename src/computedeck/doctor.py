@@ -67,18 +67,18 @@ async def ssh_config(alias: str, options: list[str]) -> dict[str, str]:
 # What to do about a failed login, by ssh.failure_cause. Also used by host discovery.
 LOGIN_HINTS = {
     "unknown": (
-        "Check the username, key and known_hosts; test ssh -o BatchMode=yes with this alias.",
-        "检查用户名、密钥和 known_hosts，并用此别名测试 ssh -o BatchMode=yes。",
+        "Check the username, key and known_hosts: ssh has to sign in without asking anything.",
+        "检查用户名、密钥和 known_hosts：ssh 必须能直接登录，中途不能有任何提问。",
     ),
     "timeout": (
-        "The check timed out before completion. Wait for any active collection "
+        "The check timed out before completion. Wait until a running refresh has finished "
         "and retry; this alone does not identify a network or authentication failure.",
-        "检查未能在时限内完成。请等待当前采集结束后重试；仅凭超时无法确定网络或认证故障。",
+        "检查未能在时限内完成。请等当前的刷新结束后重试；仅凭超时无法确定是网络还是认证问题。",
     ),
     "authentication": (
-        "Authentication was rejected. Check the login name, key access and "
-        "any required credential update on the collecting machine.",
-        "认证被拒绝。检查登录用户名、密钥权限，并在采集机器更新所需凭据。",
+        "Authentication was rejected. Check the login name and the key on the machine "
+        "that makes the connection.",
+        "认证被拒绝。请检查发起连接的电脑上的用户名和密钥。",
     ),
     "host_key": (
         "Host identity verification failed. Verify the host key with its administrator "
@@ -88,7 +88,7 @@ LOGIN_HINTS = {
     "network": (
         "The host is unreachable. Check the network, required VPN and jump-host route "
         "before retrying.",
-        "无法到达主机。重试前检查网络、所需 VPN 和跳板路由。",
+        "无法到达主机。请检查网络、VPN 和跳板机设置后再试。",
     ),
     "refused": (
         "The host refused the connection. Check the SSH port and whether "
@@ -105,7 +105,7 @@ def beyond(name: str) -> dict[str, tuple[str, str]]:
             f"The connection went through {name}, and the target rejected the login. "
             "This computer logs in with its own keys: check the login name and key access here.",
             f"连接已经过 {name}，但目标主机拒绝了登录。"
-            "本机用自己的密钥登录：请在本机检查登录用户名和密钥权限。",
+            "本机用自己的密钥登录：请在这台电脑上检查登录用户名和密钥。",
         ),
         "host_key": (
             f"The connection went through {name}, but the target's host key could not be "
@@ -294,10 +294,10 @@ async def _source_checks(
             check(
                 "node",
                 False,
-                "Collection node",
-                "采集节点",
-                "Select an existing collection node.",
-                "选择已存在的采集节点。",
+                "Reading machine or jump host",
+                "连接路径",
+                "Select an existing route.",
+                "请选择已有的连接路径。",
             )
         ]
     # A jump host this machine connects through, after checking that it reaches it.
@@ -305,7 +305,7 @@ async def _source_checks(
     if route is not None and not await route_check(route, add, starting):
         return rows
     if node is not None and source.get("node") and route is None:
-        starting("node", "Collection on the configured node", "在指定节点采集")
+        starting("node", "Read through the route", "经连接路径读取")
         try:
             async with asyncio.timeout(120):
                 batch = await nodes.collect(node, source)
@@ -314,28 +314,28 @@ async def _source_checks(
                 check(
                     "node",
                     False,
-                    "Collection on the configured node",
-                    "在指定节点采集",
-                    "Check the node connection and run doctor on that node.",
-                    "检查节点连接，并在该节点运行 doctor。",
+                    "Read through the route",
+                    "经连接路径读取",
+                    "Check the connection to the reading machine and run computedeck doctor there.",
+                    "检查到远程采集机的连接，并在那台机器上运行 computedeck doctor。",
                 )
             ]
-        add(check("node", True, "Collection on the configured node", "在指定节点采集"))
+        add(check("node", True, "Read through the route", "经连接路径读取"))
         for item in driver.info.checks:
             row = check(
                 item.capability,
                 item.capability in batch.capabilities,
                 item.label["en"],
                 item.label.get("zh-CN", item.label["en"]),
-                "Check command availability and permissions on the collection node.",
-                "检查采集节点上的命令和权限。",
+                "Check that the commands exist and may be run on the reading machine.",
+                "检查远程采集机上是否有这些命令、能否执行。",
                 optional=True,
             )
             add(row)
         return rows
     alias = source.get("ssh_alias") or ""
     options = []
-    if source["driver"] in {"slurm", "pbs", "lsf"} and source.get("username"):
+    if source["driver"] in {"slurm", "pbs", "lsf", "ssh"} and source.get("username"):
         options = ["-l", validate_username(source["username"])]
     if alias:
         installed = shutil.which("ssh") is not None
@@ -345,19 +345,22 @@ async def _source_checks(
                 installed,
                 "OpenSSH is installed",
                 "已安装 OpenSSH",
-                "Install the OpenSSH client on the collecting machine.",
-                "在采集机器安装 OpenSSH 客户端。",
+                "Install the OpenSSH client on the machine that makes the connection.",
+                "请在发起连接的电脑上安装 OpenSSH 客户端。",
             )
         )
         if not installed:
             return rows
-        starting("ssh_alias", "SSH alias resolves", "SSH 别名可解析")
+        starting("ssh_alias", "Address found", "地址解析")
+        # An address typed as it is has no Host entry to look into.
+        typed = False
         try:
             validate_alias(alias)
             config = await ssh_config(alias, options)
             hostname = config.get("hostname", "")
             if not hostname:
                 raise ValueError("No SSH host")
+            typed = hostname == alias.rpartition("@")[2]
             # ProxyJump/ProxyCommand may resolve a private hostname on the jump host.
             proxied = any(
                 config.get(key, "none") != "none" for key in ("proxyjump", "proxycommand")
@@ -373,19 +376,26 @@ async def _source_checks(
         fix = (
             (
                 "Check the Host alias in this computer's SSH config. "
-                f"Its HostName is resolved by {route['name']}, which connects to it.",
-                f"检查本机 SSH 配置中的 Host 别名。其 HostName 由 {route['name']} 解析并连接。",
+                f"Its HostName is looked up by {route['name']}, which connects to it.",
+                f"检查本机 SSH 配置里的 Host 别名。它的 HostName 由 {route['name']} 解析并连接。",
             )
             if route is not None
             else (
-                "Check the Host alias and HostName in the collecting machine's SSH config.",
-                "检查采集机器 SSH 配置中的 Host 别名和 HostName。",
+                f"{hostname} was not found. Check how it is spelled, then your network or VPN.",
+                f"找不到 {hostname}。先检查拼写，再检查网络和 VPN。",
+            )
+            if typed
+            else (
+                "The address was not found. Check your network or VPN, then the HostName "
+                f"of Host {alias} in ~/.ssh/config.",
+                f"解析不到这个地址。先检查网络和 VPN，再检查 ~/.ssh/config 里 Host {alias} "
+                "的 HostName。",
             )
         )
-        add(check("ssh_alias", resolved, "SSH alias resolves", "SSH 别名可解析", *fix))
+        add(check("ssh_alias", resolved, "Address found", "地址解析", *fix))
         if not resolved:
             return rows
-        starting("ssh_login", "SSH BatchMode login", "SSH BatchMode 登录")
+        starting("reach", "Reaches the host", "连接主机")
         failure = "unknown"
         try:
             await ssh.run(alias, "true", options)
@@ -396,24 +406,20 @@ async def _source_checks(
             # A process timeout may include time queued behind a collection.
             if failure == "timeout" and not isinstance(error, TimeoutError):
                 failure = "network"
-        add(
-            check(
-                "ssh_login",
-                connected,
-                "SSH BatchMode login",
-                "SSH BatchMode 登录",
-                *LOGIN_HINTS["unknown"],
-            )
-        )
+        # One command answers both: a host that did not answer was never asked to sign in, one
+        # that refused the login was reached. Where ssh says neither, only signing in failed.
+        silent = failure in {"network", "refused", "closed"}
+        if connected or silent or failure in {"authentication", "host_key"}:
+            add(check("reach", not silent, "Reaches the host", "连接主机"))
+        if not silent:
+            add(check("ssh_login", connected, "Signs in with a key", "能用密钥登录"))
         if not connected:
             hints = dict(LOGIN_HINTS)
             if route is not None:
                 # The jump host answered: what failed lies between it and the target.
                 hints.update(beyond(route["name"]))
-                failure = failure if failure in hints else "unknown"
-            if failure in hints:
-                en, zh = hints[failure]
-                rows[-1]["detail"] = {"en": en, "zh-CN": zh}
+            en, zh = hints.get(failure, hints["unknown"])
+            rows[-1]["detail"] = {"en": en, "zh-CN": zh}
             rows[-1]["command"] = shlex.join(
                 [
                     "ssh",
@@ -455,31 +461,43 @@ async def _source_checks(
                 found,
                 f"Command: {command}",
                 f"命令：{command}",
-                f"Install {command} or add it to the non-interactive PATH on the collecting host"
-                + (f", reached through {route['name']}." if route is not None else "."),
-                f"在采集主机安装 {command} 或将它加入非交互会话的 PATH"
-                + (f"（经由 {route['name']} 连接）。" if route is not None else "。"),
+                f"Install {command} there, or add it to the PATH that a command over SSH gets"
+                + (f" (reached through {route['name']})." if route is not None else "."),
+                f"在那台机器上安装 {command}，或把它加进通过 SSH 执行命令时的 PATH"
+                + (f"（经 {route['name']} 连接）。" if route is not None else "。"),
                 optional=command in {"sacct", "sacctmgr", "pbsnodes", "lshosts"},
             )
         )
     if source.get("credential"):
-        starting("credential", "Credential reference resolves", "凭据引用可解析")
+        starting("credential", "Read the saved key", "读取已保存的密钥")
         try:
-            available = bool(await asyncio.to_thread(credentials.resolve, source["credential"]))
+            key = await asyncio.to_thread(credentials.resolve, source["credential"]) or ""
         except Exception:
             # Resolver failures may quote secrets. Never include exception text or the value.
-            available = False
-        add(
-            check(
-                "credential",
-                available,
-                "Credential reference resolves",
-                "凭据引用可解析",
-                "Check the configured reference and the service's credential access. "
-                "Values are never displayed.",
-                "检查凭据引用及服务进程的访问权限。不会显示凭据内容。",
-            )
+            key = ""
+        # A cloud account's key is one word: its driver will not send anything else.
+        spaced = driver.kind == "cloud" and any(c.isspace() or ord(c) < 32 for c in key)
+        available = bool(key) and not spaced
+        row = check(
+            "credential",
+            available,
+            "Read the saved key",
+            "读取已保存的密钥",
+            "An API key has no spaces or line breaks. Paste it again."
+            if spaced
+            else "Check where the reference points, and that ComputeDeck can read it. "
+            "The key is never shown.",
+            "API 密钥里不能有空格或换行，请重新粘贴。"
+            if spaced
+            else "检查密钥存放的位置，以及 ComputeDeck 能否读取。密钥内容不会显示。",
         )
+        if available:
+            # A green tick here must not pass for the provider's.
+            row["detail"] = {
+                "en": "Whether the account accepts it is known once the account answers.",
+                "zh-CN": "账号是否接受它，要等账号响应后才知道。",
+            }
+        add(row)
     if not rows:
         add(
             check(
@@ -487,8 +505,9 @@ async def _source_checks(
                 False,
                 "Connection diagnostics",
                 "连接诊断",
-                "This driver has no connection checks. Refresh the source to verify collection.",
-                "此驱动没有连接检查。请刷新来源以验证采集。",
+                "There is no step to check for this kind. Press Refresh to see whether it "
+                "can be read.",
+                "这类连接没有可检查的步骤。点“刷新”看能否读取。",
                 optional=True,
             )
         )

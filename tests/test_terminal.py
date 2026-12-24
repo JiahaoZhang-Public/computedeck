@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from computedeck import cli, terminal
+from computedeck import cli, config, terminal
 from computedeck.store import Store, now
 
 AddSource = Callable[..., dict[str, Any]]
@@ -111,10 +111,10 @@ def test_status_counts_jobs_and_names_problems(
     assert (code, err) == (0, "")
     # Cluster B's jobs are unknown, so every total is a lower bound.
     assert out.splitlines()[0] == (
-        "≥ 2 GPUs in use   ≥ 2 GPUs queued   ≥ 1 running jobs   ≥ 1 queued jobs"
+        "2+ GPUs in use   2+ GPUs queued   1+ running jobs   1+ queued jobs"
     )
     assert "Cluster B" in out
-    assert "collection failed" in out
+    assert "Cluster B · bob: not connected" in out
 
     data = json.loads(run("status", "--json")[1])
     assert data["gpus_in_use"] is None
@@ -124,6 +124,31 @@ def test_status_counts_jobs_and_names_problems(
         ("Cluster A", "ok"),
         ("Cluster B", "error"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("driver", "error", "words", "color"),
+    [
+        ("slurm", {"code": "ssh_timeout"}, "not connected", "red"),
+        ("slurm", {"code": "collection_interrupted"}, "interrupted", "yellow"),
+        ("runpod", {"code": "http_status", "status": 429}, "limiting requests", "yellow"),
+        ("runpod", {"code": "http_status", "status": 503}, "failing on its side", "yellow"),
+    ],
+)
+def test_a_failed_connection_has_the_name_and_colour_it_has_in_the_app(
+    driver: str,
+    error: dict[str, Any],
+    words: str,
+    color: str,
+    add_source: AddSource,
+    run: Run,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add_source("Source A", driver=driver, status="error", error=error)
+    monkeypatch.setattr(terminal, "paint", lambda text, color: f"<{color}>{text}")
+    out = run("status")[1]
+    assert f"<{color}>●" in out
+    assert f": {words}" in out
 
 
 def test_status_without_sources_says_so(store: Store, run: Run) -> None:
@@ -258,7 +283,7 @@ def test_gpus_count_only_what_is_known_to_be_free(
     )
     (row,) = json.loads(run("gpus", "--json")[1])
     assert (row["free"], row["free_on_one_node"], row["usable"], row["partial"]) == (6, 6, 8, True)
-    assert "≥ 6" in run("gpus")[1]
+    assert "6+" in run("gpus")[1]
     assert run("gpus", "--count", "6", "--model", "h100")[0] == 0
     # Seven may be free, but nothing collected says so.
     code, out, _ = run("gpus", "--count", "7")
@@ -286,6 +311,25 @@ def test_a_cluster_whose_nodes_were_never_read_is_not_empty(
     assert "not read" in run("gpus")[1]
 
 
+def test_gpus_say_why_a_hand_added_machine_is_not_current(store: Store, run: Run) -> None:
+    config.apply(
+        store,
+        '[[instance]]\nplatform = "Lab"\nid = "a"\nname = "lab-box"\nhost = "192.0.2.5"\n'
+        "gpu_count = 4\n",
+    )
+    [added] = store.manual_instances()
+    # Checked once by hand, long enough ago that it no longer holds.
+    checked = {**added, "metrics_scope": "host_visible", "state": "unknown", "gpu_allocated": 1}
+    store.save_instance(checked)
+    (row,) = json.loads(run("gpus", "--json")[1])
+    assert (row["current"], row["automatic_reading"]) == (False, False)
+    assert "not read, automatic reading off" in run("gpus")[1]
+    seen = {"state": "running", "observed_at": now(), "last_probe_attempt": now()}
+    store.save_instance({**checked, **seen, "ssh_status": "reachable", "monitoring": True})
+    (row,) = json.loads(run("gpus", "--json")[1])
+    assert (row["free"], row["current"], row["automatic_reading"]) == (3, True, True)
+
+
 def test_example_data_needs_no_database(run: Run, tmp_path: Path) -> None:
     for command in ("status", "jobs", "gpus"):
         code, out, err = run(command, "--example")
@@ -302,9 +346,9 @@ def test_a_wrong_count_is_refused(value: str, run: Run) -> None:
 
 
 def test_wide_characters_keep_columns_aligned() -> None:
-    assert terminal.table(["A", "B"], [["作业", "1"], ["ab", "2"]]).splitlines() == [
+    assert terminal.table(["A", "B"], [["任务", "1"], ["ab", "2"]]).splitlines() == [
         "A     B",
-        "作业  1",
+        "任务  1",
         "ab    2",
     ]
 

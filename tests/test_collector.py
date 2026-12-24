@@ -1548,7 +1548,7 @@ async def test_the_services_own_errors_are_recorded_for_the_terminal(
 @pytest.mark.parametrize("hours", [4, 12, 24])
 def test_history_expires_for_one_source_collected_rarely(hours: int, store: Store) -> None:
     current = datetime.now(UTC)
-    old = (current - timedelta(days=31)).isoformat()
+    old = (current - timedelta(days=64)).isoformat()
     recent = [current - timedelta(hours=ago, minutes=5) for ago in range(hours, 49, hours)]
     for at in [old, *(value.isoformat() for value in recent)]:
         store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))

@@ -1,4 +1,5 @@
-"""What a Slurm job left behind, read on request: the end of its output and its memory use.
+"""What a Slurm job left behind, read on request: the end of its output, its memory use and
+where it was submitted from.
 
 Nothing read here is stored or logged: job output may hold secrets.
 """
@@ -87,6 +88,34 @@ def _output_paths(details: str) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def _plain(path: str) -> bool:
+    return bool(_PATH.fullmatch(path)) and path.isprintable()
+
+
+def _submitted(details: str) -> dict[str, str]:
+    """The folder a job was submitted from, and its script where ``Command=`` is that alone.
+
+    A command with arguments may hold a secret, and a space in a path cannot be told from the
+    one before an argument, so neither is passed on. Only a line that starts with the key
+    counts, and two such lines that disagree say nothing: a name may hold a line break.
+    """
+    lines = [line.strip() for line in details.splitlines()]
+
+    def only(key: str) -> str:
+        values = {line.removeprefix(key) for line in lines if line.startswith(key)}
+        value = values.pop() if len(values) == 1 else ""
+        return value if _plain(value) else ""
+
+    folder, script = only("WorkDir="), only("Command=")
+    if not folder:
+        return {}
+    # What srun or salloc ran is a program, which sbatch does not take.
+    interactive = any(line.startswith("Requeue=") and " BatchFlag=0 " in line for line in lines)
+    if script.split() != [script] or interactive:
+        return {"folder": folder}
+    return {"folder": folder, "script": script}
+
+
 def _sh(script: str) -> str:
     """Run by sh: csh reads ``2>`` as an argument and a redirection of stdout."""
     return shlex.join(["sh", "-c", script])
@@ -145,10 +174,11 @@ async def _why_empty(run: Run, path: str) -> str:
     return "permission_denied" if error.endswith("Permission denied") else "unreadable"
 
 
-async def _read_log(run: Run, job_id: str) -> Part:
+async def _read_log(run: Run, job_id: str, submitted: dict[str, str]) -> Part:
     details = await run(_show_job(job_id))
     if "JobId=" not in details:
         return None, "job_forgotten"
+    submitted.update(_submitted(details))
     reason = None
     for path in _output_paths(details):
         # One line more than is shown tells whether the file has more.
@@ -183,17 +213,23 @@ def _requested(job: dict[str, str]) -> float | None:
     return each * int(count) or None if count.isdigit() else None
 
 
+def _rows(output: str) -> list[dict[str, str]]:
+    """``sacct``'s rows by field. WorkDir is asked last: a folder's name may hold the ``|``."""
+    fields = (*_SACCT_FIELDS, "WorkDir")
+    return [
+        dict(zip(fields, columns, strict=False))
+        for line in output.splitlines()
+        if len(columns := line.split("|", len(_SACCT_FIELDS))) >= len(_SACCT_FIELDS)
+    ]
+
+
 def parse_memory(output: str, job_id: str) -> Part:
     """Requested and peak memory from one job's ``sacct`` rows.
 
     MaxRSS is the largest single task of a step. It compares with the job's request only
     when the job ran one task on one node (``basis`` "job", otherwise "task").
     """
-    rows = [
-        dict(zip(_SACCT_FIELDS, columns, strict=True))
-        for line in output.splitlines()
-        if len(columns := line.split("|")) == len(_SACCT_FIELDS)
-    ]
+    rows = _rows(output)
     job = next((row for row in rows if row["JobID"] == job_id), None)
     if job is None:
         return None, "no_accounting"
@@ -214,26 +250,35 @@ def parse_memory(output: str, job_id: str) -> Part:
     return memory, reason
 
 
-async def _read_memory(run: Run, job_id: str) -> Part:
-    command = shlex.join(
-        [
-            "sacct",
-            "-j",
-            job_id,
-            "--parsable2",
-            "--noheader",
-            "--units=M",
-            "--format=" + ",".join(_SACCT_FIELDS),
-        ]
-    )
-    try:
-        output = await run(command)
-    except ssh.SSHError as error:
-        # 255 is ssh's own failure; any other status is sacct's.
-        if error.returncode == 255:
-            raise
-        return None, "no_accounting"
-    return parse_memory(output, job_id)
+async def _read_memory(run: Run, job_id: str, submitted: dict[str, str]) -> Part:
+    # WorkDir tells the folder of a job Slurm has forgotten. An sacct that does not know the
+    # field refuses the whole query, which is then asked without it.
+    for fields in ((*_SACCT_FIELDS, "WorkDir"), _SACCT_FIELDS):
+        command = shlex.join(
+            [
+                "sacct",
+                "-j",
+                job_id,
+                "--parsable2",
+                "--noheader",
+                "--units=M",
+                "--format=" + ",".join(fields),
+            ]
+        )
+        try:
+            output = await run(command)
+        except ssh.SSHError as error:
+            # 255 is ssh's own failure; any other status is sacct's.
+            if error.returncode == 255:
+                raise
+            continue
+        folder = next(
+            (row.get("WorkDir", "") for row in _rows(output) if row["JobID"] == job_id), ""
+        )
+        if _plain(folder):
+            submitted.setdefault("folder", folder)
+        return parse_memory(output, job_id)
+    return None, "no_accounting"
 
 
 async def _attempt(reading: Awaitable[Part]) -> Part:
@@ -245,13 +290,15 @@ async def _attempt(reading: Awaitable[Part]) -> Part:
         return None, "unreachable"
 
 
-def answer(log: Part, memory: Part) -> dict[str, Any]:
+def answer(log: Part, memory: Part, submitted: dict[str, str] | None = None) -> dict[str, Any]:
+    """``folder`` and ``script`` are there only where Slurm told them."""
     return {
         "log": log[0],
         "log_reason": log[1],
         "memory": memory[0],
         "memory_reason": memory[1],
         "observed_at": now(),
+        **(submitted or {}),
     }
 
 
@@ -274,12 +321,14 @@ async def inspect(store: Store, source: dict[str, Any], job_id: str) -> dict[str
     except ValueError:
         return unavailable("unreachable")
     run = partial(ssh.run, alias, options=["-l", username])
+    submitted: dict[str, str] = {}
     with route:
-        log = await _attempt(_read_log(run, job_id))
+        log = await _attempt(_read_log(run, job_id, submitted))
         # A host that did not answer is not asked again.
         if log[1] in ("timeout", "unreachable"):
-            return answer(log, log)
-        return answer(log, await _attempt(_read_memory(run, job_id)))
+            return answer(log, log, submitted)
+        memory = await _attempt(_read_memory(run, job_id, submitted))
+        return answer(log, memory, submitted)
 
 
 async def read(

@@ -101,21 +101,29 @@ class LambdaCloudDriver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Lambda Cloud", "zh-CN": "Lambda Cloud"},
         description={
-            "en": "Instances and their prices.",
-            "zh-CN": "实例和单价。",
+            "en": "Machines and their prices.",
+            "zh-CN": "机器和单价。",
         },
         details={
-            "en": "Lists instances with an API key that the service on {where} can read. "
+            "en": "Lists machines with an API key that the service on {where} can read. "
             "SSH uses the instance's public IP as user ubuntu.",
-            "zh-CN": "使用{where}服务能读取到的 API Key 列出实例。"
-            "SSH 使用实例的公网 IP，用户为 ubuntu。",
+            "zh-CN": "ComputeDeck 用{where}上保存的 API 密钥读取机器列表。"
+            "SSH 使用机器的公网 IP，用户为 ubuntu。",
         },
-        fields=[credential_field("env:LAMBDA_API_KEY")],
+        fields=[
+            credential_field(
+                "env:LAMBDA_API_KEY",
+                hint={
+                    "en": "In the Lambda Cloud console, under API keys.",
+                    "zh-CN": "在 Lambda Cloud 控制台的 API keys 里创建。",
+                },
+            )
+        ],
         checks=[
             DriverCheck(
                 capability="instances",
                 command="API",
-                label={"en": "Instances", "zh-CN": "实例列表"},
+                label={"en": "Machines", "zh-CN": "机器列表"},
             )
         ],
         default_name="Lambda Cloud",

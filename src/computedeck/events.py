@@ -13,6 +13,10 @@ Types:
 - ``source.failed``: a source that worked could not be collected.
 - ``source.recovered``: a failing source was collected again.
 - ``source.gap`` / ``service.gap``: a span without observations (explicit subscriptions only).
+- ``machine.idle`` / ``cluster.down``: a state that has begun, recorded by the notifications
+  tool while it is on (explicit subscriptions only).
+- ``cost.limit``: a day has cost more than the limit, recorded by the same tool while a rule
+  asks for it (explicit subscriptions only).
 """
 
 from collections import Counter
@@ -21,13 +25,21 @@ from typing import Any
 
 from .drivers import Batch
 from .drivers.base import job_time
-from .store import now
+from .store import ASCII_LOWER, holds_word, now, outcomes_called
 from .summary import RUNNING
 
 LEGACY_TYPES = ("job.started", "job.ended", "job.failed", "source.failed", "source.recovered")
 TYPES = (*LEGACY_TYPES, "job.finished")
 GAP_TYPES = ("service.gap", "source.gap")
-CHANGE_TYPES = ("change.source", "change.node", "change.instance", "change.tool", "change.import")
+STANDING_TYPES = ("machine.idle", "cluster.down", "cost.limit")
+CHANGE_TYPES = (
+    "change.source",
+    "change.node",
+    "change.instance",
+    "change.tool",
+    "change.import",
+    "change.token",
+)
 FAILURE_OUTCOMES = (
     "failed",
     "timeout",
@@ -404,6 +416,7 @@ def filter_events(
     until: str | None = None,
     q: str | None = None,
     include_changes: bool = False,
+    overlap: bool = False,
     dashboard: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Example-mode counterpart of Store.query_events; apply before grouping and paging."""
@@ -418,8 +431,32 @@ def filter_events(
         if dashboard
         else {}
     )
-    # Match SQLite LIKE: case-insensitive for ASCII letters only.
-    ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+    words = (q or "").translate(ASCII_LOWER).split()
+    # A word that is the whole id of a job means that job alone. The scheduler's own part of
+    # an id comes after the last colon.
+    ids = {
+        str(row["data"]["job"].get("id")).rsplit(":", 1)[-1].translate(ASCII_LOWER)
+        for row in rows
+        if not row.get("silent") and row["data"].get("job")
+    }
+    overlap = overlap and bool(since and until)
+    before = datetime.fromisoformat(until) if until else None
+
+    def began_before(data: dict[str, Any]) -> bool:
+        started = data.get("started_at")
+        return bool(started and before and datetime.fromisoformat(started) < before)
+
+    # The runs the period's end records tell, so that their starts are not told as well.
+    told = set()
+    if overlap:
+        told = {
+            ((row["data"].get("job") or {}).get("id"), row["data"]["started_at"])
+            for row in rows
+            if row["type"] == "job.finished"
+            and not row.get("silent")
+            and datetime.fromisoformat(row["at"]) >= datetime.fromisoformat(since or "")
+            and began_before(row["data"])
+        }
     result = []
     for row in rows:
         kind, data = row["type"], row["data"]
@@ -433,13 +470,16 @@ def filter_events(
             "started": kind == "job.started",
         }
         categories = {
-            "failed": failed or kind == "source.failed",
+            "failed": failed or kind in ("source.failed", "cluster.down"),
             "jobs": kind.startswith("job."),
             "sources": kind in ("source.failed", "source.recovered"),
             "gaps": kind in GAP_TYPES,
             "changes": kind.startswith("change."),
             "plugins": kind == "change.tool",
         }
+        # A machine sitting idle is a state its own pages show, not something that happened.
+        if kind == "machine.idle":
+            continue
         if row.get("silent") or (not include_changes and kind.startswith("change.")):
             continue
         if types and kind not in types or category and not categories[category]:
@@ -456,19 +496,33 @@ def filter_events(
             continue
         if job is not None and task.get("id") != job:
             continue
-        if until and datetime.fromisoformat(row["at"]) >= datetime.fromisoformat(until):
+        if before and datetime.fromisoformat(row["at"]) >= before:
+            if not (overlap and kind == "job.finished" and began_before(data)):
+                continue
+        if kind == "job.started" and (task.get("id"), data.get("started_at")) in told:
             continue
         if since and datetime.fromisoformat(row["at"]) < datetime.fromisoformat(since):
             continue
-        if q and not any(
-            q.translate(ascii_lower) in str(value or "").translate(ascii_lower)
+        texts = [
+            str(value or "").translate(ASCII_LOWER)
             for value in (
                 data.get("cluster_id"),
                 task.get("id"),
                 task.get("name"),
+                task.get("node"),
+                task.get("user"),
+                data.get("username"),
                 data.get("source_name"),
                 data.get("name"),
             )
+        ]
+        own = texts[1].rsplit(":", 1)[-1]
+        if not all(
+            own == word
+            if word in ids
+            else any(holds_word(text, word) for text in texts)
+            or data.get("outcome") in outcomes_called(word)
+            for word in words
         ):
             continue
         result.append(row)
@@ -505,6 +559,7 @@ def group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         unknown = [event for event in siblings if time_field and not event["data"].get(time_field)]
         announced = sum(bool(event["data"].get("failure_announced")) for event in siblings)
+        outcomes = Counter(event["data"].get("outcome") or "unknown" for event in siblings)
         result.append(
             {
                 **siblings[0],
@@ -538,6 +593,8 @@ def group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             else 1
                             if event["data"].get("outcome") == "unknown"
                             else 2,
+                            # The odd one out of sixty comes first, not last.
+                            outcomes[event["data"].get("outcome") or "unknown"],
                             -event["id"],
                         ),
                     )[:50],

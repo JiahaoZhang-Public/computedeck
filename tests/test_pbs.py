@@ -375,6 +375,44 @@ def test_nodes_read_gpus_and_treat_absent_assignments_as_zero() -> None:
     assert cpu["partitions"] == ["cpu"]
 
 
+def test_node_memory_is_read_and_stays_unknown_where_not_stated() -> None:
+    nodes = {item["name"]: item for item in pbs.parse_nodes(NODES, SOURCE)}
+    memory = {
+        name: (item["memory_mb"], item["memory_allocated_mb"]) for name, item in nodes.items()
+    }
+    assert memory["node001"] == (515000, 65536)
+    # Zero is left out of resources_assigned, as for GPUs.
+    assert memory["node003"] == (515000, 0)
+    assert memory["cpu001"] == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("written", "megabytes"),
+    [
+        ("1tb", 1048576),
+        ("503gb", 515072),
+        ("528486400kb", 516100),
+        ("2147483648b", 2048),
+        ("2147483648", 2048),
+        ("plenty", None),
+    ],
+)
+def test_node_memory_in_any_unit_pbs_writes(written: str, megabytes: int | None) -> None:
+    one = node("node001", resources_available={"mem": written, "ncpus": 64, "ngpus": 4})
+    output = json.dumps({**ENVELOPE, "nodes": {"node001": one}})
+    assert pbs.parse_nodes(output, SOURCE)[0]["memory_mb"] == megabytes
+
+
+def test_a_node_that_cannot_take_work_keeps_its_comment() -> None:
+    nodes = {
+        "node001": node("node001", state="offline", comment="Kernel\n  update"),
+        "node002": node("node002", comment="rack B"),
+    }
+    out, free = pbs.parse_nodes(json.dumps({**ENVELOPE, "nodes": nodes}), SOURCE)
+    assert out["reason"] == "Kernel update"
+    assert "reason" not in free
+
+
 def test_node_states_the_web_app_must_not_count_as_usable() -> None:
     red = re.compile(r"down|drain|fail|maint|not_resp|unknown|invalid|\*", re.IGNORECASE)
     for state in ("offline", "down", "stale", "state-unknown", "unresolvable", "maintenance"):

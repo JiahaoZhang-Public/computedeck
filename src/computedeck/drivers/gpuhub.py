@@ -78,12 +78,16 @@ class GPUHubDriver(CloudDriver):
     name: ClassVar[str] = "gpuhub"
     label: ClassVar[dict[str, str]] = {"en": "GPUhub", "zh-CN": "GPUhub"}
     description: ClassVar[dict[str, str]] = {
-        "en": "Balance and Elastic Deployment containers.",
-        "zh-CN": "账户余额和弹性部署容器。",
+        "en": "Your balance, and the machines of Elastic Deployment.",
+        "zh-CN": "账户余额，以及弹性部署里的机器。",
     }
     base_url: ClassVar[str] = "https://api.gpuhub.com"
     fallback_urls: ClassVar[tuple[str, ...]] = ("https://www.gpuhub.com",)
     key_env: ClassVar[str] = "GPUHUB_API_KEY"
+    key_hint: ClassVar[dict[str, str]] = {
+        "en": "In the GPUhub console: Settings → Tokens.",
+        "zh-CN": "在 GPUhub 控制台的 Settings → Tokens 里创建。",
+    }
     auth_scheme: ClassVar[str] = ""
     beta: ClassVar[bool] = True
 

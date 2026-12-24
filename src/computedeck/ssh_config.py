@@ -28,7 +28,8 @@ def validate_username(value: str) -> str:
 def validate_endpoint(instance: dict[str, Any]) -> None:
     if not _HOST.fullmatch(str(instance.get("host") or "")):
         raise ValueError("SSH host must be a hostname or an IP address, without shell syntax")
-    validate_username(str(instance.get("username") or ""))
+    if instance.get("username"):
+        validate_username(str(instance["username"]))
     port = instance.get("port")
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError("SSH port must be between 1 and 65535")
@@ -57,7 +58,7 @@ def _host_block(instance: dict[str, Any], alias: str) -> list[str]:
     lines = [
         f"Host {alias}",
         f"    HostName {instance['host']}",
-        f"    User {instance['username']}",
+        *([f"    User {instance['username']}"] if instance.get("username") else []),
         f"    Port {instance['port']}",
         "    BatchMode yes",
         "    StrictHostKeyChecking yes",

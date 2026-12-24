@@ -49,6 +49,7 @@ def test_fresh_store_has_no_sources_and_default_settings(tmp_path: Path) -> None
         "server_name": None,
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     data = store.dashboard()
     assert data["mode"] == "live"
@@ -70,6 +71,7 @@ def test_settings_persist_and_reject_unknown_keys(tmp_path: Path) -> None:
         "server_name": None,
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     store.save_settings({"server_name": "Lab server"})
     with pytest.raises(ValueError, match="Unknown setting"):
@@ -81,6 +83,7 @@ def test_settings_persist_and_reject_unknown_keys(tmp_path: Path) -> None:
         "server_name": "Lab server",
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     reopened.db.close()
 
@@ -617,6 +620,7 @@ def test_an_unreadable_row_is_skipped_logged_and_counted(
             "server_name": None,
             "low_use_threshold": 10,
             "low_use_window_minutes": 60,
+            "cost_limits": {},
         }
         assert store.plugin_settings("chat") == {}
         assert [event["key"] for event in store.recent_events()] == ["ok"]
@@ -777,7 +781,7 @@ def test_probe_preserves_per_gpu_rows_and_sample_time(store: Store) -> None:
         },
     )
     readings = parse_probe('{"cpu_utilization": 20}')
-    assert "gpus" not in readings and "gpus_observed_at" not in readings
+    assert readings["gpus_observed_at"] != sampled
     store.update_cloud_metrics("gpu-box:a", endpoint, readings)
     row = next(row for row in store.dashboard()["instances"] if row["id"] == "gpu-box:a")
     assert row["gpus"] == [gpu]

@@ -188,7 +188,7 @@ def test_shared_cluster_uses_worst_fresh_login_state(reverse: bool) -> None:
     assert {item["kind"] for item in derive(rows)} == {"source_stale", "cluster_degraded"}
 
 
-def test_only_stable_failed_ssh_checks_on_monitored_instances() -> None:
+def test_every_failed_ssh_check_needs_its_reader_and_is_said_once() -> None:
     instance = {
         "id": "box",
         "name": "dev-box",
@@ -197,17 +197,24 @@ def test_only_stable_failed_ssh_checks_on_monitored_instances() -> None:
         "last_probe_attempt": NOW.isoformat(),
     }
     data = {
-        "sources": [source(enabled=False)],
+        "sources": [
+            source(enabled=False),
+            source(id="box", driver="ssh", status="error", error={"code": "ssh_timeout"}),
+        ],
         "instances": [
             {**instance, "id": "manual", "manual": True, "monitoring": True},
             {**instance, "id": "provider", "source_id": "cloud"},
             {**instance, "id": "off", "manual": True, "monitoring": False},
             {**instance, "id": "disabled", "source_id": "cluster-a-alice"},
+            # Its connection says it failed.
+            {**instance, "id": "of-source", "source_id": "box"},
             {**instance, "id": "unchecked", "ssh_status": "unverified"},
         ],
     }
-    items = attention.derive(data, DESCRIPTIONS, now=NOW)
-    assert [item["subject"]["id"] for item in items] == ["manual", "provider"]
+    found = attention.derive(data, DESCRIPTIONS, now=NOW)
+    assert [item["subject"]["id"] for item in found if item["kind"] == "source_failed"] == ["box"]
+    items = [item for item in found if item["kind"] != "source_failed"]
+    assert [item["subject"]["id"] for item in items] == ["manual", "provider", "off"]
     assert all(item["kind"] == "instance_ssh_failed" for item in items)
     assert all(item["since"] is None for item in items)
     assert all(item["observed_at"] == NOW.isoformat() for item in items)
@@ -341,13 +348,12 @@ def test_warning_order_is_stable_but_changed_status_reopens() -> None:
     assert derive([row], state=state)[0]["muted"] is None
 
 
-def test_demo_contains_acknowledged_and_snoozed_items() -> None:
+def test_demo_hides_one_item_for_a_while() -> None:
     data = demo.dashboard()
-    assert {item["muted"]["state"] for item in data["attention"] if item["muted"]} == {
-        "acknowledged",
-        "snoozed",
-    }
-    assert data["attention_count"] == 5
+    muted = [item["muted"] for item in data["attention"] if item["muted"]]
+    assert [entry["state"] for entry in muted] == ["snoozed"]
+    # The outage of a whole cluster is among them: it is never hidden in the example.
+    assert data["attention_count"] == 6
     assert all(item["mutable"] is True for item in data["attention"])
 
 

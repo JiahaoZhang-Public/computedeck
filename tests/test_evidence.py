@@ -170,6 +170,111 @@ async def test_without_accounting_memory_is_unknown(
     assert result["log"] is not None
 
 
+def submitted(*fields: str) -> str:
+    """``scontrol show job`` with these lines, each as it prints them: indented, one field."""
+    return DETAILS + "".join(f"   {field}\n" for field in fields)
+
+
+FOLDER = "WorkDir=/home/alice/vision"
+
+
+@pytest.mark.parametrize(
+    ("fields", "folder", "script"),
+    [
+        (
+            ["Command=/home/alice/vision/train.sh", FOLDER],
+            "/home/alice/vision",
+            "/home/alice/vision/train.sh",
+        ),
+        # Odd names are names all the same: quoting them is the page's business.
+        (
+            ["Command=/home/alice/$(id);it's.sh", "WorkDir=/home/alice/my 实验"],
+            "/home/alice/my 实验",
+            "/home/alice/$(id);it's.sh",
+        ),
+        # A --wrap job has no script, and an argument may hold a secret: neither is told.
+        (["Command=(null)", FOLDER], "/home/alice/vision", None),
+        (
+            ["Command=/home/alice/vision/train.sh --token hunter2", FOLDER],
+            "/home/alice/vision",
+            None,
+        ),
+        (["Command=train.sh", FOLDER], "/home/alice/vision", None),
+        (["Command=/home/alice/a\x7f.sh", FOLDER], "/home/alice/vision", None),
+        # What srun ran is not something sbatch takes.
+        (
+            ["Requeue=1 Restarts=0 BatchFlag=0 Reboot=0 ExitCode=1:0", "Command=/bin/bash", FOLDER],
+            "/home/alice/vision",
+            None,
+        ),
+        (["Command=/home/alice/vision/train.sh"], None, None),
+        (["WorkDir=relative/folder"], None, None),
+    ],
+)
+async def test_where_a_job_was_submitted_from(
+    store: Store,
+    source: dict[str, Any],
+    cluster: Cluster,
+    fields: list[str],
+    folder: str | None,
+    script: str | None,
+) -> None:
+    cluster.details = submitted(*fields)
+    result = await inspect(store, source)
+    assert (result.get("folder"), result.get("script")) == (folder, script)
+    # Nothing is told by a value that is not known.
+    assert all(result[key] for key in ("folder", "script") if key in result)
+    assert "hunter2" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "x Command=/tmp/evil.sh WorkDir=/tmp/evil Comment=Command=/tmp/evil.sh",
+        # A line break in a name makes a line of its own, which the real one then disputes.
+        "x\nCommand=/tmp/evil.sh\nWorkDir=/tmp/evil",
+    ],
+)
+async def test_a_job_name_is_not_read_as_a_field(
+    store: Store, source: dict[str, Any], cluster: Cluster, name: str
+) -> None:
+    cluster.details = f"JobId=41 JobName={name}\n   Command=/home/alice/t.sh\n   {FOLDER}\n"
+    result = await inspect(store, source)
+    assert "evil" not in str(result)
+
+
+async def test_accounting_tells_the_folder_of_a_forgotten_job(
+    store: Store, source: dict[str, Any], cluster: Cluster
+) -> None:
+    cluster.details = ""
+    # The folder is the last column, so that a name with the separator costs no figure.
+    job, *steps = ACCOUNTING.splitlines()
+    cluster.accounting = "\n".join([f"{job}|/home/alice/a|b", *(f"{step}|" for step in steps)])
+    result = await inspect(store, source)
+    assert (result["log_reason"], result["folder"]) == ("job_forgotten", "/home/alice/a|b")
+    assert "script" not in result and result["memory"]["peak_mb"] == 63990
+    assert cluster.commands[-1].endswith(",WorkDir")
+    assert len([c for c in cluster.commands if c.startswith("sacct")]) == 1
+
+
+async def test_an_sacct_without_the_folder_still_tells_the_memory(
+    store: Store, source: dict[str, Any], cluster: Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster.details = ""
+    run = cluster.run
+
+    async def older(alias: str, command: str, options: list[str] | None = None) -> str:
+        output = await run(alias, command, options)
+        if "WorkDir" in command:
+            raise ssh.SSHError('sacct: error: Invalid field requested: "WorkDir"', 1)
+        return output
+
+    monkeypatch.setattr(ssh, "run", older)
+    result = await inspect(store, source)
+    assert result["memory"] == {"requested_mb": 64000, "peak_mb": 63990, "basis": "job"}
+    assert result["memory_reason"] is None and "folder" not in result
+
+
 def row(job: str, **changes: str) -> str:
     values = {
         "JobID": job,
@@ -325,7 +430,11 @@ def test_example_jobs_have_fictional_evidence(tmp_path: Path, cluster: Cluster) 
         failures = {job["state"]: job for job in data["recent_failures"]}
         oom = get(failures["OUT_OF_MEMORY"])
         assert "Traceback" in oom["log"]["text"] and oom["memory"]["peak_mb"]
-        assert "TIME LIMIT" in get(failures["TIMEOUT"])["log"]["text"]
+        assert oom["script"].startswith(f"{oom['folder']}/") and "/home/alice/" in oom["folder"]
+        timeout = get(failures["TIMEOUT"])
+        assert "TIME LIMIT" in timeout["log"]["text"]
+        # One failed example has neither, so that the placeholder is seen.
+        assert "folder" not in timeout and "script" not in timeout
         node = get(failures["NODE_FAIL"])
         assert (node["log"], node["log_reason"]) == (None, "file_gone")
         running = next(job for job in data["jobs"] if job["state"] == "RUNNING")

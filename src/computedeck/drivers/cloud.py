@@ -153,6 +153,8 @@ class CloudDriver:
     # Tried in order when the first cannot be reached (some networks block one host).
     fallback_urls: ClassVar[tuple[str, ...]] = ()
     key_env: ClassVar[str]
+    # Where the reader finds the key, and the least it must allow.
+    key_hint: ClassVar[Text] = {}
     auth_header: ClassVar[str] = "Authorization"
     # "Bearer" sends "Bearer <key>"; "" sends the key alone.
     auth_scheme: ClassVar[str] = "Bearer"
@@ -169,21 +171,21 @@ class CloudDriver:
             label=cls.label,
             description=cls.description
             or {
-                "en": "Instances and their prices.",
-                "zh-CN": "实例和单价。",
+                "en": "Machines and their prices.",
+                "zh-CN": "机器和单价。",
             },
             details={
-                "en": "Lists instances with an API key that the service on {where} can read. "
+                "en": "Lists machines with an API key that the service on {where} can read. "
                 "Nothing is created, started or stopped.",
-                "zh-CN": "使用{where}服务能读取到的 API Key 列出实例，"
-                "不会创建、启动或停止任何实例。",
+                "zh-CN": "ComputeDeck 用{where}上保存的 API 密钥读取机器列表，"
+                "不会创建、启动或停止任何机器。",
             },
-            fields=[credential_field(f"env:{cls.key_env}"), *cls.fields],
+            fields=[credential_field(f"env:{cls.key_env}", hint=cls.key_hint), *cls.fields],
             checks=[
                 DriverCheck(
                     capability="instances",
                     command="API",
-                    label={"en": "Instances", "zh-CN": "实例列表"},
+                    label={"en": "Machines", "zh-CN": "机器列表"},
                     warning="instances_unavailable",
                 )
             ],

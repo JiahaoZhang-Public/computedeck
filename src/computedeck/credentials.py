@@ -1,4 +1,4 @@
-"""Credential references. Secrets are looked up when needed and never stored by ComputeDeck.
+"""Credential references. Secrets are looked up when needed and never kept in ComputeDeck's data.
 
 A reference is ``scheme:name``. Built-in schemes:
 
@@ -8,17 +8,22 @@ A reference is ``scheme:name``. Built-in schemes:
 - ``file:~/.config/computedeck/runpod`` reads a file that only its owner can read (for
   machines without a keychain, such as a collection node reached over SSH).
 
-Plugins can register further schemes.
+Plugins can register further schemes. ``keep`` puts a pasted secret in the OS keychain and
+returns the reference to it; ``forget`` deletes such an entry again.
 """
 
 import os
 import re
+import secrets
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 from .errors import SourceError
 
 Resolver = Callable[[str], str | None]
+# Every reference that ``keep`` returns begins with this.
+KEPT = "keychain:computedeck/"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _KEYCHAIN = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.@-]{1,100}\Z")
 
@@ -27,17 +32,54 @@ def _env(name: str) -> str | None:
     return os.environ.get(name) or None
 
 
-def _keychain(name: str) -> str | None:
-    service, _, account = name.partition("/")
+def _with_keychain[T](action: Callable[[ModuleType], T]) -> T:
     try:
         import keyring
         from keyring.errors import KeyringError
     except ImportError:
         raise SourceError("keychain_unavailable") from None
     try:
-        return keyring.get_password(service, account)
+        return action(keyring)
     except KeyringError as error:
         raise SourceError("keychain_unavailable", type(error).__name__) from None
+
+
+def _keychain(name: str) -> str | None:
+    service, _, account = name.partition("/")
+    return _with_keychain(lambda keyring: keyring.get_password(service, account))
+
+
+def keep(secret: str, label: str) -> str:
+    """Store a pasted secret in the OS keychain; only the reference to it comes back.
+
+    Random characters end the account, so that it never replaces an entry that exists.
+    """
+    account = f"{label}-{secrets.token_hex(3)}"
+    try:
+        _with_keychain(lambda keyring: keyring.set_password("computedeck", account, secret))
+    except SourceError:
+        raise
+    except Exception:
+        # A keyring backend may quote the secret in its exception.
+        raise SourceError("keychain_unavailable") from None
+    return validate_reference(f"{KEPT}{account}")
+
+
+def forget(reference: str) -> None:
+    """Delete an entry that ``keep`` made; one that is already gone is as asked."""
+    account = reference.removeprefix(KEPT)
+
+    def delete(keyring: ModuleType) -> None:
+        if keyring.get_password("computedeck", account) is not None:
+            keyring.delete_password("computedeck", account)
+
+    try:
+        _with_keychain(delete)
+    except SourceError:
+        raise
+    except Exception:
+        # A keyring backend may quote the secret in its exception.
+        raise SourceError("keychain_unavailable") from None
 
 
 _FILE = re.compile(r"(~/|/)[A-Za-z0-9_./@+-]{1,300}\Z")

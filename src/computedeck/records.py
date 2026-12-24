@@ -1,7 +1,8 @@
 """Validated inputs and the stored records built from them; shared by the API and config import."""
 
+import hashlib
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -9,9 +10,23 @@ SLUG = r"[a-z0-9][a-z0-9-]{0,39}"
 USERNAME = r"^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$|^$"
 
 
+def ascii_slug(value: str) -> str:
+    """The letters a-z and digits of a name; empty where it has none."""
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:40].strip("-")
+
+
+def wide_letters(value: str) -> str:
+    """The letters of a name that its slug leaves out, such as Chinese characters."""
+    return "".join(char for char in value.casefold() if char.isalnum() and not char.isascii())
+
+
+def name_digest(value: str) -> str:
+    return "n" + hashlib.sha256(value.casefold().encode()).hexdigest()[:8]
+
+
 def slug(value: str) -> str:
     """Stable identifier from a display name. Raises ValueError if nothing usable remains."""
-    result = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:40].strip("-")
+    result = ascii_slug(value) or (name_digest(value) if wide_letters(value) else "")
     if not result:
         raise ValueError("name_required")
     return result
@@ -56,10 +71,12 @@ class InstanceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: str = Field(min_length=1, max_length=60)
     name: str = Field(min_length=1, max_length=100)
-    external_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+    # The provider's own id for it; a machine without one is given its name (`unused_id`).
+    external_id: str = Field(default="", max_length=64, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9_.-]*)?$")
     host: str = Field(min_length=1, max_length=253)
     port: int = Field(default=22, ge=1, le=65535)
-    username: str = Field(default="root", pattern=r"^[a-zA-Z_][a-zA-Z0-9_.-]*$")
+    # Left out, SSH and its configuration decide who logs in.
+    username: str = Field(default="", pattern=r"^([a-zA-Z_][a-zA-Z0-9_.-]*)?$")
     identity_file: str | None = Field(default=None, max_length=512)
     existing_alias: bool = False
     gpu_count: int | None = Field(default=None, ge=0, le=1024)
@@ -83,12 +100,23 @@ class InstanceInput(BaseModel):
         return value or None
 
 
+# What a day may cost before a notification says so, in each currency that has a limit.
+CostLimits = Annotated[
+    dict[
+        Annotated[str, Field(pattern=r"^[A-Z]{3}$")],
+        Annotated[float, Field(gt=0, le=1e9, strict=True)],
+    ],
+    Field(max_length=20),
+]
+
+
 class SettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     language: Literal["en", "zh-CN"] | None = None
     server_name: str | None = Field(default=None, max_length=80)
     low_use_threshold: int = Field(default=10, ge=1, le=50, strict=True)
     low_use_window_minutes: int = Field(default=60, ge=30, le=360, strict=True)
+    cost_limits: CostLimits = Field(default_factory=dict)
 
 
 def source_record(body: SourceInput) -> dict[str, Any]:
@@ -117,7 +145,18 @@ def source_record(body: SourceInput) -> dict[str, Any]:
 
 
 def instance_id(body: InstanceInput) -> str:
+    if not body.external_id:
+        raise ValueError("external_id is required")
     return f"manual:{slug(body.platform)}-{body.external_id}"
+
+
+def unused_id(body: InstanceInput, taken: set[str]) -> str:
+    """The id of a machine that has none of its own: its name, numbered if that is taken."""
+    base = ascii_slug(body.name) or "machine"
+    candidate, number = base, 2
+    while instance_id(body.model_copy(update={"external_id": candidate})) in taken:
+        candidate, number = f"{base}-{number}", number + 1
+    return candidate
 
 
 def instance_record(body: InstanceInput) -> dict[str, Any]:
@@ -155,6 +194,8 @@ def keep_instance_probe(record: dict[str, Any], old: dict[str, Any] | None) -> N
         "last_probe_attempt",
         "gpu_allocated",
         "gpu_observed_count",
+        "gpus",
+        "gpus_observed_at",
         "probe_warnings",
         "ssh_endpoint",
         "host_name",

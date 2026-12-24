@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from computedeck import app as api
 from computedeck import collector as collector_module
+from computedeck import events
 from computedeck.drivers import ssh, ssh_host
 from computedeck.drivers.base import Batch, SourceError
 from computedeck.drivers.slurm import SlurmDriver
@@ -156,7 +157,7 @@ def test_drivers_are_listed_with_their_kind(client: TestClient) -> None:
         "squeue",
         "scontrol",
         "assoc_mgr",
-        "association QOS",
+        "sacctmgr",
         "sacct",
     ]
     assert listed["runpod"]["fields"][0]["default"] == "env:RUNPOD_API_KEY"
@@ -234,6 +235,167 @@ def test_source_lifecycle(client: TestClient) -> None:
     assert [row["id"] for row in client.get("/api/dashboard").json()["sources"]] == [
         "cluster-a-bob"
     ]
+
+
+def test_a_name_and_a_login_can_be_corrected(client: TestClient, data_dir: Path) -> None:
+    post(client, "/api/sources", CLUSTER)
+    post(client, "/api/sources", {**CLUSTER, "username": "bob"})
+    store = Store(data_dir / "computedeck.sqlite")
+    stored = store.source("cluster-a-alice")
+    assert stored
+    store.save_source({**stored, "last_success": "2026-01-01T00:00:00+00:00"})
+
+    renamed = client.put(
+        "/api/sources/cluster-a-alice", json={"name": "Cluster One"}, headers=HEADERS
+    ).json()
+    # The id and what was read stay; the cluster's other login is renamed with it.
+    assert (renamed["id"], renamed["last_success"]) == (
+        "cluster-a-alice",
+        "2026-01-01T00:00:00+00:00",
+    )
+    assert [row["name"] for row in store.sources()] == ["Cluster One", "Cluster One"]
+
+    taken = client.put("/api/sources/cluster-a-alice", json={"username": "bob"}, headers=HEADERS)
+    assert taken.status_code == 409
+    assert taken.json() == {"detail": {"code": "source_exists"}}
+    corrected = client.put(
+        "/api/sources/cluster-a-alice", json={"username": "alicia"}, headers=HEADERS
+    ).json()
+    assert (corrected["id"], corrected["username"]) == ("cluster-a-alice", "alicia")
+    # A different login is a different connection: it is read again.
+    assert corrected["last_success"] is None
+
+    # The login that was typed by mistake can still be added, under an id of its own.
+    again = post(client, "/api/sources", {**CLUSTER, "name": "Cluster A"})
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == "cluster-a-alice-2"
+
+
+def test_a_corrected_login_keeps_nothing_read_as_the_old_one(
+    client: TestClient, data_dir: Path
+) -> None:
+    post(client, "/api/sources", CLUSTER)
+    store = Store(data_dir / "computedeck.sqlite")
+    key = "cluster-a-alice"
+    stored = store.source(key)
+    assert stored
+    read_at = datetime.now(UTC).isoformat()
+    store.save_source(
+        {
+            **stored,
+            "status": "ready",
+            "last_success": read_at,
+            "capabilities": ["jobs", "history"],
+            "account": {"name": "lab-a"},
+            "qos": [{"name": "normal", "access": "yes"}],
+        }
+    )
+
+    def job(number: str, state: str) -> dict[str, Any]:
+        return {
+            "id": f"cluster-a:{number}",
+            "name": "train",
+            "user": "alice",
+            "cluster_id": "cluster-a",
+            "state": state,
+            "submit": read_at,
+            "start": read_at,
+            "end": read_at if state == "FAILED" else None,
+            "observed_at": read_at,
+        }
+
+    store.save_snapshot(
+        key,
+        {
+            "jobs": [job("1", "RUNNING")],
+            "failures": [job("2", "FAILED")],
+            "nodes": [{"id": "cluster-a:node1", "name": "node1", "cluster_id": "cluster-a"}],
+            "lifecycle_pending": [job("3", "COMPLETING")],
+            "lifecycle_ended": [],
+        },
+    )
+    store.record_job_waits({**stored, "username": "alice"}, [job("2", "FAILED")])
+    store.db.execute(
+        "INSERT OR REPLACE INTO job_wait_samples VALUES (?, ?, ?, ?, ?)",
+        (key, "cluster-a:2", read_at, read_at, json.dumps({"user": "alice"})),
+    )
+    point = {"at": read_at, "by_login": {key: {"allocated": 4}, "other": {"allocated": 1}}}
+    store.db.execute("INSERT INTO history VALUES (?, ?)", (read_at, json.dumps(point)))
+    store.db.commit()
+    store.add_events(
+        [
+            {
+                "key": "job.finished:cluster-a:2",
+                "type": "job.finished",
+                "at": read_at,
+                "source_id": key,
+                "data": {"username": "alice", "outcome": "failed", "job": job("2", "FAILED")},
+            }
+        ]
+    )
+
+    assert client.put(f"/api/sources/{key}", json={"username": "bob"}, headers=HEADERS).is_success
+
+    board = client.get("/api/dashboard").json()
+    assert (board["jobs"], board["recent_failures"]) == ([], [])
+    # The cluster's nodes are the same for every login.
+    assert [row["name"] for row in board["nodes"]] == ["node1"]
+    saved = store.source(key)
+    assert saved
+    assert (saved["account"], saved["qos"]) == (None, [])
+    assert not list(store.db.execute("SELECT 1 FROM job_wait_samples"))
+    kept = [json.loads(row[0]) for row in store.db.execute("SELECT data FROM history")]
+    assert [row["by_login"] for row in kept] == [{"other": {"allocated": 1}}]
+    # The next reading is bob's first: none of alice's jobs is seen to end in it.
+    reading = Batch(jobs=[], capabilities=["jobs"])
+    assert events.collected(saved, store.snapshot(key), reading, first=True) == []
+    assert not events.collected(saved, store.snapshot(key), reading, first=False)
+    # What happened stays in History under the login it happened to.
+    finished = store.query_events(10, types=["job.finished"])
+    assert [row["data"]["username"] for row in finished] == ["alice"]
+
+
+def test_renaming_a_cluster_leaves_a_login_named_otherwise(
+    client: TestClient, data_dir: Path
+) -> None:
+    post(client, "/api/sources", CLUSTER)
+    post(client, "/api/sources", {**CLUSTER, "username": "bob"})
+    post(client, "/api/sources", {**CLUSTER, "username": "carol"})
+    store = Store(data_dir / "computedeck.sqlite")
+    carol = store.source("cluster-a-carol")
+    assert carol
+    store.save_source({**carol, "name": "Carol's share"})
+    before = store.last_event_id()
+
+    client.put("/api/sources/cluster-a-alice", json={"name": "Cluster One"}, headers=HEADERS)
+
+    assert [row["name"] for row in store.sources()] == [
+        "Cluster One",
+        "Cluster One",
+        "Carol's share",
+    ]
+    changes = [row for row in store.events(before) if row["type"] == "change.source"]
+    assert [(row["data"]["subject_id"], row["data"]["fields"]) for row in changes] == [
+        ("cluster-a-alice", ["name"])
+    ]
+
+
+def test_a_machine_without_an_id_of_its_own_is_named(client: TestClient) -> None:
+    body = {key: value for key, value in INSTANCE.items() if key != "external_id"}
+    first = post(client, "/api/instances", {**body, "name": "GPU box"}).json()
+    assert first["external_id"] == "gpu-box"
+    second = post(client, "/api/instances", {**body, "name": "GPU box"}).json()
+    assert second["external_id"] == "gpu-box-2"
+    # A name with nothing an id can be made of still gets one.
+    assert post(client, "/api/instances", {**body, "name": "实验室"}).json()["external_id"] == (
+        "machine"
+    )
+    # Editing without saying the id keeps it.
+    edited = client.put(
+        f"/api/instances/{first['id']}", json={**body, "name": "GPU box"}, headers=HEADERS
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["id"] == first["id"]
 
 
 @pytest.mark.parametrize(
@@ -469,6 +631,29 @@ def test_manual_endpoint_persists_and_updates_stable_alias(
     assert post(client, "/api/ssh/install", {"confirm": False}).status_code == 400
 
 
+def test_a_refresh_of_everything_reads_the_machines_that_are_read_automatically(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, release = Event(), Event()
+    read: list[str] = []
+
+    async def probe(instance: dict[str, Any]) -> dict[str, Any]:
+        read.append(instance["host"])
+        started.set()
+        await asyncio.to_thread(release.wait, 2)
+        return {"ssh_status": "reachable"}
+
+    monkeypatch.setattr(collector_module, "probe_instance", probe)
+    post(client, "/api/instances", {**INSTANCE, "monitoring": True})
+    post(client, "/api/instances", {**INSTANCE, "external_id": "off", "host": "192.0.2.2"})
+    assert post(client, "/api/refresh").json() == {"status": "queued"}
+    assert started.wait(2)
+    # Pressed again while it is being read: under way, not nothing to collect.
+    assert post(client, "/api/refresh").json() == {"status": "running"}
+    release.set()
+    assert read == ["192.0.2.1"]
+
+
 def test_delete_instance_removes_it_from_ssh_config(client: TestClient, data_dir: Path) -> None:
     instance = post(client, "/api/instances", INSTANCE).json()
     assert client.delete(f"/api/instances/{instance['id']}", headers=HEADERS).json() == {
@@ -503,6 +688,14 @@ def test_bad_ssh_fields_are_rejected(client: TestClient, field: str, value: Any)
     response = post(client, "/api/instances", {**INSTANCE, field: value})
     assert response.status_code == 422, response.text
     assert client.get("/api/dashboard").json()["instances"] == []
+
+
+@pytest.mark.parametrize("path", ["relative/key", "~/.ssh/*", "/keys/${HOME}"])
+def test_an_unusable_key_path_names_the_key_field(client: TestClient, path: str) -> None:
+    response = post(client, "/api/instances", {**INSTANCE, "identity_file": path})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["field"]) == ("invalid_field", "identity_file")
 
 
 def test_existing_alias_instance_probes_alias_without_cluster_source(
@@ -632,6 +825,7 @@ def test_settings_api(client: TestClient) -> None:
         "server_name": None,
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     response = client.put(
         "/api/settings",
@@ -649,6 +843,7 @@ def test_settings_api(client: TestClient) -> None:
         "server_name": "Lab server",
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     partial = client.put("/api/settings", json={"server_name": "GPU box"}, headers=HEADERS)
     assert partial.json() == {
@@ -656,6 +851,7 @@ def test_settings_api(client: TestClient) -> None:
         "server_name": "GPU box",
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     for invalid in ({"language": "xx"}, {"theme": "dark"}, {"server_name": "x" * 81}):
         assert client.put("/api/settings", json=invalid, headers=HEADERS).status_code == 422
@@ -665,6 +861,7 @@ def test_settings_api(client: TestClient) -> None:
         "server_name": "GPU box",
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
     assert client.get("/api/health").json()["server_name"] == "GPU box"
 
@@ -811,11 +1008,11 @@ def test_unreadable_rows_do_not_stop_the_service_or_any_page(data_dir: Path) -> 
 
 def test_history_endpoint_bounds_and_demo(client: TestClient) -> None:
     assert client.get("/api/history?hours=0").status_code == 422
-    assert client.get("/api/history?hours=721").status_code == 422
+    assert client.get("/api/history?hours=1513").status_code == 422
     assert client.get("/api/history").json() == {"hours": 24, "points": []}
     week = client.get("/api/history?hours=168&demo=true").json()
     assert week["hours"] == 168
-    assert len(week["points"]) == 334  # A two-hour example collection gap.
+    assert len(week["points"]) == 331  # Two example gaps of two hours.
     data = client.get("/api/dashboard?demo=true").json()
     summary = data["summary"]
     early = week["points"][0]
@@ -1268,12 +1465,16 @@ def test_event_grouping_is_opt_in_and_limits_groups_not_children(client: TestCli
     plain = client.get("/api/events?demo=true&limit=200").json()
     assert all("group" not in row for row in plain)
     grouped = client.get("/api/events?demo=true&group=1&limit=200").json()
-    [digest] = [row for row in grouped if "group" in row]
+    digest, started = sorted(
+        (row for row in grouped if "group" in row), key=lambda row: -row["group"]["count"]
+    )
+    # The tasks of the running array that started, as well.
+    assert started["type"] == "job.started" and started["group"]["count"] == 4
     assert digest["group"]["count"] == 60
     assert digest["group"]["names"] == [{"name": "train-sweep", "count": 60}]
     assert len(digest["group"]["ids"]) == 60
     assert [row["id"] for row in digest["group"]["events"]] == digest["group"]["ids"][:50]
-    assert len(grouped) == len(plain) - 59
+    assert len(grouped) == len(plain) - 59 - 3
     assert digest["group"]["first_at"] < digest["group"]["last_at"]
     assert digest["at"] == digest["group"]["last_at"]
 
@@ -1436,6 +1637,11 @@ def test_gap_events_are_visible_in_plain_grouped_and_id_reads(
         "q=%25",
         "q=_",
         "q=build-box",
+        "q=alice%20Failed-is-no-field",
+        "q=alice",
+        "q=train%20alice%20b-gpu",
+        "q=48200_3",
+        "q=48200_&group=1",
         "range=7d",
         "range=30d",
         "since=2026-01-01T00:00:00%2B04:00",
@@ -1600,6 +1806,70 @@ def test_activity_rejects_invalid_filters(client: TestClient, query: str, demo: 
     assert client.get(f"/api/events?demo={str(demo).lower()}&{query}").status_code == 422
 
 
+def test_activity_search_takes_words_from_different_fields(client: TestClient) -> None:
+    def names(q: str) -> set[str]:
+        params = {"q": q, "demo": "true", "range": "30d"}
+        rows = client.get("/api/events", params=params).json()
+        return {row["data"]["job"]["name"] for row in rows if "job" in row["data"]}
+
+    assert names("train-sweep")
+    # A name, whose it is and where it ran, in any order.
+    assert names("alice train-sweep") == names("train-sweep alice") == {"train-sweep"}
+    assert names("train-sweep bob") == set()
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_activity_search_finds_a_number_from_its_start(
+    client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, demo: bool
+) -> None:
+    from computedeck.store import now
+
+    jobs = {"48211": "stage 1", "48212": "stage 2", "48213": "stage10", "48214": "eval v1"}
+    store = Store(data_dir / "computedeck.sqlite")
+    store.add_events(
+        [
+            {
+                "key": number,
+                "type": "job.started",
+                "at": now(),
+                "source_id": "a",
+                "data": {"job": {"id": f"cluster-a:{number}", "name": name, "node": "gpu-07"}},
+            }
+            for number, name in jobs.items()
+        ]
+    )
+    rows = store.recent_events()
+    store.db.close()
+    monkeypatch.setattr(api, "demo_events", lambda: rows)
+
+    def found(q: str) -> set[str]:
+        params = {"q": q, "demo": str(demo).lower()}
+        rows = client.get("/api/events", params=params).json()
+        return {row["data"]["job"]["name"] for row in rows}
+
+    # The "1" inside 48212 is not on the row as a number of its own.
+    assert found("stage 1") == {"stage 1", "stage10"}
+    assert found("482") == set(jobs.values())
+    assert found("8212") == set()
+    # Leading zeros are passed over; a lone letter and its number are one name.
+    assert found("7") == set(jobs.values())
+    assert found("eval 1") == set()
+    assert found("v1") == {"eval v1"}
+
+
+def test_the_dashboard_says_when_the_record_starts(client: TestClient, data_dir: Path) -> None:
+    assert client.get("/api/dashboard").json()["record_since"] is None
+    store = Store(data_dir / "computedeck.sqlite")
+    store.record_history()
+    first = store.dashboard()["record_since"]
+    store.record_history()
+    store.db.close()
+    assert first and client.get("/api/dashboard").json()["record_since"] == first
+    example = client.get("/api/dashboard?demo=true").json()["record_since"]
+    events = client.get("/api/events?demo=true&range=30d&limit=200").json()
+    assert all(row["at"] >= example for row in events if row["type"] == "job.finished")
+
+
 @pytest.mark.parametrize(
     "query, matches", [("É", True), ("é", False), ("POCH", True), ("训练", True)]
 )
@@ -1627,6 +1897,76 @@ def test_activity_search_matches_sqlite_case_rules(
     example = client.get("/api/events", params={"q": query, "demo": "true"})
     assert live.status_code == example.status_code == 200
     assert live.json() == example.json() == (rows if matches else [])
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_activity_takes_a_whole_job_id_for_that_job_alone(
+    client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, demo: bool
+) -> None:
+    from computedeck.store import now
+
+    store = Store(data_dir / "computedeck.sqlite")
+    store.add_events(
+        [
+            {
+                "key": f"task-{task}",
+                "type": "job.started",
+                "at": now(),
+                "source_id": "a",
+                "data": {"job": {"id": f"cluster-a:48200_{task}", "name": "sweep"}},
+            }
+            for task in ("3", "30", "31")
+        ]
+    )
+    rows = store.recent_events()
+    store.db.close()
+    monkeypatch.setattr(api, "demo_events", lambda: rows)
+
+    def found(q: str) -> list[str]:
+        response = client.get("/api/events", params={"q": q, "demo": str(demo).lower()})
+        return sorted(row["data"]["job"]["id"].split("_")[1] for row in response.json())
+
+    assert found("48200_3") == found("48200_3 sweep") == ["3"]
+    # Part of an id that no job has in full finds all it begins, and nothing from its middle.
+    assert found("48200_") == ["3", "30", "31"]
+    assert found("200_3") == []
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_activity_lists_a_period_by_the_runs_that_were_going_in_it(
+    client: TestClient, data_dir: Path, monkeypatch: pytest.MonkeyPatch, demo: bool
+) -> None:
+    def event(key: str, kind: str, at: str, job: str, started: str) -> dict[str, Any]:
+        data = {"job": {"id": job, "name": key}, "started_at": started, "outcome": "completed"}
+        return {"key": key, "type": kind, "at": at, "source_id": "a", "data": data}
+
+    store = Store(data_dir / "computedeck.sqlite")
+    evening, next_day = "2026-10-20T22:34:00+00:00", "2026-10-21T03:00:00+00:00"
+    store.add_events(
+        [
+            event("began", "job.started", evening, "a:1", evening),
+            event("ran on", "job.finished", next_day, "a:1", evening),
+            event("still going", "job.started", evening, "a:2", evening),
+            event("after", "job.finished", next_day, "a:3", next_day),
+        ]
+    )
+    rows = store.recent_events()
+    store.db.executemany(
+        "UPDATE events SET at = ? WHERE id = ?", [(row["at"], row["id"]) for row in rows]
+    )
+    store.db.commit()
+    store.db.close()
+    monkeypatch.setattr(api, "demo_events", lambda: rows)
+    day = {"since": "2026-10-20T00:00:00Z", "until": "2026-10-21T00:00:00Z"}
+
+    def listed(**extra: str) -> set[str]:
+        params = {**day, **extra, "demo": str(demo).lower()}
+        response = client.get("/api/events", params=params)
+        return {row["data"]["job"]["name"] for row in response.json()}
+
+    assert listed() == {"began", "still going"}
+    # The run that ended later is told once, by its end; one that began later is not the day's.
+    assert listed(overlap="1") == {"ran on", "still going"}
 
 
 def test_activity_example_only_builds_scope_dashboard_when_needed(
@@ -2075,6 +2415,19 @@ def test_low_use_settings_api(client: TestClient) -> None:
     ):
         assert client.put("/api/settings", json=values, headers=HEADERS).status_code == 422
     assert client.get("/api/settings").json()["low_use_window_minutes"] == 120
+
+
+def test_cost_limits_settings_api(client: TestClient) -> None:
+    limits = {"USD": 50, "EUR": 20.5}
+    response = client.put("/api/settings", json={"cost_limits": limits}, headers=HEADERS)
+    assert response.json()["cost_limits"] == limits
+    assert client.get("/api/dashboard").json()["cost_limits"] == limits
+    for invalid in ({"USD": 0}, {"USD": "50"}, {"USD": 1e10}, {"dollars": 50}, 50, None):
+        response = client.put("/api/settings", json={"cost_limits": invalid}, headers=HEADERS)
+        assert response.status_code == 422
+    assert client.get("/api/settings").json()["cost_limits"] == limits
+    client.put("/api/settings", json={"cost_limits": {}}, headers=HEADERS)
+    assert client.get("/api/settings").json()["cost_limits"] == {}
 
 
 def test_demo_layer_examples_are_fictional_and_live_dashboard_omits_them(

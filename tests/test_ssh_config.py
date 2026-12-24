@@ -60,6 +60,12 @@ def test_generated_config_rejects_injection(changes: dict[str, Any]) -> None:
         render_config([instance(**changes)])
 
 
+def test_a_machine_without_a_user_name_leaves_it_to_your_ssh_configuration() -> None:
+    content = render_config([instance(username="")])
+    assert "HostName 203.0.113.10" in content
+    assert "  User " not in content
+
+
 def test_no_endpoint_terminated_and_alias_collisions() -> None:
     content = render_config([instance(host=None), instance(state="terminated")])
     assert "HostName" not in content

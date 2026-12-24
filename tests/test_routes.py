@@ -663,6 +663,7 @@ async def test_a_routed_source_checks_the_jump_host_first_then_goes_through_it(
         "route",
         "ssh",
         "ssh_alias",
+        "reach",
         "ssh_login",
         "command:squeue",
         "command:scontrol",
@@ -707,18 +708,43 @@ async def test_an_unreachable_jump_host_stops_with_guidance(
     )
 
 
+REFUSED = [("reach", "ok"), ("ssh_login", "failed")]
+UNREACHED = [("reach", "failed")]
+
+
 @pytest.mark.parametrize(
-    ("error", "hint"),
+    ("error", "hint", "steps"),
     [
-        ("Permission denied (publickey).", "the target rejected the login"),
-        ("channel 0: open failed: connect failed: No route to host", "could not reach the target"),
-        ("ssh: connect to host 10.1.0.5 port 22: Connection refused", "from Campus bastion"),
-        ("kex_exchange_identification: Connection closed by remote host", "AllowTcpForwarding"),
-        ("stdio forwarding failed", "goes from Campus bastion to the target"),
+        ("Permission denied (publickey).", "the target rejected the login", REFUSED),
+        (
+            "channel 0: open failed: connect failed: No route to host",
+            "could not reach the target",
+            UNREACHED,
+        ),
+        (
+            "ssh: connect to host 10.1.0.5 port 22: Connection refused",
+            "from Campus bastion",
+            UNREACHED,
+        ),
+        (
+            "kex_exchange_identification: Connection closed by remote host",
+            "AllowTcpForwarding",
+            UNREACHED,
+        ),
+        # Where ssh does not say how far it came, only signing in failed.
+        (
+            "stdio forwarding failed",
+            "goes from Campus bastion to the target",
+            [("ssh_login", "failed")],
+        ),
     ],
 )
 async def test_a_failure_beyond_the_jump_host_says_so(
-    routed_checks: list[Any], monkeypatch: pytest.MonkeyPatch, error: str, hint: str
+    routed_checks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    error: str,
+    hint: str,
+    steps: list[tuple[str, str]],
 ) -> None:
     async def run(alias: str, command: str, options: list[str] | None = None) -> str:
         if alias == "campus-bastion":
@@ -731,7 +757,7 @@ async def test_a_failure_beyond_the_jump_host_says_so(
         ("route", "ok"),
         ("ssh", "ok"),
         ("ssh_alias", "ok"),
-        ("ssh_login", "failed"),
+        *steps,
     ]
     assert hint in rows[-1]["detail"]["en"] and rows[-1]["detail"]["zh-CN"]
     assert rows[-1]["command"] == (
@@ -751,10 +777,10 @@ async def test_a_missing_command_beyond_the_jump_host_names_it(
     rows = await doctor.source_checks(checks_source(), BASTION)
     squeue = next(row for row in rows if row["id"] == "command:squeue")
     assert squeue["state"] == "failed"
-    assert squeue["detail"]["en"].endswith("collecting host, reached through Campus bastion.")
+    assert squeue["detail"]["en"].endswith("over SSH gets (reached through Campus bastion).")
     direct = await doctor.source_checks({**checks_source(), "node": ""})
     plain = next(row for row in direct if row["id"] == "command:squeue")
-    assert plain["detail"]["en"].endswith("on the collecting host.")
+    assert plain["detail"]["en"].endswith("that a command over SSH gets.")
 
 
 async def test_an_unusable_jump_alias_is_reported_before_connecting(

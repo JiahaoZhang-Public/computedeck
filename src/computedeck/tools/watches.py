@@ -2,7 +2,8 @@
 
 A watch is a rule for one job or one job array. It sends one message when the job, or the
 last element of the array, has ended, and is then removed. When that ending can no longer
-arrive, the message says that the outcome is unknown.
+arrive, the message says that the outcome is unknown. A job that still waits in the queue
+gets a message when it starts as well.
 """
 
 from collections import Counter
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..events import OUTCOMES
 from ..store import Store
+from ..summary import PENDING
 
 
 class WatchInput(BaseModel):
@@ -48,6 +50,13 @@ def live(store: Store, source_id: str, job: str) -> list[dict[str, Any]]:
     ]
 
 
+def waits(jobs: list[dict[str, Any]], job: str) -> bool:
+    """Whether a watch on ``job`` should also tell when it starts: one job, still queued."""
+    return any(
+        row.get("id") == job and str(row.get("state") or "").upper() in PENDING for row in jobs
+    )
+
+
 def gone(store: Store, rule: dict[str, Any]) -> bool:
     """Whether the last successful collection has nothing of the watched job, in any state."""
     snapshot = store.snapshot(rule["source_id"]) or {}
@@ -61,7 +70,7 @@ def gone(store: Store, rule: dict[str, Any]) -> bool:
 def lost_text(rule: dict[str, Any], cluster: str, language: str) -> tuple[str, str]:
     name, job = " ".join(str(rule.get("name")).split()), rule["job"].rsplit(":", 1)[-1]
     if language == "zh-CN":
-        body = f"{name}（{job}）已不在作业列表中。ComputeDeck 没有记录到它是如何结束的。"
+        body = f"{name}（{job}）已不在任务列表中。ComputeDeck 没有记录到它是如何结束的。"
         return f"{name}：结果未知（{cluster}）", body
     body = f"{name} ({job}) is no longer listed. ComputeDeck did not record how it ended."
     return f"{name}: outcome unknown on {cluster}", body

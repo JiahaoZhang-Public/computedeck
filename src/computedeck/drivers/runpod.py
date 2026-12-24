@@ -85,6 +85,10 @@ class RunPodDriver(CloudDriver):
     }
     base_url: ClassVar[str] = "https://rest.runpod.io"
     key_env: ClassVar[str] = "RUNPOD_API_KEY"
+    key_hint: ClassVar[dict[str, str]] = {
+        "en": "In the RunPod console: Settings → API Keys. Read-only permission is enough.",
+        "zh-CN": "在 RunPod 控制台的 Settings → API Keys 里创建，只读权限就够了。",
+    }
 
     async def instances(self, api: Api, source: dict[str, Any]) -> list[CloudInstance]:
         pods = await api.get("/v1/pods", includeMachine="true")

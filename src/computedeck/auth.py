@@ -1,9 +1,10 @@
 """Access token for the API.
 
 Binding to 127.0.0.1 keeps other machines out, and the Origin, header and Host checks keep
-other websites out, but not other users of the same machine. With COMPUTEDECK_AUTH=token
-every /api request therefore proves knowledge of a token that only the owner of the data
-directory can read. It is off by default: ComputeDeck is meant for one person's machine.
+other websites out, but not other users of the same machine. With the token required, every
+/api request therefore proves knowledge of a token that only the owner of the data directory
+can read. It is off by default: ComputeDeck is meant for one person's machine. Settings turns
+it on, and COMPUTEDECK_AUTH, when set, decides instead.
 
 The token never appears in a URL, on a command line or in a cookie (cookies for 127.0.0.1
 are sent to every port, including another user's server). A private launcher page POSTs it
@@ -26,6 +27,10 @@ from typing import Any
 
 HEADER = "x-computedeck-token"
 FILE_NAME = "api-token"
+VARIABLE = "COMPUTEDECK_AUTH"
+# There while the switch in Settings asks for the token. A file of its own, not a setting in
+# the database, so that no backup, restore or export carries the choice to another computer.
+SWITCH_FILE = "require-token"
 SESSION_PATH = "/api/session"
 STORAGE_KEY = "computedeck.session"
 # What a token file must hold; generated tokens are 43 URL-safe characters.
@@ -33,16 +38,51 @@ TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,512}")
 logger = logging.getLogger("computedeck")
 
 
-def enabled() -> bool:
-    """Whether the API asks for the token. Off unless COMPUTEDECK_AUTH is "token" (or "on"):
-    turn it on when other people have accounts on the machine that runs the service.
+def from_environment() -> bool | None:
+    """What COMPUTEDECK_AUTH says: yes for "token" (or "on"), no for "off" or nothing, and
+    None when it is not set, which leaves the choice to the switch in Settings.
 
     Any other value is refused rather than read as off: a misspelt "token" must not leave
     the service open."""
-    value = os.environ.get("COMPUTEDECK_AUTH", "off").strip().lower()
+    value = os.environ.get(VARIABLE)
+    if value is None:
+        return None
+    value = value.strip().lower()
     if value not in {"", "off", "token", "on"}:
-        raise ValueError(f"COMPUTEDECK_AUTH must be off or token, not {value[:20]!r}")
+        raise ValueError(f"{VARIABLE} must be off or token, not {value[:20]!r}")
     return value in {"token", "on"}
+
+
+def required(data_dir: Path) -> bool:
+    """Whether requests must carry the token now: the one answer for the service and the
+    command line.
+
+    COMPUTEDECK_AUTH decides when it is set. Otherwise the switch does, by its file being
+    there. Only a file that is surely absent means no: whatever it holds, and whatever goes
+    wrong in looking for it, must not open the service."""
+    forced = from_environment()
+    if forced is not None:
+        return forced
+    try:
+        os.lstat(data_dir / SWITCH_FILE)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def require(data_dir: Path, on: bool) -> None:
+    """Keep what the switch in Settings says."""
+    path = data_dir / SWITCH_FILE
+    if not on:
+        path.unlink(missing_ok=True)
+        return
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
 
 
 def existing_token(data_dir: Path) -> str | None:
