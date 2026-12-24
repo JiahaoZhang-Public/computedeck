@@ -13,10 +13,34 @@ function screenshotOptions(page: Page) {
   };
 }
 
+type Capture<T> = (options: ReturnType<typeof screenshotOptions>) => Promise<T>;
+
 export async function withScreenshotViewport<T>(
   page: Page,
   testInfo: TestInfo,
-  capture: (options: ReturnType<typeof screenshotOptions>) => Promise<T>,
+  capture: Capture<T>,
+): Promise<T> {
+  // Smoothed text colours a pixel beside its box, where no mask covers it: the port's last digit
+  // would show in one run and not in another.
+  const colour = (value: string) =>
+    page
+      .locator(addressSelector)
+      .evaluateAll(
+        (items, color) => items.forEach((item) => ((item as HTMLElement).style.color = color)),
+        value,
+      );
+  await colour('transparent');
+  try {
+    return await captureAtFullHeight(page, testInfo, capture);
+  } finally {
+    await colour('');
+  }
+}
+
+async function captureAtFullHeight<T>(
+  page: Page,
+  testInfo: TestInfo,
+  capture: Capture<T>,
 ): Promise<T> {
   const options = screenshotOptions(page);
   // Preserve the existing desktop capture path, including its scroll position.

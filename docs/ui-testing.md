@@ -41,7 +41,8 @@ contain no developer paths and do not vary with service restarts. Metrics are no
 The only screenshot mask is Settings → Service → Address (`.page-settings .kv > div >
 dd.mono`), whose value contains the throwaway service's random port. The shared screenshot
 options mask exactly that value with `#808080` in both baseline assertions and raw captures
-for fresh-context comparison. No other element is masked; product code is unchanged.
+for fresh-context comparison. Its text is transparent while a picture is taken, since smoothing
+colours a pixel beside the mask. No other element is masked; product code is unchanged.
 
 Touch projects scroll to the top and capture with a viewport grown to the re-measured document
 height: Chromium's `fullPage` capture temporarily switches to fine-pointer media, moving the
