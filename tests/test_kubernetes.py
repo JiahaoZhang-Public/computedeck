@@ -376,6 +376,8 @@ def test_nodes_report_allocatable_and_allocation_from_every_namespace() -> None:
         "gpu_type": A100,
         "cpu_count": 95.5,
         "cpu_allocated": 13,
+        "memory_mb": 1000 * 1024,
+        "memory_allocated_mb": 0,
         "partitions": ["gpu-pool"],
         "observed_at": first["observed_at"],
     }
@@ -390,6 +392,23 @@ def test_nodes_report_allocatable_and_allocation_from_every_namespace() -> None:
     assert result["gpu-node-05"]["state"] == "unknown"
     assert result["gpu-node-06"]["gpu_count"] == 0
     assert result["gpu-node-07"]["gpu_count"] is None
+
+
+def test_node_memory_is_what_pods_request_of_what_the_node_can_give() -> None:
+    def asking(name: str, memory: str, on: str = "gpu-node-01") -> dict[str, Any]:
+        box = container()
+        box["resources"]["requests"]["memory"] = memory
+        return pod(name, spec={"nodeName": on, "containers": [box]})
+
+    nodes = [node("gpu-node-01"), node("gpu-node-02"), node("gpu-node-03")]
+    pods = [asking("a", "64Gi"), asking("b", "1500k"), asking("c", "lots", "gpu-node-03")]
+    result = kubernetes.parse_nodes(nodes, pods, SOURCE)
+    # What is taken rounds up, so free memory is never overstated.
+    assert [(item["memory_mb"], item["memory_allocated_mb"]) for item in result] == [
+        (1024000, 65536 + 2),
+        (1024000, 0),
+        (1024000, None),
+    ]
 
 
 @pytest.mark.parametrize(

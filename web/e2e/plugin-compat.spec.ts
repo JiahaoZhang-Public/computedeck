@@ -48,7 +48,8 @@ test('scaffold hello plugin page, public components/classes and all slots', asyn
     '[role=tab]',
   ])
     await expect(page.locator(`main ${selector}`).first()).toBeVisible();
-  await expect(page.locator('main .table')).toHaveCSS('border-collapse', 'collapse');
+  // Cells touch, so rows are apart by one hairline.
+  await expect(page.locator('main .table')).toHaveCSS('border-spacing', '0px');
   await expect(page.locator('main .table td.num')).toHaveCSS(
     'font-variant-numeric',
     'tabular-nums',

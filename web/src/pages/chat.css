@@ -1,0 +1,61 @@
+/* Message board: a short thread and the box to add to it. */
+.chat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 16px;
+}
+.chat-panel {
+  justify-self: stretch;
+}
+.chat-channels {
+  max-width: 100%;
+}
+.chat-messages {
+  /* The box below stays on the screen. */
+  max-height: max(10rem, min(35rem, 100dvh - 27rem));
+  overflow-y: auto;
+}
+.chat-message {
+  padding-block: 8px;
+}
+.chat-message + .chat-message {
+  border-top: 1px solid var(--border-muted);
+}
+.chat-message header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-message p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-file {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  padding-inline: 12px;
+  border-radius: var(--r-control);
+  background: var(--bg-hover);
+}
+.chat-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-muted);
+}
+.chat-name input {
+  flex: 0 1 15rem;
+  min-width: 0;
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+.chat-compose textarea {
+  width: 100%;
+  resize: vertical;
+}

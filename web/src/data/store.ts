@@ -42,6 +42,8 @@ export type LiveSnapshot = {
   data: Dashboard | null;
   health: Health | null;
   tools: Tool[];
+  /** Until the list of tools has arrived once. */
+  toolsPending?: 'loading' | 'failed';
   nodes: CollectionNode[];
   error: string | null;
   needsToken: boolean;
@@ -55,6 +57,7 @@ export function createLiveStore() {
     data: null,
     health: null,
     tools: [],
+    toolsPending: 'loading',
     nodes: [],
     error: null,
     needsToken: false,

@@ -144,6 +144,19 @@ export interface FailedJob extends Job {
   end: string | null;
   exit_code: string | null;
 }
+/** What a Slurm job left behind, read on request. Each missing part has a reason code. */
+export interface JobEvidence {
+  log: { text: string; path: string; truncated: boolean } | null;
+  log_reason: string | null;
+  memory: { requested_mb: number | null; peak_mb: number | null; basis: 'job' | 'task' } | null;
+  memory_reason: string | null;
+  observed_at: string;
+  /** Where it was submitted from, and its script, where Slurm told them. */
+  folder?: string;
+  script?: string;
+  /** The cores of its one task on each node; not there for a job of several, or none known. */
+  cpus?: number;
+}
 export interface GpuRow {
   index: number | null;
   name: string | null;
@@ -193,6 +206,10 @@ export interface Instance {
   ssh_alias: string;
   identity_file: string | null;
   hourly_cost: number | null;
+  /** The price is the one the user gave, for a provider that reports none. */
+  price_origin?: 'user';
+  /** The provider's name of the machine type, e.g. `g5.xlarge`. */
+  instance_type?: string;
   currency: string;
   observed_at: string | null;
   ssh_status: string;
@@ -215,6 +232,9 @@ export interface ComputeNode {
   host_names?: string[];
   health?: 'usable' | 'unavailable' | 'on_demand' | 'unknown';
   health_reason?: 'no_partition' | null;
+  /** The scheduler's own words for why the node cannot take work, and since when, if it says. */
+  reason?: string | null;
+  reason_at?: string | null;
   id: string;
   source_id: string;
   cluster_id: string;
@@ -226,6 +246,9 @@ export interface ComputeNode {
   gpu_type?: string | null;
   cpu_count: number | null;
   cpu_allocated: number | null;
+  /** Memory the scheduler can give to jobs and has given, in MB; absent where it does not say. */
+  memory_mb?: number | null;
+  memory_allocated_mb?: number | null;
   partitions: string[];
   observed_at: string | null;
 }
@@ -315,31 +338,17 @@ export interface Attention {
   next_attempt: string | null;
   action: 'diagnose' | 'instance' | 'health' | 'toolbox' | 'notify';
 }
-export interface DisplayExample {
-  known: number;
-  estimate: number;
-  last_known: number;
-  at: string;
-  stale_at: string;
-  qos_at: string;
-  duration_seconds: number;
-  hidden: number;
-  trace: {
-    rule: Message;
-    included: string[];
-    excluded: { source: string; reason: Message }[];
-    as_of: string | null;
-  };
-}
 export interface Dashboard {
-  /** Fictional display states, present only in example mode. */
-  display_example?: DisplayExample;
+  /** Fictional, present only in example mode. */
   layer_example?: { names: string[] };
   /** Server-assigned identity colours (1–6), keyed by cluster or platform. */
   identity_slots?: Record<string, number>;
   /** Own finished-job wait aggregates; older services omit this field. */
   wait_history?: Record<string, WaitHistory>;
   low_use_settings?: { threshold: number; window_minutes: number };
+  /** What a day may cost before a notification says so. */
+  /** What a day may cost before a notification says so, by currency. */
+  cost_limits?: Record<string, number>;
   token?: string;
   attention?: Attention[];
   attention_count?: number;
@@ -358,6 +367,8 @@ export interface Dashboard {
   recent_failures?: FailedJob[];
   failure_history_sources?: string[];
   failure_history_observed_at?: string | null;
+  /** When the first collection was recorded: History holds nothing from before. */
+  record_since?: string | null;
 }
 export interface WaitHistory {
   status: 'available' | 'unavailable' | 'unsupported' | 'not_collected';
@@ -389,6 +400,10 @@ export interface Health {
   database_path: string;
   polling: boolean;
   ssh_installed: boolean;
+  /** Whether every request must carry the access token; absent on older services. */
+  access_token?: boolean;
+  /** COMPUTEDECK_AUTH decides it where the service starts, so the switch cannot. */
+  access_token_fixed?: boolean;
   source_count: number;
   /** Health details reported by installed plugins, keyed by plugin id. */
   plugins?: Record<string, Record<string, unknown>>;
@@ -397,6 +412,8 @@ export interface Settings {
   low_use_threshold: number;
   low_use_window_minutes: number;
   language: string;
+  /** False while nobody chose it; absent on older services. */
+  language_set?: boolean;
   server_name: string | null;
 }
 /** A setting a plugin declares; the Toolbox renders it without plugin web code. */
@@ -456,6 +473,8 @@ export interface DeckEvent {
     last_at: string;
     names: { name: string; count: number }[];
     outcomes?: Record<string, number>;
+    /** Failures among them that an earlier `job.failed` had already reported. */
+    announced?: number;
     observed_time?: boolean;
     since?: string | null;
     events: DeckEvent[];
@@ -487,6 +506,10 @@ export interface DeckEvent {
     ended_at?: string | null;
     observed_at?: string;
     since?: string;
+    /** A day that has passed the cost limit. */
+    amount?: number;
+    limit?: number;
+    currency?: string;
     from?: string;
     to?: string;
     unobserved_from?: string;
@@ -565,4 +588,15 @@ export interface UsageRollups {
 export interface UsageBreakdowns {
   login: UsageRollups;
   account: UsageRollups;
+  /** What each paid machine cost, by its id, with what it was called: some have ended since. */
+  machine?: UsageRollups & { machines: Record<string, RecordedMachine> };
+}
+
+export interface RecordedMachine {
+  name: string;
+  group: string;
+  gpu_type: string | null;
+  gpu_count: number | null;
+  /** When it was last seen running. */
+  last: string;
 }

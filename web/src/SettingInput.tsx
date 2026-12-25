@@ -1,29 +1,62 @@
 import type { SettingField } from './types';
 import type { Values } from './settingValues';
+import { FieldError, FieldSwitch } from './formParts';
 import { localized, t } from './i18n';
+import { SecretInput } from './SecretInput';
 
-/** One input for a setting a plugin or channel declares. */
-export function SettingInput({ field, value }: { field: SettingField; value: Values[string] }) {
-  const common = { name: field.key, required: field.required };
+/** One input for a setting a plugin or channel declares, with what was refused about it. */
+export function SettingInput({
+  field,
+  value,
+  error,
+  choiceLabel,
+}: {
+  field: SettingField;
+  value: Values[string];
+  error?: string;
+  /** A select's choices by the names people know, where the values are not them. */
+  choiceLabel?: (choice: string) => string;
+}) {
+  const common = {
+    name: field.key,
+    required: field.required,
+    'aria-invalid': !!error || undefined,
+  };
   if (field.kind === 'boolean')
     return (
-      <label className="checkbox span-two">
-        <input type="checkbox" name={field.key} defaultChecked={value === true} />
-        <span>{localized(field.label)}</span>
-      </label>
+      <FieldSwitch
+        name={field.key}
+        defaultChecked={value === true}
+        label={localized(field.label)}
+      />
+    );
+  const label = (
+    <>
+      {localized(field.label)}
+      {!field.required && <small className="optional"> {t('common.optional')}</small>}
+    </>
+  );
+  if (field.kind === 'credential')
+    return (
+      <SecretInput
+        name={field.key}
+        label={label}
+        saved={String(value ?? '')}
+        suggestion={field.placeholder}
+        required={field.required}
+        hint={localized(field.hint)}
+        error={error}
+      />
     );
   return (
     <label className="span-two">
-      <span>
-        {localized(field.label)}
-        {!field.required && <small className="optional"> {t('common.optional')}</small>}
-      </span>
+      <span>{label}</span>
       {field.kind === 'select' ? (
         <select {...common} defaultValue={String(value ?? '')}>
           {!field.required && <option value="">—</option>}
           {(field.choices ?? []).map((choice) => (
             <option key={choice} value={choice}>
-              {choice}
+              {choiceLabel?.(choice) ?? choice}
             </option>
           ))}
         </select>
@@ -35,9 +68,9 @@ export function SettingInput({ field, value }: { field: SettingField; value: Val
           type={field.kind === 'number' ? 'number' : 'text'}
           defaultValue={value == null ? '' : String(value)}
           placeholder={field.placeholder}
-          pattern={field.kind === 'credential' ? '[a-z][a-z0-9-]*:.+' : undefined}
         />
       )}
+      <FieldError text={error} />
       {Object.keys(field.hint).length > 0 && <small>{localized(field.hint)}</small>}
     </label>
   );

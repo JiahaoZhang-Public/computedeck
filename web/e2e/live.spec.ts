@@ -43,9 +43,8 @@ test('live polling keeps rows and focus, uses since tokens, and respects pointer
   ).toBe(true);
   await expect(row).toBeFocused();
   await expect(page.locator('.toasts[role="status"]')).toHaveText('');
-  await expect(
-    page.locator('.health-status [role="status"], .service-state[role="status"]'),
-  ).toHaveCount(0);
+  // Only that region announces: the state of the service beside it stays silent.
+  await expect(page.locator(':is(.topbar, .sidebar) [role="status"]')).toHaveCount(0);
 });
 
 test('a job transition announces once in the shared polite region and keeps the row focus', async ({
@@ -72,13 +71,16 @@ test('a job transition announces once in the shared polite region and keeps the 
   await page.goto('/?demo=true#/jobs');
   await ready(page);
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-  const row = page.locator('main [data-detail-key="job"]').first();
+  const first = page.locator('main [data-detail-key="job"]').first();
+  // By its id: a changed job may take another place in the list.
+  const id = await first.getAttribute('data-detail-id');
+  const row = page.locator(`main [data-detail-key="job"][data-detail-id="${id}"]`);
   await row.focus();
   const live = page.locator('.toasts[role="status"]');
   await expect(live).toHaveText('');
   changed = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(live).toHaveText(locale === 'zh-CN' ? '1 个作业状态已变化' : '1 job changed state');
+  await expect(live).toHaveText(locale === 'zh-CN' ? '1 个任务状态已变化' : '1 job changed state');
   await expect(live).toHaveAttribute('aria-live', 'polite');
   await expect(live).toHaveAttribute('aria-atomic', 'false');
   await expect(row).toBeFocused();

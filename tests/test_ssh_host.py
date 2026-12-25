@@ -311,13 +311,61 @@ def test_driver_description() -> None:
     assert info.label["en"] and info.label["zh-CN"]
     assert info.description["en"] and info.description["zh-CN"]
     assert info.details["en"] and info.details["zh-CN"]
-    [field] = info.fields
+    field, login, price = info.fields
+    assert login.key == "username" and not login.required and not login.identity
     assert field.key == "ssh_alias" and field.required
     assert field.placeholder == "gpu-box"
+    assert price.key == "price" and not price.required
     assert {check.capability: check.warning for check in info.checks} == {
         "instances": None,
         "gpu_processes": "gpu_processes_unavailable",
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "cost", "currency"),
+    [
+        ("0.40 EUR", 0.4, "EUR"),
+        ("0,40 EUR", 0.4, "EUR"),
+        ("0,40", 0.4, "USD"),
+        ("1.125", 1.125, "USD"),
+        ("40EUR", 40, "EUR"),
+        ("3 元", 3, "CNY"),
+        ("$2.50", 2.5, "USD"),
+        ("2.50$", 2.5, "USD"),
+        ("€ 0,40", 0.4, "EUR"),
+        ("0.40 €", 0.4, "EUR"),
+        ("£1", 1, "GBP"),
+        ("¥8", 8, "CNY"),
+        ("￥8", 8, "CNY"),
+    ],
+)
+def test_a_typed_price_is_the_machines(text: str, cost: float, currency: str) -> None:
+    source = {**SOURCE, "options": {"price": text}}
+    [machine] = ssh_host.parse_machine(probe_output(), source, "gpu-box").instances or []
+    assert (machine["hourly_cost"], machine["currency"]) == (cost, currency)
+    assert machine["price_origin"] == "user"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1,000",
+        "-1",
+        "0.4 euro",
+        "about 1",
+        "1e3",
+        "0.40 eur",
+        "$1,000",
+        "$2 EUR",
+        "$2$",
+        "$",
+        "元2",
+    ],
+)
+def test_an_unclear_price_is_refused(text: str) -> None:
+    with pytest.raises(SourceError):
+        ssh_host.SSHHostDriver().validate({**SOURCE, "options": {"price": text}})
 
 
 class RecordingSSH:
@@ -347,6 +395,19 @@ async def test_collect_runs_one_read_only_probe_through_the_alias(
     assert destination == "gpu-box"
     assert not options
     assert shlex.split(command) == ["python3", "-I", "-c", ssh_host._PROBE]
+
+
+async def test_a_login_typed_whole_logs_in_as_that_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = RecordingSSH(probe_output())
+    monkeypatch.setattr(ssh, "run", recorder)
+    whole = {**SOURCE, "ssh_alias": "gpu.example.org", "username": "alice"}
+    driver = ssh_host.SSHHostDriver()
+    driver.validate(whole)
+    await driver.collect(whole)
+    [(destination, _, options)] = recorder.calls
+    assert (destination, options) == ("gpu.example.org", ["-l", "alice"])
+    with pytest.raises(SourceError):
+        driver.validate({**whole, "username": "-oProxyCommand=x"})
 
 
 @pytest.mark.parametrize(

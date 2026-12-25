@@ -57,11 +57,12 @@ uv tool install https://github.com/JiahaoZhang-Public/computedeck/releases/downl
 pipx install --force https://github.com/JiahaoZhang-Public/computedeck/releases/download/v<new version>/computedeck-<new version>-py3-none-any.whl
 ```
 
-Make a backup first under **Settings → Backup**. A running service keeps the old version
+The new version copies the database before it changes it; `computedeck restore` [goes back to
+that copy](deployment.md#backups-and-restore). A running service keeps the old version
 until it restarts: stop `computedeck serve` and start it again, or, for a [login
 service](#run-at-login), run `computedeck service install` again on macOS or
-`systemctl --user restart computedeck.service` on Linux. Upgrade [collection
-machines](deployment.md#add-a-collection-machine) too: they must run the same minor version.
+`systemctl --user restart computedeck.service` on Linux. Upgrade [reading
+machines](deployment.md#add-a-reading-machine) too: they must run the same minor version.
 
 ### Uninstall
 
@@ -131,15 +132,33 @@ from the new installation. Credentials given as `env:` references must be in the
 service's environment; see [configuration](configuration.md#credentials). [Running
 ComputeDeck](deployment.md) covers servers, routes, the access token and backups.
 
+## Use it as an app
+
+A browser can give ComputeDeck its own window and icon. The page is the same, and the
+service must be running:
+
+- **Chrome or Edge:** open the page and choose **Install ComputeDeck** in the address bar or
+  the browser's menu.
+- **Safari on a Mac:** choose **File → Add to Dock**.
+- **iPhone or iPad:** choose **Share → Add to Home Screen**. The device must be able to open
+  the page; see [Running ComputeDeck](deployment.md).
+
+Where the browser allows it, the icon shows how many items need attention while the app is
+open. Nothing is stored for offline use: without the service, the app shows no old figures
+as if they were current.
+
 ## Next steps
 
-- Turn on **Example data** to look around without connecting anything.
-- Add a cluster, cloud account or SSH machine under **Sources → Add source**; see
+- Choose **Explore example data** to look around without connecting anything.
+- Choose **Find my clusters**, or run `computedeck setup`, to add the hosts of your
+  `~/.ssh/config` [together](configuration.md#find-my-clusters).
+- Add a cluster, cloud account or SSH machine by hand under **Connections → Add connection**; see
   [configuration](configuration.md) and the [Slurm setup guide](drivers/slurm.md).
 - A source this computer cannot reach directly can go through another machine: see
   [routes](deployment.md#2-routes-sources-through-another-machine).
 - Already running ComputeDeck on a server? `computedeck import --from my-server` adopts its
   sources here; see [moving from a server to your
   laptop](deployment.md#moving-from-a-server-to-your-laptop).
+- `computedeck status`, `jobs`, `gpus` and `wait` answer [in the terminal](terminal.md).
 - `computedeck doctor` checks the data directory, the service port, plugins and every
   source; the [diagnostics guide](doctor.md) explains the results.

@@ -5,6 +5,7 @@ dialog.palette {
   width: min(640px, calc(100vw - 24px));
   max-height: min(560px, 76dvh);
   overflow: hidden;
+  --palette-row: 2.25rem;
 }
 dialog.palette[open] {
   display: flex;
@@ -33,7 +34,7 @@ dialog.palette[open] {
   border: 0;
   background: none;
   color: var(--fg-default);
-  font: var(--type-title-s);
+  font: 600 0.9375rem/1.375rem var(--font-sans);
   font-weight: 400;
 }
 .palette-field input:focus-visible {
@@ -41,23 +42,32 @@ dialog.palette[open] {
   box-shadow: none;
 }
 .palette-list {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px;
-  scroll-padding: 32px 0 6px;
+  margin: 6px 0;
+  padding: 0 6px;
+  /* Headings and rows are one height and scrolling stops on them. */
+  scroll-snap-type: y mandatory;
+}
+.palette-group,
+.palette-row {
+  height: var(--palette-row);
+  scroll-snap-align: start;
 }
 .palette-group {
-  padding: 8px 10px 4px;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 10px 4px;
   color: var(--fg-subtle);
-  font: var(--type-caption);
-  font-weight: 500;
+  font: var(--type-meta);
+  font-weight: 400;
 }
 .palette-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
   padding: 0 10px;
   border-radius: var(--r-block);
   cursor: default;
@@ -70,6 +80,15 @@ dialog.palette[open] {
 }
 .palette-row[aria-selected='true'] svg {
   color: var(--accent-text);
+}
+.palette-row[aria-selected='true'] :is(.palette-meta, .palette-keys) {
+  color: var(--fg-muted);
+}
+@media (forced-colors: active) {
+  .palette-row[aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .palette-label {
   flex: 0 1 auto;
@@ -93,16 +112,19 @@ dialog.palette[open] {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-subtle);
-  font: var(--type-small);
+  font: var(--type-meta);
 }
 .palette-keys {
+  display: flex;
+  gap: 4px;
   margin-left: auto;
-  white-space: nowrap;
 }
 .palette-empty {
-  padding: 24px 10px;
-  color: var(--fg-muted);
+  padding: 24px;
   text-align: center;
+}
+.palette-empty span {
+  display: block;
 }
 .palette-foot {
   display: flex;
@@ -110,7 +132,12 @@ dialog.palette[open] {
   padding: 8px 14px;
   border-top: 1px solid var(--border-default);
   color: var(--fg-subtle);
-  font: var(--type-caption);
+  font: var(--type-meta);
+}
+.palette-foot span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .palette-foot span:last-child {
   margin-left: auto;
@@ -124,7 +151,7 @@ dialog.shortcuts {
 .shortcuts-groups {
   columns: 2 280px;
   column-gap: 32px;
-  padding: 0 20px 16px;
+  padding: 0 24px 16px;
 }
 .shortcuts section {
   break-inside: avoid;
@@ -137,28 +164,30 @@ dialog.shortcuts {
 .shortcuts h3 {
   padding: 14px 0 4px;
   color: var(--fg-subtle);
-  font: var(--type-caption);
-  font-weight: 500;
+  font: var(--type-meta);
+  font-weight: 400;
 }
 .shortcuts dt,
 .shortcuts dd {
   display: flex;
   align-items: center;
   min-height: 32px;
-  border-top: 1px solid var(--border-muted);
 }
 .shortcuts dd {
+  gap: 4px;
   justify-content: flex-end;
   color: var(--fg-subtle);
-  font: var(--type-caption);
+  font: var(--type-meta);
 }
-@media (max-width: 599px) {
+@media not all and (min-width: 37.5em) {
   dialog.palette {
-    inset: 0 0 auto;
+    inset: 0;
     width: 100vw;
-    max-height: 100dvh;
-    border-width: 0 0 1px;
-    border-radius: 0 0 var(--r-sheet) var(--r-sheet);
+    height: 100dvh;
+    max-height: none;
+    --palette-row: 2.75rem;
+    border: 0;
+    border-radius: 0;
   }
   /* Nobody presses arrow keys on a phone. */
   .palette-foot,
@@ -171,9 +200,6 @@ dialog.shortcuts {
     min-height: 44px;
     padding: 0 2px 0 8px;
     color: var(--accent-text);
-    font-weight: 500;
-  }
-  .palette-row {
-    min-height: 44px;
+    font-weight: 400;
   }
 }

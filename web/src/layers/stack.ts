@@ -63,6 +63,13 @@ export function fieldKey(event: KeyboardEvent) {
       !!event.target.closest('input, textarea, select, [contenteditable="true"]'))
   );
 }
+/** Inside a closed disclosure, which can still have a size: the Tab key passes it by. */
+function folded(element: Element) {
+  const summary = element.closest('summary');
+  return !!(summary ? summary.parentElement?.parentElement : element)?.closest(
+    'details:not([open])',
+  );
+}
 function controls(node: HTMLElement) {
   return [
     ...node.querySelectorAll<HTMLElement>(
@@ -70,7 +77,10 @@ function controls(node: HTMLElement) {
     ),
   ].filter(
     (element) =>
-      element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length,
+      element.tabIndex >= 0 &&
+      !element.matches(':disabled') &&
+      element.getClientRects().length &&
+      !folded(element),
   );
 }
 /**
@@ -118,6 +128,19 @@ function keydown(event: KeyboardEvent) {
     // Safari's default tab-to-text-fields setting must not decide modal containment.
     event.preventDefault();
     (items[next] ?? top.node).focus();
+  } else if (event.key === 'Tab' && top.outside && top.anchor && top.anchor !== document.body) {
+    // A popover may stand anywhere in the document: leaving it goes on from its button.
+    const items = controls(top.node);
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    if (
+      !top.node.contains(document.activeElement) ||
+      (event.shiftKey ? index > 0 : index < items.length - 1)
+    )
+      return;
+    if (event.shiftKey) event.preventDefault();
+    top.anchor.focus();
+    top.returnFocus = false;
+    top.close();
   }
 }
 function outsideControl(target: EventTarget | null) {
@@ -163,16 +186,32 @@ function outside(event: PointerEvent) {
     top.close();
   }
 }
+/** Tab moved on past an open popover: it would hide what has the focus now. */
+function moved(event: FocusEvent) {
+  const top = stack.at(-1);
+  if (
+    !top?.outside ||
+    top.modal ||
+    !(event.target instanceof Node) ||
+    top.node.contains(event.target) ||
+    top.anchor?.contains(event.target)
+  )
+    return;
+  top.returnFocus = false;
+  top.close();
+}
 let users = 0;
 export function listenForLayers() {
   if (users++ === 0) {
     window.addEventListener('keydown', keydown);
     document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', moved);
   }
   return () => {
     if (--users === 0) {
       window.removeEventListener('keydown', keydown);
       document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', moved);
     }
   };
 }
@@ -222,12 +261,12 @@ export function useLayer({
     syncModalInert();
     focusVersion += 1;
     emit();
-    const target = initial
-      ? node.querySelector<HTMLElement>(initial)
-      : node.querySelector<HTMLElement>('h2');
+    const start = initial ? node.querySelector<HTMLElement>(initial) : null;
+    const target = start ?? node.querySelector<HTMLElement>('h2');
     if (target) {
       if (!target.matches('button, input, select, textarea, a[href]')) target.tabIndex = -1;
-      target.focus();
+      // A form opens at its top: a field at the edge would hide its own label.
+      target.focus({ preventScroll: true });
     } else if (!node.contains(document.activeElement)) (controls(node)[0] ?? node).focus();
     const cancel = (event: Event) => {
       event.preventDefault();

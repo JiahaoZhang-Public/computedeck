@@ -1,59 +1,46 @@
-import { phoneMedia } from '../breakpoints';
+import { AskSomeone } from '../AskSomeone';
+import { useEffect, useState } from 'react';
 import { ClockText } from '../data/ClockText';
-import { useMedia } from '../layers/stack';
 import { useConfirm } from '../layers/useConfirm';
-import { useId, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ChevronLeft, Copy, Ellipsis, Loader2 } from 'lucide-react';
+import { Ellipsis, Loader2 } from 'lucide-react';
 import { MenuButton } from '../layers/Popover';
-import type { DeckEvent, GpuRow, Instance, Job, SSHConfig } from '../types';
+import type { GpuRow, Instance, Source, SSHConfig } from '../types';
+import { formatMessage, locale, lowUseDuration, t } from '../i18n';
 import {
-  exitCode,
-  failedOnResources,
-  failureEnd,
-  failureExplanation,
-  inspectionCommand,
-} from '../failures';
-import {
-  arrayStates,
-  jobElapsed,
-  jobReason,
-  jobSeconds,
-  jobTime,
-  jobWaiting,
-  queueEstimate,
-  startEstimateLabel,
-} from '../jobFacts';
-import { groupLabel } from '../groups';
-import { errorText, formatMessage, t } from '../i18n';
-import type { JobArray } from '../domain';
-import {
+  costThisRun,
   dateTime,
-  percentage,
-  arrayField,
-  arrayLabel,
-  groupArrays,
   instanceAllocation,
-  jobGpuResources,
-  listedJobs,
+  instanceLifecycle,
   lowUseText,
   money,
-  PENDING_STATES,
   relativeTime,
+  runningHours,
   runningPrice,
   runningSince,
+  sourceHasData,
 } from '../domain';
-import { directSSHCommand, routeJump } from '../connections';
-import { jobPlanLink } from '../submit';
-import { useHash } from '../routes';
-import { jobTerms } from '../labels';
+import { gpuModel, roughMoney } from '../format';
+import { useClock } from '../ui/clock';
+import { directSSHCommand, routeJump, shellWord } from '../connections';
+import { statusLabel } from '../labels';
+import { idleButHeld } from '../machines';
+import { causeKey, machineStep, type NextStep } from '../sourceHelp';
+import { sshTarget } from '../sshAddress';
+import { NextStepLine } from '../ui/NextStepLine';
+import { readingOff, stateName } from '../standing';
+import { joined } from './JobRows';
+import { TurnOn } from './machineParts';
 import { api } from '../api';
+import { routeHash } from '../routes';
+import { saveFile } from '../saveFile';
 import { Meter, Status } from '../ui';
+import { Command } from '../ui/Command';
+import '../ui/board.css';
+import './machine.css';
 import type { Ctx } from './shared';
-import { InstanceRunCost, JobsTable, MachineNodeNote, MoreJobs } from './shared';
+import { InstanceRunCost, MachineNodeNote } from './shared';
 import { snoozeItems } from './snooze';
-import { WaitHistory } from '../WaitHistory';
-import { typicalWait, waitSamples } from '../waitRange';
+import { ranFor } from './ranFor';
 
 export function SSHConfigView({
   config,
@@ -68,11 +55,13 @@ export function SSHConfigView({
   busy: boolean;
   onInstall: () => Promise<void>;
 }) {
+  // Without a Host block of ComputeDeck's own there is nothing to install or download.
+  const empty = !/^Host (?!\*)/m.test(config.config);
   return (
     <>
       <header className="modal-header">
         <h2 id="modal-title">{remote ? t('ssh.title.remote') : t('ssh.title')}</h2>
-        <p>{remote ? t('ssh.intro.remote', { server: serverName }) : t('ssh.intro')}</p>
+        {!empty && <p>{remote ? t('ssh.intro.remote', { server: serverName }) : t('ssh.intro')}</p>}
       </header>
       <div className="config-path">
         <code>{config.path}</code>
@@ -83,25 +72,29 @@ export function SSHConfigView({
           />
         )}
       </div>
-      <pre className="config-preview">{config.config || t('ssh.empty')}</pre>
+      {empty ? (
+        <p className="dialog-note" id="ssh-empty">
+          {t('ssh.empty')}
+        </p>
+      ) : (
+        <pre className="config-preview">{config.config}</pre>
+      )}
       <footer className="modal-footer">
         <button
           className="button"
-          onClick={() => {
-            const url = URL.createObjectURL(new Blob([config.config], { type: 'text/plain' }));
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = 'computedeck.conf';
-            anchor.click();
-            URL.revokeObjectURL(url);
-          }}
+          disabled={empty}
+          aria-describedby={empty ? 'ssh-empty' : undefined}
+          onClick={() =>
+            saveFile('computedeck.conf', new Blob([config.config], { type: 'text/plain' }))
+          }
         >
           {t('common.download')}
         </button>
         {!remote && (
           <button
             className="button primary"
-            disabled={busy || config.installed || !config.config.trim()}
+            disabled={busy || config.installed || empty}
+            aria-describedby={empty ? 'ssh-empty' : undefined}
             onClick={() => void onInstall()}
           >
             {busy && <Loader2 size={14} className="spin" />}
@@ -127,546 +120,165 @@ function Metrics({ values }: { values: { label: string; value: number | null | u
   );
 }
 
-/** The drawer follows the full listed array on each poll, independently of page filters. */
-export function ArrayDetail({ jobs, ctx }: { jobs: Job[]; ctx: Ctx }) {
-  const listRef = useRef<HTMLDivElement>(null);
-  const [limit, setLimit] = useState(50);
-  const terms = jobTerms(
-    ctx.data.sources.find((source) => source.id === jobs[0].source_id)?.driver ?? '',
-  );
-  const user = arrayField(jobs, 'user');
-  const qos = arrayField(jobs, 'qos');
-  const partition = arrayField(jobs, 'partition');
-  const fact = ({ value, mixed }: ReturnType<typeof arrayField>) =>
-    mixed ? t('jobs.array.mixed') : value || '—';
-  return (
-    <div
-      className="drawer-body array-detail"
-      ref={listRef}
-      tabIndex={-1}
-      aria-label={t('jobs.array.elements', { count: jobs.length })}
-    >
-      {/* The counts lead, in the job list's own state words; the region's name says the rest. */}
-      <Figures items={arrayStates(jobs)} />
-      <dl className="kv">
-        <div>
-          <dt>{t('job.cluster')}</dt>
-          <dd>{groupLabel(ctx.groups, jobs[0].cluster_id)}</dd>
-        </div>
-        <div>
-          <dt>{t('job.user')}</dt>
-          <dd>{fact(user)}</dd>
-        </div>
-        {terms.qos && (
-          <div>
-            <dt>{t(terms.qos)}</dt>
-            <dd>{fact(qos)}</dd>
-          </div>
-        )}
-        <div>
-          <dt>{t(terms.partition)}</dt>
-          <dd>{fact(partition)}</dd>
-        </div>
-      </dl>
-      <JobsTable
-        compact
-        jobs={jobs.slice(0, limit)}
-        groups={ctx.groups}
-        onOpen={ctx.openJob}
-        stale={listedJobs(ctx.data).stale}
-        empty={null}
-      />
-      {jobs.length > limit && (
-        <div className="drawer-actions">
-          <MoreJobs list={listRef} limit={limit} setLimit={setLimit} />
-        </div>
-      )}
-    </div>
-  );
+// The job and run panels have their own file; the machine's stays here.
+export { ArrayDetail, JobDetail } from './JobPanel';
+
+/**
+ * A command that works as pasted on this computer: an alias only where its SSH config has it
+ * (the reader's own, or ComputeDeck's once installed), else user, host and port in full.
+ * Null while there is nothing to connect to.
+ */
+function connectCommand(
+  item: Instance,
+  source: Source | undefined,
+  jump: string | null,
+  alias: boolean,
+  key: string | null,
+): string | null {
+  const hop = jump ? `-J ${shellWord(jump)} ` : '';
+  if (alias || (item.existing_alias && item.ssh_alias)) {
+    // A machine added by its whole login is reached as that user.
+    const target = source?.driver === 'ssh' ? sshTarget(source) : item.ssh_alias;
+    return `ssh ${hop}${shellWord(target)}`;
+  }
+  const strict = directSSHCommand(item, jump, key);
+  // A login name or host a shell would read differently keeps the strict form.
+  if (!strict || !/^(\w[\w.-]*)?$/.test(item.username) || !/^\w[\w.:-]*$/.test(item.host!))
+    return strict;
+  const identity = key ? `-i ${shellWord(key)} ` : '';
+  // Without a login name, SSH takes the one its configuration has.
+  const login = item.username && `${item.username}@`;
+  return `ssh ${hop}${identity}-p ${item.port} ${login}${item.host}`;
 }
 
-/** Underline tabs inside a drawer. Hidden panels stay in the document for search and print. */
-function DrawerTabs({
-  tabs,
+/** Whether ComputeDeck's alias for this machine is in this computer's own SSH config. */
+function useInstalledAlias({ demo, remote }: Ctx, { ssh_alias, existing_alias }: Instance) {
+  // A server's SSH config is not the one the command is pasted against.
+  const wanted = !demo && !remote && !!ssh_alias && !existing_alias;
+  const [config, setConfig] = useState<SSHConfig | null>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    // Without an answer the command spells out user, host and port, which always works.
+    api<SSHConfig>('/ssh/config').then(
+      (next) => current && setConfig(next),
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [wanted, ssh_alias]);
+  return wanted && !!config?.installed && config.config.split('\n').includes(`Host ${ssh_alias}`);
+}
+
+/** The failed SSH check, first in the panel: what failed, why, and where to put it right. */
+function MachineProblem({
+  item,
+  ctx,
+  source,
+  step,
 }: {
-  tabs: { id: string; label: string; content: ReactNode | false | null | undefined }[];
+  item: Instance;
+  ctx: Ctx;
+  source?: Source;
+  /** What a hand-entered machine's reader does next. */
+  step: NextStep | null;
 }) {
-  const shown = tabs.filter((tab) => tab.content);
-  const [selected, setSelected] = useState(shown[0]?.id);
-  const active = shown.some((tab) => tab.id === selected) ? selected : shown[0]?.id;
-  const id = useId();
-  return (
-    <>
-      <div className="chips drawer-tabs" role="tablist" aria-label={t('drawer.sections')}>
-        {shown.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            id={`${id}-${tab.id}-tab`}
-            aria-selected={tab.id === active}
-            aria-controls={`${id}-${tab.id}`}
-            className={tab.id === active ? 'active' : ''}
-            onClick={() => setSelected(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      {shown.map((tab) => (
-        <div
-          key={tab.id}
-          role="tabpanel"
-          id={`${id}-${tab.id}`}
-          aria-labelledby={`${id}-${tab.id}-tab`}
-          className="drawer-panel"
-          hidden={tab.id !== active}
-        >
-          {tab.content}
-        </div>
-      ))}
-    </>
-  );
-}
-
-/** Two or three key figures, laid out like stat tiles; a tag is the short note on one. */
-function Figures({
-  items,
-}: {
-  items: { label: string; value: ReactNode; tag?: string | false; tone?: 'amber' }[];
-}) {
-  return (
-    <dl className="figures">
-      {items.map((item) => (
-        <div key={item.label}>
-          <dt>{item.label}</dt>
-          <dd>
-            {item.value}
-            {item.tag && <span className={item.tone ? `tag ${item.tone}` : 'tag'}>{item.tag}</span>}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/** A command shown as it will be copied, with the copy action at the row's end. */
-function CommandRow({
-  text,
-  label,
-  copy,
-  disabled,
-}: {
-  text: string;
-  label: string;
-  copy: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="command-row">
-      <code>{text}</code>
-      <button
-        type="button"
-        className="icon-button"
-        aria-label={label}
-        title={label}
-        disabled={disabled}
-        onClick={copy}
-      >
-        <Copy size={14} />
-      </button>
-    </div>
-  );
-}
-
-export function JobDetail({ job, ctx, event }: { job: Job; ctx: Ctx; event?: DeckEvent }) {
-  const origin = useHash();
-  const gpu = jobGpuResources(job);
-  const source = ctx.data.sources.find((source) => source.id === job.source_id);
-  const driver = event?.data.driver ?? source?.driver ?? '';
-  const terms = jobTerms(driver);
-  const failure = failureExplanation(job, driver);
-  const historical = !!event || !!job.end || !!failure;
-  const pending = !historical && PENDING_STATES.includes(job.state.toUpperCase());
-  const explanation = pending ? jobReason(job, driver) : null;
-  const nextStep = failure ? jobReason(job, driver)?.next : null;
-  const command =
-    historical && event?.data.outcome_reason !== 'outcomes_unavailable'
-      ? inspectionCommand(job, driver)
-      : null;
-  const unknownEnd =
-    event?.type === 'job.ended' ||
-    (event?.type === 'job.finished' && event.data.outcome === 'unknown');
-  const observed = event
-    ? (event.data.observed_at ?? event.at)
-    : historical
-      ? ctx.data.failure_history_observed_at
-      : job.observed_at;
-  const phone = useMedia(phoneMedia);
-  // Another place helps a queued job, or one the scheduler ended; not a program's own exit.
-  const elsewhere = pending || (!!failure && failedOnResources(job));
-  // The array this element belongs to, while two or more of its elements are listed.
-  const array = job.array_id
-    ? groupArrays(
-        listedJobs(ctx.data).jobs.filter(
-          (item) => item.cluster_id === job.cluster_id && item.array_id === job.array_id,
-        ),
-      ).find((row): row is JobArray => 'jobs' in row)
-    : undefined;
-  const actions = (elsewhere || array) && (
-    <div className="drawer-actions">
-      {elsewhere && (
-        <a className="button primary" href={jobPlanLink(job, ctx.data.nodes, origin)}>
-          {t('plan.findAnother')}
+  const error = item.ssh_error;
+  const known = error && typeof error !== 'string' ? causeKey(error) : undefined;
+  const consoleUrl = item.console_url?.startsWith('https://') ? item.console_url : null;
+  let fix = null;
+  if (item.manual) fix = step && <NextStepLine step={step} />;
+  else if (source?.driver !== 'ssh' && consoleUrl)
+    fix = (
+      <p>
+        <a className="button primary" href={consoleUrl} target="_blank" rel="noreferrer">
+          {t('machine.fixInConsole')}
         </a>
-      )}
-      {array && (
-        <button
-          type="button"
-          className="button"
-          title={`${array.name} ${arrayLabel(array.array_id)}`}
-          onClick={() => ctx.openArray(array)}
-        >
-          <ChevronLeft size={14} />
-          {t('drawer.array')}
+      </p>
+    );
+  else if (source)
+    fix = (
+      <p>
+        <button type="button" className="button primary" onClick={() => ctx.diagnose(source)}>
+          {t('clusters.fix')}
         </button>
-      )}
-    </div>
-  );
-  const inspection = command && (
-    <section className="drawer-section">
-      <h3>{t('failure.inspection')}</h3>
-      <CommandRow
-        text={command}
-        label={t('failure.copyInspection')}
-        copy={() => void ctx.copy(command, { kind: 'command' })}
-      />
-    </section>
-  );
-  const history = ctx.data.wait_history?.[job.source_id];
-  const ownHistory =
-    history?.status === 'unsupported' ||
-    (source?.username === job.user && source.cluster_id === job.cluster_id);
-  const request = [history, job.qos, job.partition, job.gpu_count] as const;
-  // The range of this login's similar finished jobs, or how few of them there are so far.
-  const typical = ownHistory ? typicalWait(...request) : null;
-  const samples = ownHistory && !typical ? waitSamples(...request) : null;
-  const waited = jobSeconds(job);
-  const exit = exitCode(job);
-  const gpus = `${(pending ? gpu.requested : gpu.allocated) ?? '—'} × ${job.gpu_type || 'GPU'}`;
-  const overview = (
+      </p>
+    );
+  return (
     <>
-      {!historical && ctx.data.summary.jobs.missing_source_ids.includes(job.source_id) && (
-        <div className="callout amber">
-          <ClockText>
-            {() =>
-              t('triage.staleDetail', {
-                time: relativeTime(job.observed_at ?? source?.last_success),
-              })
-            }
-          </ClockText>
-          {source && (
-            <button className="link" onClick={() => ctx.diagnose(source)}>
-              {t('triage.check')}
-            </button>
-          )}
-        </div>
+      <p className="figure pane-answer red">
+        {t(known ?? 'msg.attention_instance_ssh_failed', { name: item.name })}
+      </p>
+      {error && !known && <p>{formatMessage(error)}</p>}
+      {/* The words SSH used, for whoever reads them. */}
+      {known && typeof error !== 'string' && typeof error?.detail === 'string' && (
+        <p className="meta mono">{error.detail}</p>
       )}
-      {event && <p className="panel-note">{t('event.recordedJob')}</p>}
-      {unknownEnd && (
-        <p className="callout">
+      {item.last_probe_attempt && (
+        <p className="meta">
           <ClockText>
-            {() => t('event.lastSeenEnded', { time: relativeTime(job.observed_at) })}
+            {() => t('machine.checked', { time: relativeTime(item.last_probe_attempt) })}
           </ClockText>
-          {event?.type === 'job.finished' && (
-            <>
-              {' '}
-              {t(
-                event.data.outcome_reason === 'outcomes_unavailable'
-                  ? 'event.unknownUnavailable'
-                  : event.data.outcome_reason === 'outside_lookback'
-                    ? 'event.outsideLookback'
-                    : 'event.unknownNotReported',
-              )}
-            </>
-          )}
         </p>
       )}
-      {failure && (
-        <div className="callout red failure-explanation">
-          {/* The scheduler's code is the chip beside the state; the sentence leads here. */}
-          {failure.summary && <p className="lead">{failure.summary}</p>}
-          {failure.evidence && <p>{failure.evidence}</p>}
-          {nextStep && <p>{nextStep}</p>}
-        </div>
-      )}
-      {/* What to do about a failure comes straight after it; other ended jobs keep it in Details. */}
-      {failure && inspection}
-      {explanation && (
-        <div className="callout">
-          <p className="lead">
-            {driver === 'slurm' && explanation.kind === 'priority' && job.queue?.length
-              ? t('job.queue.priorityReported')
-              : explanation.summary}
-          </p>
-          {driver === 'slurm' && ['priority', 'resources'].includes(explanation.kind) && (
-            <>
-              {job.queue?.length ? (
-                job.queue.map((entry) => (
-                  <p key={entry.partition}>{queueEstimate(entry, explanation.kind)}</p>
-                ))
-              ) : (
-                <p>
-                  {t(
-                    job.queue_unknown === undefined
-                      ? 'job.queue.notCollected'
-                      : job.queue_unknown === 'private_data'
-                        ? 'job.queue.private'
-                        : 'job.queue.failed',
-                  )}
-                </p>
-              )}
-              <p>
-                {job.fairshare != null
-                  ? t('job.queue.fairshare', {
-                      account: job.account,
-                      factor: job.fairshare.toFixed(2),
-                    })
-                  : t(
-                      job.fairshare === undefined
-                        ? 'job.queue.fairshareNotCollected'
-                        : job.queue_unknown === 'failed'
-                          ? 'job.queue.fairshareFailed'
-                          : 'job.queue.fairshareUnknown',
-                    )}
-              </p>
-              <p>
-                <ClockText>{() => startEstimateLabel(job)}</ClockText>
-              </p>
-            </>
-          )}
-          <p>{explanation.next}</p>
-        </div>
-      )}
-      <Figures
-        items={
-          pending
-            ? [
-                // The wait so far beside the typical one, each with the note that relates them.
-                {
-                  label: t('job.waiting'),
-                  value: jobWaiting(job),
-                  tag: !!typical && waited != null && waited > typical.high && t('wait.late'),
-                  tone: 'amber',
-                },
-                {
-                  label: t('wait.label'),
-                  value: typical?.range,
-                  tag: typical
-                    ? t('wait.from', { count: typical.samples })
-                    : samples == null
-                      ? t('wait.noHistory')
-                      : t(samples ? 'wait.few' : 'wait.none', { count: samples }),
-                },
-                { label: t('job.requestedGpus'), value: gpus },
-              ]
-            : historical
-              ? [
-                  {
-                    label: t(
-                      unknownEnd || event?.type === 'job.started'
-                        ? 'jobs.col.elapsed'
-                        : 'failure.ranFor',
-                    ),
-                    value:
-                      job.elapsed && job.time_limit
-                        ? t('failure.ranLimit', {
-                            elapsed: jobElapsed(job.elapsed),
-                            limit: jobElapsed(job.time_limit),
-                          })
-                        : jobElapsed(job.elapsed),
-                  },
-                  ...(exit.text != null
-                    ? [
-                        {
-                          label: t('jobs.col.exitCode'),
-                          value: <span title={exit.title}>{exit.text}</span>,
-                        },
-                      ]
-                    : []),
-                  ...(job.ended_at || job.end
-                    ? [
-                        {
-                          label: t('jobs.col.ended'),
-                          value: <ClockText>{() => failureEnd(job)}</ClockText>,
-                        },
-                      ]
-                    : []),
-                ]
-              : [
-                  { label: t('job.allocatedGpus'), value: gpus },
-                  { label: t('jobs.col.elapsed'), value: jobElapsed(job.elapsed) },
-                  { label: t('job.node'), value: job.node || '—' },
-                ]
-        }
-      />
-      {!historical && (
-        <Metrics
-          values={[
-            { label: 'GPU', value: job.gpu_utilization },
-            { label: 'CPU', value: job.cpu_utilization },
-            { label: t('common.memory'), value: job.memory_utilization },
-          ]}
+      {known === 'source.cause.key' && !item.manual && <p>{t('machine.sendKey')}</p>}
+      {fix}
+      <p>
+        <AskSomeone
+          copy={ctx.copy}
+          name={item.ssh_alias ? `${item.name} (${item.ssh_alias})` : item.name}
+          error={
+            error &&
+            ((typeof error !== 'string' && String(error.detail ?? '')) || formatMessage(error))
+          }
+          command={item.ssh_alias ? `ssh ${item.ssh_alias}` : undefined}
+          refused={known === 'source.cause.key'}
         />
-      )}
-      {pending && (
-        <details className="drawer-more">
-          <summary>{t('wait.how')}</summary>
-          {ownHistory ? (
-            <WaitHistory
-              history={history}
-              qos={job.qos}
-              partition={job.partition}
-              gpus={job.gpu_count}
-            />
-          ) : (
-            <p className="wait-history">{t('wait.ownOnly')}</p>
-          )}
-        </details>
-      )}
+      </p>
     </>
   );
-  const details = (
-    <>
-      <dl className="kv">
-        {!historical && (job.ended_at || job.end) && (
-          <div>
-            <dt>{t('jobs.col.ended')}</dt>
-            <dd title={jobTime(job.ended_at || job.end)}>
-              <ClockText>{() => failureEnd(job)}</ClockText>
-            </dd>
-          </div>
-        )}
-        {!historical && exit.text != null && (
-          <div>
-            <dt>{t('jobs.col.exitCode')}</dt>
-            <dd title={exit.title}>{exit.text}</dd>
-          </div>
-        )}
-        <div>
-          <dt>{t('job.id')}</dt>
-          <dd className="mono">{job.id}</dd>
-        </div>
-        <div>
-          <dt>{t('job.cluster')}</dt>
-          <dd>{groupLabel(ctx.groups, job.cluster_id)}</dd>
-        </div>
-        <div>
-          <dt>{t('job.user')}</dt>
-          <dd>{job.user || '—'}</dd>
-        </div>
-        <div>
-          <dt>{t(terms.account)}</dt>
-          <dd>{job.account || '—'}</dd>
-        </div>
-        <div>
-          <dt>{t(terms.partition)}</dt>
-          <dd>{job.partition || '—'}</dd>
-        </div>
-        {terms.qos && (
-          <div>
-            <dt>{t(terms.qos)}</dt>
-            <dd>{job.qos || '—'}</dd>
-          </div>
-        )}
-        <div>
-          <dt>{pending ? t('job.requestedGpus') : t('job.allocatedGpus')}</dt>
-          <dd>
-            {(pending ? gpu.requested : gpu.allocated) ?? '—'} × {job.gpu_type || 'GPU'}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('job.cpus')}</dt>
-          <dd>{job.cpu_count ?? '—'}</dd>
-        </div>
-        <div>
-          <dt>{t('job.node')}</dt>
-          <dd className="mono">{job.node || '—'}</dd>
-        </div>
-        {(!historical || job.submitted_at) && (
-          <div>
-            <dt>{t('job.submitted')}</dt>
-            <dd>{jobTime(job.submitted_at)}</dd>
-          </div>
-        )}
-        {(!historical || job.started_at) && (
-          <div>
-            <dt>{t('job.started')}</dt>
-            <dd>{jobTime(job.started_at)}</dd>
-          </div>
-        )}
-        {(!historical || (job.submitted_at && job.started_at)) && (
-          <div>
-            <dt>{t('job.waiting')}</dt>
-            <dd>{jobWaiting(job)}</dd>
-          </div>
-        )}
-        {!historical && (
-          <div>
-            <dt>{t('jobs.col.elapsed')}</dt>
-            <dd>
-              {pending
-                ? '—'
-                : job.elapsed && job.time_limit
-                  ? t('failure.ranLimit', {
-                      elapsed: jobElapsed(job.elapsed),
-                      limit: jobElapsed(job.time_limit),
-                    })
-                  : jobElapsed(job.elapsed)}
-            </dd>
-          </div>
-        )}
-        {job.time_limit && !job.elapsed && (
-          <div>
-            <dt>{t('failure.limit')}</dt>
-            <dd>{job.time_limit}</dd>
-          </div>
-        )}
-        {job.log_path && (
-          <div>
-            <dt>{t('failure.logPath')}</dt>
-            <dd className="mono">{job.log_path}</dd>
-          </div>
-        )}
-        <div>
-          <dt>
-            {t(
-              event
-                ? 'event.observedAt'
-                : historical
-                  ? 'failure.historyUpdated'
-                  : 'common.sampledAt',
-            )}
-          </dt>
-          <dd title={jobTime(observed)}>
-            <ClockText>{() => relativeTime(observed)}</ClockText>
-          </dd>
-        </div>
-      </dl>
-      {!failure && inspection}
-    </>
-  );
+}
+
+/** ComputeDeck only watches: how a rented machine that costs money is stopped. */
+function MachineStop({
+  item,
+  source,
+  editable,
+}: {
+  item: Instance;
+  source?: Source;
+  editable: boolean;
+}) {
+  const provider = !item.manual && !!source && source.driver !== 'ssh';
+  const consoleUrl = item.console_url?.startsWith('https://') ? item.console_url : null;
+  // The fix above may already lead to the console.
+  const linked = item.ssh_status === 'error' && !item.manual && source?.driver !== 'ssh';
+  // Chinese sentences follow one another without a space.
+  const space = locale() === 'en' && ' ';
   return (
-    <div className="drawer-body">
-      {!phone && actions}
-      <DrawerTabs
-        tabs={[
-          { id: 'overview', label: t('drawer.overview'), content: overview },
-          { id: 'details', label: t('drawer.details'), content: details },
-        ]}
-      />
-      {phone && actions}
-    </div>
+    <p className="machine-stop">
+      {t('machine.cannotStop')}
+      {space}
+      {consoleUrl ? (
+        linked ? (
+          t('machine.stopThere')
+        ) : (
+          <a className="link" href={consoleUrl} target="_blank" rel="noreferrer">
+            {t('lowUse.console')}
+          </a>
+        )
+      ) : provider ? (
+        t('machine.stopAt', { platform: item.platform })
+      ) : (
+        <>
+          {t('machine.stopByHand')}
+          {/* A price typed for the reader's own machine is taken back the same way. */}
+          {editable && space}
+          {editable && t('machine.notRented')}
+        </>
+      )}
+    </p>
   );
 }
 
@@ -685,291 +297,452 @@ export function InstanceDetail({
 }) {
   const [confirm, confirmation] = useConfirm();
   const { demo, remote, busy } = ctx;
-  const direct = remote || !!item.existing_alias;
+  const life = instanceLifecycle(item.state);
   // Busy GPUs, as the last SSH check counted them.
+  const counted = item.manual || item.metrics_scope === 'host_visible';
   const inUse = instanceAllocation(item);
   const since = runningSince(item);
   const source = ctx.data.sources.find((entry) => entry.id === item.source_id);
-  async function copyCommand() {
-    if (direct) {
-      const command = directSSHCommand(item, routeJump(source, ctx.nodes));
-      if (command) await ctx.copy(command, { kind: 'command' });
-      return;
-    }
-    try {
-      const config = await api<SSHConfig>('/ssh/config');
-      await ctx.copy(
-        config.installed
-          ? `ssh ${item.ssh_alias}`
-          : `ssh -F '${config.path.replaceAll("'", "'\\''")}' ${item.ssh_alias}`,
-        { kind: 'command' },
-      );
-    } catch (reason) {
-      ctx.notify(errorText(reason, 'error.sshConfig'), 'error');
-    }
-  }
-  const phone = useMedia(phoneMedia);
-  const jump = routeJump(source, ctx.nodes);
-  const command = direct
-    ? directSSHCommand(item, jump)
-    : item.ssh_alias
-      ? `ssh ${item.ssh_alias}`
-      : null;
+  const provider = !item.manual && !!source && source.driver !== 'ssh';
+  // Where no price is reported, the connection may take the reader's own.
+  const priceField =
+    life === 'held' &&
+    item.hourly_cost == null &&
+    ctx.drivers
+      ?.find((driver) => driver.name === source?.driver)
+      ?.fields.find((field) => field.key === 'prices' || field.key === 'price')?.key;
+  // Money goes on until whoever rents the machine out is told to stop.
+  const rented = (provider || !!item.hourly_cost) && life !== 'not_held';
+  const installed = useInstalledAlias(ctx, item);
+  const command =
+    life === 'not_held'
+      ? null
+      : connectCommand(
+          item,
+          source,
+          routeJump(source, ctx.nodes),
+          installed,
+          remote ? null : item.identity_file,
+        );
+  const unchecked = demo
+    ? 'instance.offInDemo'
+    : ctx.readOnly
+      ? 'instance.probeReadOnly'
+      : !item.host
+        ? 'instance.probeNoHost'
+        : null;
+  const failed = item.ssh_status === 'error';
+  const step = item.manual && failed ? machineStep(item, command) : null;
+  const off = readingOff(item);
+  // These providers never say how busy a GPU is, so nobody can be told that one stands idle.
+  const silent =
+    !item.manual &&
+    item.gpu_count !== 0 &&
+    ['runpod', 'lambda', 'aws-ec2', 'gpuhub'].includes(source?.driver ?? '') &&
+    ['no_reading', 'coverage', 'stale'].includes(item.low_use?.reason ?? 'no_reading') &&
+    item.low_use?.state !== 'low' &&
+    item.low_use?.state !== 'busy';
   const snooze = snoozeItems(ctx, item.id);
-  const actions = (
-    <div className="drawer-actions">
-      <button
-        className="button primary"
-        disabled={busy || demo || ctx.readOnly || !item.host}
-        onClick={() => void onProbe()}
-      >
-        {remote ? t('instance.probeRemote', { server: ctx.serverName }) : t('instance.probe')}
-      </button>
-      {/* One action row: the check, then everything else (edit, remove, snooze) in "⋯". */}
-      {!ctx.readOnly && (item.manual || snooze.length > 0) && (
-        <MenuButton
-          className="icon-button"
-          aria-label={t('drawer.more')}
-          items={[
-            ...(item.manual
-              ? [
-                  { id: 'edit', label: t('common.edit'), disabled: demo, action: onEdit },
-                  {
-                    id: 'remove',
-                    label: t('common.remove'),
-                    disabled: demo || busy,
-                    action: async () => {
-                      if (
-                        await confirm(
-                          t('instance.deleteConfirm', { name: item.name }),
-                          t('layer.removeInstance'),
-                        )
-                      )
-                        void onDelete();
-                    },
-                  },
-                ]
-              : []),
-            ...snooze,
-          ]}
-        >
-          <Ellipsis size={16} />
-        </MenuButton>
-      )}
-    </div>
-  );
-  const overview = (
+  const unknown = <span className="muted">{t('status.unknown')}</span>;
+  return (
     <>
-      {item.ssh_status === 'error' && item.ssh_error && (
-        <div className="callout red">
-          <strong>{t('instance.probeFailed')}</strong>
-          <span className="mono">{formatMessage(item.ssh_error)}</span>
+      <div className="drawer-body pane machine-panel">
+        {confirmation}
+        <div className="pane-head">
+          <MachineState item={item} source={source} />
+          {/* A failed check is the news; the cost of this run then follows it in small. */}
+          {failed && <MachineProblem item={item} ctx={ctx} source={source} step={step} />}
+          <MachineAnswer item={item} source={source} />
+          {off && !ctx.readOnly && (
+            <p>
+              <TurnOn ctx={ctx} items={[item]} primary={!failed} />
+            </p>
+          )}
+          {priceField && !ctx.readOnly && (
+            <p>
+              <button
+                type="button"
+                className={provider ? 'button' : 'link'}
+                disabled={demo}
+                onClick={() =>
+                  ctx.configure(source, {
+                    field: priceField,
+                    note: item.instance_type
+                      ? t('usage.priceFor', { name: item.name, type: item.instance_type })
+                      : undefined,
+                  })
+                }
+              >
+                {t('usage.addPrice')}
+              </button>
+              {demo && <span className="meta"> {t('instance.offInDemo')}</span>}
+            </p>
+          )}
         </div>
-      )}
-      <MachineNodeNote item={item} />
-      <Figures
-        items={[
-          { label: 'GPU', value: `${item.gpu_count ?? '?'} × ${item.gpu_type || 'GPU'}` },
-          ...(item.manual || item.metrics_scope === 'host_visible'
-            ? [{ label: t('instance.gpusBusy'), value: inUse ?? '—' }]
-            : []),
-          {
-            label: t('cost.price'),
-            value:
-              runningPrice(item) == null
-                ? '—'
-                : t('usage.hourlyRate', { price: money(runningPrice(item)!, item.currency) }),
-          },
-        ]}
-      />
-      {(item.manual || item.metrics_scope === 'host_visible') &&
-        inUse == null &&
-        !!item.probe_warnings?.length && (
+        {item.low_use?.state === 'low' && (
+          <div>
+            <p>{lowUseText(item, ctx.data.low_use_settings)}</p>
+            <p>
+              <a className="link" href={routeHash('notify')}>
+                {t('lowUse.alerts')}
+              </a>
+            </p>
+          </div>
+        )}
+        {silent && <p>{t('lowUse.providerMissing', { platform: source!.name })}</p>}
+        {rented && (
+          <MachineStop item={item} source={source} editable={!!item.manual && !ctx.readOnly} />
+        )}
+        <MachineNodeNote item={item} />
+        <dl className="kv">
+          <div>
+            <dt>GPU</dt>
+            <dd>
+              {item.gpu_count == null
+                ? unknown
+                : `${item.gpu_count} × ${gpuModel(item.gpu_type) || 'GPU'}`}
+            </dd>
+          </div>
+          {/* How many are taken, or that the check tried and could not tell. */}
+          {counted && (inUse != null || !!item.probe_warnings?.length) && (
+            <div>
+              <dt>{t('instance.gpusBusy')}</dt>
+              <dd>{inUse ?? unknown}</dd>
+            </div>
+          )}
+          {since && (
+            <div>
+              <dt>{t('cost.since')}</dt>
+              <dd>
+                {since.origin === 'provider'
+                  ? dateTime(since.at)
+                  : t('cost.since.observed', { time: dateTime(since.at) })}
+              </dd>
+            </div>
+          )}
+          {/* A failed check has its own block at the top; a test never asked for has nothing. */}
+          {item.ssh_status !== 'error' && !(off && item.ssh_status === 'unverified') && (
+            <div>
+              <dt>{t('instance.sshState')}</dt>
+              <dd>
+                <Status state={item.ssh_status} />
+                {item.last_probe_attempt && (
+                  <span className="muted">
+                    {' · '}
+                    <ClockText>
+                      {() => t('instance.checked', { time: relativeTime(item.last_probe_attempt) })}
+                    </ClockText>
+                  </span>
+                )}
+              </dd>
+            </div>
+          )}
+        </dl>
+        {counted && inUse == null && !!item.probe_warnings?.length && (
           <p className="panel-note">{formatMessage(item.probe_warnings[0])}</p>
         )}
-      {item.gpu_count !== 0 && (
-        <section className="drawer-section">
-          <h3>{t('lowUse.title')}</h3>
-          {item.low_use?.state === 'low' ? (
-            <p>{lowUseText(item, ctx.data.low_use_settings)}</p>
-          ) : item.low_use?.state === 'busy' ? (
+        <GpuDetails item={item} />
+        <Metrics
+          values={[
+            // Each GPU has its own bar above, where the check read them one by one.
+            ...(item.gpus?.length ? [] : [{ label: 'GPU', value: item.gpu_utilization }]),
+            { label: 'CPU', value: item.cpu_utilization },
+            { label: t('common.memory'), value: item.memory_utilization },
+          ]}
+        />
+        {!step?.command && (
+          <section className="drawer-section">
+            <h3>{t('drawer.connect')}</h3>
+            {command ? (
+              <Command
+                text={command}
+                label={t('instance.copyCommand')}
+                copy={() => void ctx.copy(command, { kind: 'command' })}
+              />
+            ) : (
+              <p className="meta">
+                {t(
+                  life === 'not_held'
+                    ? 'instance.noCommand.stopped'
+                    : item.manual
+                      ? 'instance.noCommand.own'
+                      : 'instance.noCommand.provider',
+                )}
+              </p>
+            )}
+          </section>
+        )}
+        <details className="machine-details">
+          <summary>{t('drawer.details')}</summary>
+          <dl className="kv">
+            <div>
+              <dt>{t('cost.price')}</dt>
+              <dd>
+                {item.hourly_cost == null ? (
+                  <span className="muted">{t('usage.noPrice')}</span>
+                ) : runningPrice(item) == null ? (
+                  t('cloud.priceWhenRunning', { price: money(item.hourly_cost, item.currency) })
+                ) : (
+                  t('cost.perInstance', { price: money(item.hourly_cost, item.currency) })
+                )}
+                {item.price_origin === 'user' && (
+                  <span className="sub">{t('usage.yourPrice')}</span>
+                )}
+                {!!item.hourly_cost && (item.gpu_count ?? 0) > 1 && (
+                  <span className="sub">
+                    {t('cost.perGpu', {
+                      price: money(item.hourly_cost / item.gpu_count!, item.currency),
+                    })}
+                  </span>
+                )}
+              </dd>
+            </div>
+            {runningPrice(item) != null && since && (
+              <div>
+                <dt>{t('cost.thisRun')}</dt>
+                <dd>
+                  <InstanceRunCost item={item} source={source} />
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>{t('usage.col.platform')}</dt>
+              <dd>{item.platform}</dd>
+            </div>
+            <div>
+              <dt>{item.existing_alias ? t('instance.existingAlias') : t('instance.hostPort')}</dt>
+              <dd className="mono">
+                {!item.host
+                  ? unknown
+                  : item.existing_alias
+                    ? item.host
+                    : `${item.host}:${item.port ?? '?'}`}
+              </dd>
+            </div>
+            {/* An alias of the reader's own decides the login itself. */}
+            {item.username && !(item.manual && item.existing_alias) && (
+              <div>
+                <dt>{t('instance.username')}</dt>
+                <dd className="mono">{item.username}</dd>
+              </div>
+            )}
+            {/* A machine reached by its own alias already shows it above. */}
+            {item.ssh_alias && !(item.existing_alias && item.ssh_alias === item.host) && (
+              <div>
+                <dt>{t('cloud.col.alias')}</dt>
+                <dd className="mono">{item.ssh_alias}</dd>
+              </div>
+            )}
+            <div>
+              <dt>
+                {remote ? t('instance.keyRemote', { server: ctx.serverName }) : t('instance.key')}
+              </dt>
+              <dd className="mono">{item.identity_file || t('instance.defaultKey')}</dd>
+            </div>
+            <div>
+              <dt>{t('instance.id')}</dt>
+              <dd className="mono">{item.id}</dd>
+            </div>
+            <div>
+              <dt>{t('instance.updated')}</dt>
+              <dd>
+                <ClockText>{() => relativeTime(item.observed_at)}</ClockText>
+              </dd>
+            </div>
+          </dl>
+          {item.gpu_count !== 0 && item.low_use?.state !== 'low' && (
             <p className="panel-note">
-              {t('lowUse.busy', { threshold: ctx.data.low_use_settings?.threshold ?? 10 })}
-            </p>
-          ) : (
-            <p className="panel-note">
-              {t('lowUse.unknown')}
-              {' · '}
-              {t(`lowUse.${item.low_use?.reason ?? 'no_reading'}`, {
-                minutes: ctx.data.low_use_settings?.window_minutes ?? 60,
-              })}{' '}
-              {item.manual
-                ? !item.monitoring && t('lowUse.monitor')
-                : ['runpod', 'lambda', 'aws-ec2', 'gpuhub'].includes(source?.driver ?? '') &&
-                    ['no_reading', 'coverage', 'stale'].includes(
-                      item.low_use?.reason ?? 'no_reading',
-                    )
-                  ? t('lowUse.providerMissing')
-                  : ''}
+              {item.low_use?.state === 'busy' ? (
+                t('lowUse.busy', { threshold: ctx.data.low_use_settings?.threshold ?? 10 })
+              ) : (
+                <>
+                  {t('lowUse.unknown')}
+                  {' · '}
+                  {t(`lowUse.${item.low_use?.reason ?? 'no_reading'}`, {
+                    minutes: ctx.data.low_use_settings?.window_minutes ?? 60,
+                  })}
+                </>
+              )}
             </p>
           )}
           {item.low_use?.origin === 'provider' && item.low_use.state !== 'low' && (
             <p className="panel-note">{t('lowUse.provider')}</p>
           )}
-        </section>
-      )}
-      <Metrics
-        values={[
-          { label: 'GPU', value: item.gpu_utilization },
-          { label: 'CPU', value: item.cpu_utilization },
-          { label: t('common.memory'), value: item.memory_utilization },
-        ]}
-      />
-      {item.console_url?.startsWith('https://') && (
-        <a className="link" href={item.console_url} target="_blank" rel="noreferrer">
-          {t('lowUse.console')}
-        </a>
-      )}
-    </>
-  );
-  const connect = (
-    <>
-      {command && (
-        <section className="drawer-section">
-          <h3>{remote ? t('instance.copyDirect') : t('instance.copyCommand')}</h3>
-          <CommandRow
-            text={command}
-            label={remote ? t('instance.copyDirect') : t('instance.copyCommand')}
-            copy={() => void copyCommand()}
-            disabled={demo}
-          />
-          <p className="panel-note">
-            {remote
-              ? t('instance.note.remote', { server: ctx.serverName })
-              : t('instance.note.local')}
-          </p>
-        </section>
-      )}
-      <dl className="kv">
-        <div>
-          <dt>{t('instance.sshState')}</dt>
-          <dd>
-            <Status state={item.ssh_status} />
-            {item.last_probe_attempt && (
-              <span className="muted">
-                {' · '}
-                <ClockText>
-                  {() => t('instance.checked', { time: relativeTime(item.last_probe_attempt) })}
-                </ClockText>
-              </span>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>{item.existing_alias ? t('instance.existingAlias') : t('instance.hostPort')}</dt>
-          <dd className="mono">
-            {item.existing_alias ? item.host : `${item.host || '—'}:${item.port ?? '—'}`}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('instance.username')}</dt>
-          <dd className="mono">{item.username}</dd>
-        </div>
-        <div>
-          <dt>{t('cloud.col.alias')}</dt>
-          <dd className="mono">{item.ssh_alias || '—'}</dd>
-        </div>
-        <div>
-          <dt>
-            {remote ? t('instance.keyRemote', { server: ctx.serverName }) : t('instance.key')}
-          </dt>
-          <dd className="mono">{item.identity_file || t('instance.defaultKey')}</dd>
-        </div>
-      </dl>
-    </>
-  );
-  const cost = (
-    <dl className="kv">
-      <div>
-        <dt>{t('cost.price')}</dt>
-        <dd>
-          {item.hourly_cost == null
-            ? '—'
-            : runningPrice(item) == null
-              ? t('cloud.priceWhenRunning', { price: money(item.hourly_cost, item.currency) })
-              : t('cost.perInstance', { price: money(item.hourly_cost, item.currency) })}
-          {item.hourly_cost != null && (item.gpu_count ?? 0) > 0 && (
-            <span className="sub">
-              {t('cost.perGpu', {
-                price: money(item.hourly_cost / item.gpu_count!, item.currency),
-              })}
-            </span>
+          {command && (
+            <p className="panel-note">
+              {remote
+                ? t('instance.note.remote', { server: ctx.serverName })
+                : t('instance.note.local')}
+            </p>
           )}
-        </dd>
+          <p className="panel-note">{t('instance.note.scope')}</p>
+          {/* Above, a rented machine that runs has its console already. */}
+          {!rented && item.console_url?.startsWith('https://') && (
+            <a className="link" href={item.console_url} target="_blank" rel="noreferrer">
+              {t('lowUse.console')}
+            </a>
+          )}
+        </details>
       </div>
-      <div>
-        <dt>{t('cost.since')}</dt>
-        <dd>
-          {since
-            ? t(`cost.since.${since.origin}`, { time: dateTime(since.at) })
-            : item.manual
-              ? t('cost.manualStartUnknown')
-              : '—'}
-        </dd>
+      {/* The check, then edit, remove and snooze in "⋯". */}
+      <div className="drawer-actions">
+        <button
+          // The next step where there was never a check, or a hand-entered machine failed one.
+          className={
+            ((item.ssh_status === 'unverified' && !off) || (failed && item.manual)) && !unchecked
+              ? 'button primary'
+              : 'button'
+          }
+          disabled={busy || !!unchecked}
+          onClick={() => void onProbe()}
+        >
+          {remote ? t('instance.probeRemote', { server: ctx.serverName }) : t('instance.probe')}
+        </button>
+        {/* As on a connection: a wrong address or key is put right in the form. */}
+        {item.manual && !ctx.readOnly && (
+          <button className="button" disabled={demo} onClick={onEdit}>
+            {t('common.edit')}
+          </button>
+        )}
+        {unchecked && <span className="meta">{t(unchecked)}</span>}
+        {!ctx.readOnly && (item.manual || snooze.length > 0) && (
+          <MenuButton
+            className="icon-button"
+            aria-label={t('drawer.more')}
+            items={[
+              ...(item.manual
+                ? [
+                    {
+                      id: 'remove',
+                      label: t('instance.remove'),
+                      disabled: demo || busy,
+                      action: async () => {
+                        const price =
+                          !!item.hourly_cost &&
+                          t('machine.anHour', {
+                            price: money(item.hourly_cost, item.currency),
+                          });
+                        if (
+                          await confirm(
+                            t('instance.deleteConfirm', { name: item.name }),
+                            t('instance.remove'),
+                            undefined,
+                            {
+                              detail: price
+                                ? // Only of one that was seen to run is it said that it runs on.
+                                  t(
+                                    life === 'held'
+                                      ? 'instance.removePaid'
+                                      : 'instance.removeMayRun',
+                                    { price },
+                                  )
+                                : t('instance.removeFree'),
+                              danger: true,
+                            },
+                          )
+                        )
+                          void onDelete();
+                      },
+                    },
+                  ]
+                : []),
+              ...snooze,
+            ]}
+          >
+            <Ellipsis size={16} />
+          </MenuButton>
+        )}
       </div>
-      <div>
-        <dt>{t('cost.thisRun')}</dt>
-        <dd>
-          <InstanceRunCost item={item} source={source} />
-        </dd>
-      </div>
-    </dl>
-  );
-  const details = (
-    <>
-      <dl className="kv">
-        <div>
-          <dt>{t('usage.col.platform')}</dt>
-          <dd>{item.platform}</dd>
-        </div>
-        <div>
-          <dt>{t('instance.id')}</dt>
-          <dd className="mono">{item.id}</dd>
-        </div>
-        <div>
-          <dt>{t('common.sampledAt')}</dt>
-          <dd>
-            <ClockText>{() => relativeTime(item.observed_at)}</ClockText>
-          </dd>
-        </div>
-      </dl>
-      <p className="panel-note">{t('instance.note.scope')}</p>
     </>
   );
+}
+
+/** "Running for 3 d 4 h · RunPod", with the age of what is no longer collected. */
+function MachineState({ item, source }: { item: Instance; source?: Source }) {
+  useClock();
+  const run = runningHours(item, source);
+  const running = instanceLifecycle(item.state) === 'held';
+  const stale = !!source && !sourceHasData(source, 'instances');
   return (
-    <div className="drawer-body">
-      {confirmation}
-      {!phone && actions}
-      <DrawerTabs
-        tabs={[
-          { id: 'overview', label: t('drawer.overview'), content: overview },
-          { id: 'connect', label: t('drawer.connect'), content: connect },
-          {
-            id: 'hardware',
-            label: t('gpu.title'),
-            content: !!item.gpus?.length && <GpuDetails item={item} />,
-          },
-          { id: 'cost', label: t('drawer.cost'), content: cost },
-          { id: 'details', label: t('drawer.details'), content: details },
-        ]}
-      />
-      {phone && actions}
-    </div>
+    <p className="meta">
+      {running && `${run ? ranFor(run) : t('status.running')} · `}
+      {item.platform}
+      {/* Where the machine is not known to run, the figure below says it. */}
+      {readingOff(item) && (running || item.ssh_status === 'error') && ` · ${stateName('off')}`}
+      {stale && <span className="amber-text"> · {relativeTime(item.observed_at)}</span>}
+    </p>
+  );
+}
+
+/**
+ * What the panel is opened for: money going to nothing, then what this run has cost, then how
+ * busy the reader's own machine is.
+ */
+function MachineAnswer({ item, source }: { item: Instance; source?: Source }) {
+  useClock();
+  const life = instanceLifecycle(item.state);
+  // Nothing an hour is no money to watch: such a machine leads with what it does.
+  const price = runningPrice(item) || null;
+  const cost = costThisRun(item, source) || null;
+  const provider = !item.manual && !!source && source.driver !== 'ssh';
+  const hourly = (value: number) => t('machine.anHour', { price: money(value, item.currency) });
+  const still = price != null && t('machine.stillPerHour', { price: money(price, item.currency) });
+  const soFar =
+    cost != null &&
+    t('machine.soFar', { cost: t('money.about', { amount: roughMoney(cost, item.currency) }) });
+  const whenStopped =
+    !!item.hourly_cost &&
+    t('cloud.priceWhenRunning', { price: money(item.hourly_cost, item.currency) });
+  let figure: string;
+  let rest: (string | false | null)[] = [];
+  let tone = '';
+  if (life === 'not_held') [figure, rest] = [statusLabel(item.state), [whenStopped]];
+  else if (life !== 'held') {
+    figure = readingOff(item)
+      ? stateName('off')
+      : item.last_probe_attempt
+        ? t('machine.stateUnknown')
+        : stateName('unread');
+    rest = [whenStopped];
+  } else if (item.low_use?.state === 'low') {
+    figure = t('cloud.idleFor', { duration: lowUseDuration(item.low_use.covered_minutes) });
+    tone = price != null || provider ? ' pane-answer amber' : '';
+    rest = [still];
+  } else if (soFar) {
+    figure = soFar;
+    rest = [hourly(price!), t('machine.notABill')];
+  } else if (price != null) figure = hourly(price);
+  else if (provider) figure = t('usage.noPrice');
+  else if (item.gpu_utilization != null)
+    figure = t('cloud.busy', { value: Math.round(item.gpu_utilization) });
+  else if (instanceAllocation(item) != null && item.gpu_count)
+    figure = t('cloud.gpusInUse', { used: instanceAllocation(item)!, count: item.gpu_count });
+  else figure = t('machine.useUnknown');
+  const more = [...rest, item.price_origin === 'user' && t('usage.yourPrice')].filter(Boolean);
+  if (item.ssh_status === 'error') {
+    // The failed check is the news; money that goes on meanwhile follows it. What is not known,
+    // the check has already said.
+    const meanwhile = still
+      ? [still, soFar, soFar && t('machine.notABill')].filter(Boolean)
+      : item.low_use?.state === 'low' || (provider && life === 'held')
+        ? [figure]
+        : // Whether it runs is not known; its price is.
+          whenStopped
+          ? [whenStopped]
+          : [];
+    return meanwhile.length ? <p className="machine-answer">{joined(meanwhile)}</p> : null;
+  }
+  return (
+    <>
+      <p className={`figure machine-answer${tone}`}>{figure}</p>
+      {more.length > 0 && <p>{joined(more)}</p>}
+      {idleButHeld(item) && <p>{t('machine.held.check')}</p>}
+    </>
   );
 }
 
 function gpuMemory(value: number | null) {
-  return value == null ? '—' : `${Math.round((value / 1024) * 10) / 10} GiB`;
+  return value == null ? t('status.unknown') : `${Math.round((value / 1024) * 10) / 10} GiB`;
 }
 
 function gpuOwners(gpu: GpuRow) {
@@ -999,7 +772,7 @@ function gpuOwners(gpu: GpuRow) {
 function GpuDetails({ item }: { item: Instance }) {
   if (!item.gpus?.length) return null;
   return (
-    <section className="gpu-details">
+    <section className="drawer-section gpu-details">
       <h3>{t('gpu.title')}</h3>
       <p className="panel-note" title={dateTime(item.gpus_observed_at)}>
         <ClockText>
@@ -1010,35 +783,47 @@ function GpuDetails({ item }: { item: Instance }) {
           }
         </ClockText>
       </p>
-      <ul className="rows">
+      <ul className="gpu-list">
         {item.gpus.map((gpu, index) => {
           const owners = gpuOwners(gpu);
+          const used = gpu.memory_used_mb;
+          const total = gpu.memory_total_mb;
           return (
             <li key={index}>
-              <div className="grow">
+              <p>
                 <strong>
-                  {gpu.index ?? '—'} · {gpu.name ?? t('status.unknown')}
-                </strong>
-                <span className="sub">
-                  {t('gpu.memory', {
-                    used: gpuMemory(gpu.memory_used_mb),
-                    total: gpuMemory(gpu.memory_total_mb),
-                  })}{' '}
-                  · {t('gpu.utilization', { value: percentage(gpu.utilization) })}
-                </span>
-                {owners && <span className="sub">{owners}</span>}
+                  {gpu.index ?? '?'} · {gpu.name ?? t('status.unknown')}
+                </strong>{' '}
                 <span className="tag">
                   {t(
                     gpu.in_use == null
                       ? 'status.unknown'
                       : !gpu.in_use
                         ? 'gpu.free'
-                        : gpu.processes?.length
-                          ? 'gpu.busy'
-                          : 'gpu.busyHidden',
+                        : gpu.processes?.length === 0
+                          ? 'gpu.busyHidden'
+                          : 'gpu.busy',
                   )}
                 </span>
-              </div>
+              </p>
+              <dl className="drawer-metrics gpu-bars">
+                <div>
+                  <dt>{t('gpu.utilization')}</dt>
+                  <dd>
+                    <Meter value={gpu.utilization} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t('gpu.memoryLabel')}</dt>
+                  <dd>
+                    <Meter
+                      value={used != null && total ? (used / total) * 100 : null}
+                      text={t('gpu.memory', { used: gpuMemory(used), total: gpuMemory(total) })}
+                    />
+                  </dd>
+                </div>
+              </dl>
+              {owners && <span className="sub">{owners}</span>}
             </li>
           );
         })}

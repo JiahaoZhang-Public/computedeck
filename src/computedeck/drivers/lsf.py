@@ -552,13 +552,13 @@ class LsfDriver:
         label={"en": "LSF cluster", "zh-CN": "LSF 集群"},
         description={
             "en": "Your jobs, hosts and queue limits.",
-            "zh-CN": "你的作业、主机和队列上限。",
+            "zh-CN": "你的任务、主机和队列上限。",
         },
         details={
             "en": "Read-only bjobs, bhosts, lshosts, bqueues, blimits and bparams queries through "
             "an SSH host alias on {where}. ProxyJump and keys come from that SSH config. "
             "Needs LSF 10.1 Fix Pack 2 or later for JSON output.",
-            "zh-CN": "通过{where}的 SSH Host 别名只读调用 bjobs、bhosts、lshosts、"
+            "zh-CN": "通过{where}的 SSH 别名只读调用 bjobs、bhosts、lshosts、"
             "bqueues、blimits 和 bparams。ProxyJump 和密钥沿用该 SSH 配置。"
             "JSON 输出需要 LSF 10.1 Fix Pack 2 或更高版本。",
         },
@@ -567,7 +567,7 @@ class LsfDriver:
             DriverCheck(
                 capability="jobs",
                 command="bjobs",
-                label={"en": "Your jobs (bjobs)", "zh-CN": "你的作业（bjobs）"},
+                label={"en": "Your jobs (bjobs)", "zh-CN": "你的任务（bjobs）"},
             ),
             DriverCheck(
                 capability="nodes",
@@ -613,7 +613,7 @@ class LsfDriver:
             output = await _with_optional(alias, jobs_query, JOB_FIELDS, GPU_JOB_FIELDS, options)
             jobs = parse_jobs(records(output, "bjobs", empty=True), source)
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         batch = Batch(jobs=jobs, capabilities=["jobs"])

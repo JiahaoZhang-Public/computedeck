@@ -1,0 +1,273 @@
+/* Where to run: a sentence asks, a sentence answers, and the commands to type sit under it. */
+
+.plan-form {
+  font: var(--type-heading);
+}
+.plan-form > span {
+  max-width: 100%;
+}
+.plan-form,
+.plan-form > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+/* Tall enough for its text, however large the reader has set it. */
+.plan-form :is(input, select) {
+  height: auto;
+  min-height: var(--control-h);
+  max-width: 100%;
+  padding-block: 2px;
+  font: inherit;
+}
+/* As wide as what is in it: a Chinese placeholder is not cut, and "1" is not lost in a box. */
+.plan-form input {
+  appearance: textfield;
+  width: max(var(--control-h), var(--chars) * 1ch + 26px);
+  text-align: center;
+}
+.plan-form input::-webkit-inner-spin-button {
+  display: none;
+}
+.plan-form input[aria-invalid] {
+  border-color: var(--status-error-fg);
+}
+.plan-invalid {
+  margin-top: 8px;
+  color: var(--status-error-fg);
+}
+
+.plan-presets,
+.plan-from,
+.plan-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* The buttons that wrap stand under the first one, not under the label. */
+.plan-presets {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}
+.plan-presets > span {
+  flex: none;
+}
+.plan-presets > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.plan-presets .button {
+  height: auto;
+  min-height: var(--control-h);
+  max-width: 100%;
+  font: var(--type-meta);
+  white-space: normal;
+}
+.plan-presets [aria-pressed='true'] {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 1px var(--text-3);
+}
+
+.plan-answer > .plan-step {
+  margin-top: 16px;
+}
+.plan-cells {
+  container-type: inline-size;
+}
+/* Cells shrink to the card rather than widen the page. */
+.plan-cells > .cells {
+  min-width: 0;
+  max-width: 100%;
+}
+/* Copy and the flag format are one control. */
+.plan-submit {
+  display: flex;
+  flex: none;
+  gap: 1px;
+}
+.plan-submit .button:has(+ .button) {
+  border-radius: var(--r-control) 0 0 var(--r-control);
+}
+.plan-submit .button + .button {
+  padding-inline: 8px;
+  border-radius: 0 var(--r-control) var(--r-control) 0;
+}
+
+.plan-choices {
+  display: grid;
+  gap: 8px;
+}
+.plan-choices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.plan-choices .button {
+  min-width: 9em;
+}
+.plan-wait > * + * {
+  margin-top: 8px;
+}
+
+.plan-place + .plan-place {
+  border-top: 1px solid var(--border-muted);
+}
+/* A name is never cut short: what follows it moves down instead. */
+.plan-place .item-open strong {
+  overflow: visible;
+  white-space: normal;
+}
+:is(.plan-answer, .plan-place .item-open) {
+  overflow-wrap: anywhere;
+}
+.plan-place .item-what {
+  color: var(--fg-muted);
+}
+.plan-place .item-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: normal;
+}
+.plan-place.quiet strong {
+  color: var(--fg-muted);
+}
+/* One grid for every queue table, so its columns stay put from one to the next. */
+.plan-queues {
+  table-layout: fixed;
+}
+.plan-queues th {
+  white-space: normal;
+}
+.plan-queues :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.plan-queues :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.plan-queues tr:not(.note-row) td:last-child {
+  text-align: end;
+}
+:is(.plan-state, td).ok {
+  color: var(--status-ok-fg);
+}
+:is(.plan-state, td).wait {
+  color: var(--status-warn-fg);
+}
+.plan-detail {
+  padding-bottom: 1rem;
+}
+:is(.plan-answer, .plan-detail, .plan-machine, .plan-how, .plan-options) > * + * {
+  margin-top: 8px;
+}
+.plan-about {
+  margin-top: 12px;
+}
+tr:has(+ .note-row) td {
+  border-bottom: 0;
+}
+:is(.plan-how, .plan-queues-all) > summary {
+  min-height: var(--control-h);
+  align-content: center;
+  cursor: pointer;
+}
+@media (min-width: 37.5em) {
+  /* The same three columns on every row, so what is free lines up. */
+  .plan-place .item-open {
+    grid-template-columns: 23% minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 37.49em) {
+  .plan-presets {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .plan-place .item-open {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 12px;
+  }
+  .plan-place .item-name {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+  .plan-place .item-what {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .plan-choices li {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .plan-command {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 12px 12px;
+  }
+  /* A short script starts at the left too, not in the middle of its box. */
+  .plan-command > pre {
+    align-self: stretch;
+  }
+  .plan-submit .button:first-child {
+    flex: 1;
+  }
+  /* A row a block, each figure under its own name: two left edges or so, nothing cut. */
+  .table.plan-queues,
+  .plan-queues tbody {
+    display: block;
+  }
+  .plan-queues thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .plan-queues tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(5em, 1fr));
+    gap: 4px 12px;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .plan-queues tbody tr:last-child,
+  .plan-queues tbody tr:has(+ .note-row) {
+    border-bottom: 0;
+  }
+  .table.plan-queues tbody td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+  .plan-queues td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--text-3);
+    font-size: 0.8125rem;
+  }
+  .plan-queues td[colspan],
+  .plan-queues tr:not(.note-row) td:first-child {
+    grid-column: 1 / -1;
+  }
+  /* The way to its command sits at the end of the queue's name. */
+  .plan-queues tbody tr:not(.note-row) {
+    position: relative;
+  }
+  .plan-queues td:first-child {
+    min-height: var(--control-h);
+    align-content: center;
+    padding-inline-end: 6em !important;
+  }
+  .plan-queues tr:not(.note-row) td:last-child:not([colspan]) {
+    position: absolute;
+    inset: 8px 0 auto auto;
+  }
+}

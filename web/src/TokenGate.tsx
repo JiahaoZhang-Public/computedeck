@@ -44,12 +44,12 @@ export function TokenGate({
           placeholder={t('token.label')}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          autoComplete="off"
-          spellCheck={false}
+          required
+          // This one signs the reader in: hidden as a password, and theirs to keep in a manager.
+          type="password"
+          autoComplete="current-password"
         />
-        <button className="button primary" disabled={!value.trim()}>
-          {t('token.save')}
-        </button>
+        <button className="button primary">{t('token.save')}</button>
       </form>
       {error && (
         <p className="form-error" role="alert">

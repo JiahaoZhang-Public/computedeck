@@ -1,17 +1,23 @@
 """Small SQLite store; one local service owns all writes."""
 
+import asyncio
 import json
 import logging
 import os
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+import string
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from . import drivers, nodes
+from pydantic import TypeAdapter
+
+from . import backups, drivers, nodes
 from .drivers.base import job_time, node_health_fields, validate_row
 from .drivers.cloud import instance_lifecycle, provider_console_url
 from .errors import SourceError, checked
@@ -19,14 +25,17 @@ from .history import (
     BREAKDOWNS,
     HOLD_SECONDS,
     account_history,
+    add_unread,
     breakdown_history,
     chart_history,
     chart_observation,
     group_history,
     login_history,
+    machine_history,
     rollup_history,
 )
 from .low_use import low_use
+from .records import CostLimits
 from .summary import PROBE_INTERVAL as PROBE_INTERVAL
 from .summary import fresh, freshness, summarize, timestamp
 from .summary import gpu_allocation as gpu_allocation
@@ -39,7 +48,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "server_name": None,
     "low_use_threshold": 10,
     "low_use_window_minutes": 60,
+    "cost_limits": {},
 }
+COST_LIMITS: TypeAdapter[dict[str, float]] = TypeAdapter(CostLimits)
 LOW_USE_SETTINGS = {"low_use_threshold": (1, 50), "low_use_window_minutes": (30, 360)}
 # What an SSH check of a provider-listed instance leaves for the next listing to keep.
 PROBE_RESULT = ("ssh_status", "ssh_error", "last_probe_attempt")
@@ -55,6 +66,14 @@ _SOURCE_FIELDS: dict[str, type] = {
 }
 _NODE_FIELDS: dict[str, type] = {"id": str, "name": str}
 _INSTANCE_FIELDS: dict[str, type] = {"id": str}
+# What one collection's events share besides source and type. Indexed, so write it only here.
+_COLLECTION = (
+    "CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.observed_at'), at) END"
+)
+_EVENT_COLUMNS = "id, key, type, at, source_id, data"
+# A machine sitting idle is a state its own pages show, not something that happened: it is
+# stored to be sent, and left out of every list of events.
+_LISTED = "type != 'machine.idle'"
 
 
 class DatabaseVersionError(RuntimeError):
@@ -139,15 +158,65 @@ def _read_snapshot(encoded: str, *, lifecycle: bool = True) -> tuple[dict[str, A
     return result, invalid
 
 
+# As SQLite's LIKE does: case is ignored for ASCII letters only.
+ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def holds_word(text: str, word: str) -> bool:
+    """Whether a searched word is in a text, both ASCII lower case. A word that begins with a
+    digit begins a number there: not inside a longer one (48211), and not after a lone letter,
+    which makes one name with it (h100, v2). Leading zeros are passed over (gpu-07)."""
+    if word[0] not in string.digits:
+        return word in text
+    return re.search(rf"(?<!\d)(?<!(?<![a-z])[a-z])0*{re.escape(word)}", text) is not None
+
+
+# How a job ended, by its outcome: what the pages call it, for a search in either language.
+OUTCOME_WORDS = {
+    "completed": "completed finished 已完成",
+    "cancelled": "cancelled canceled 已取消",
+    "failed": "failed stopped with an error 失败 程序报错退出",
+    "timeout": "failed stopped at its time limit reached timed out 失败 超出时限，已终止 超时",
+    "deadline": "failed deadline time limit reached 失败 到达截止时间 超出时限",
+    "out_of_memory": "failed out_of_memory oom ran out of cpu memory 失败 cpu 内存不足 内存不够",
+    "node_fail": "failed node_fail the node failed failure 失败 节点故障",
+    "boot_fail": "failed boot_fail boot failure the node failed 启动失败 节点故障",
+    "preempted": "failed preempted by higher-priority work 失败 被抢占 被高优先级任务抢占",
+}
+
+
+def outcomes_called(word: str) -> list[str]:
+    """The outcomes that a searched word is a name of."""
+    word = word.translate(ASCII_LOWER)
+    return [outcome for outcome, words in OUTCOME_WORDS.items() if holds_word(words, word)]
+
+
+def _sql_holds_word(text: Any, word: str) -> bool:
+    return holds_word(str(text or "").translate(ASCII_LOWER), word.translate(ASCII_LOWER))
+
+
 class Store:
     def __init__(self, path: Path, *, readonly: bool = False) -> None:
         self.readonly = readonly
+        self._writing = False
+        # Keys of stored rows that could not be read, by table: skipped, logged once and
+        # counted in /api/health, so one bad row never stops the service or a page.
         self.unreadable: dict[str, set[str]] = {}
+        # Work kept between dashboard reads, shared with this store's threaded readers:
+        # each source's validated snapshot, and the wait summary.
+        self._snapshots: dict[str, tuple[str, dict[str, Any], bool]] = {}
+        self._waits: dict[None, tuple[Any, datetime, datetime, dict[str, Any]]] = {}
+        # History rows already decoded, within one threaded read.
+        self._points: dict[str, Any] | None = None
+        self._pinned: tuple[int, int] | None = None
+        self._readers: list[Store] = []
         if readonly:
             self.path = path
             self.db = sqlite3.connect(
                 path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
             )
+            self.db.create_function("holds_word", 2, _sql_holds_word, deterministic=True)
+            self._refuse_newer()
             self._check_version()
             return
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -157,8 +226,8 @@ class Store:
         os.close(descriptor)
         path.chmod(0o600)
         self.db = sqlite3.connect(path, check_same_thread=False)
-        # Keys of stored rows that could not be read, by table: skipped, logged once and
-        # counted in /api/health, so one bad row never stops the service or a page.
+        self.db.create_function("holds_word", 2, _sql_holds_word, deterministic=True)
+        self._refuse_newer()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -187,7 +256,12 @@ class Store:
                 silent INTEGER NOT NULL DEFAULT 0,
                 data TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS events_at ON events (at);
         """)
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS events_collection "
+            f"ON events (source_id, type, {_COLLECTION})"
+        )
         self._check_version()
         for suffix in ("-wal", "-shm"):
             sidecar = Path(str(path) + suffix)
@@ -208,14 +282,76 @@ class Store:
                     "This database was created by a pre-release of ComputeDeck. "
                     "Migrate it or start with a new data directory."
                 )
-            with self.db:
+            with self.transaction():
                 self.db.execute(
                     "INSERT INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
                 )
-        elif int(row[0]) > SCHEMA_VERSION:
-            raise DatabaseVersionError(
-                f"This database needs a newer ComputeDeck (schema {row[0]})."
-            )
+
+    def _refuse_newer(self) -> None:
+        """Before anything is written: a newer version's database stays as it is."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+            row = self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if row and int(row[0]) > SCHEMA_VERSION:
+                raise DatabaseVersionError(
+                    f"This database needs a newer ComputeDeck (schema {row[0]})."
+                )
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Everything written inside is stored together or not at all.
+
+        Writes that open their own transaction join the one around them.
+        """
+        if self._writing:
+            yield
+            return
+        self._writing = True
+        try:
+            with self.db:
+                yield
+        finally:
+            self._writing = False
+
+    async def read[T](self, work: Callable[["Store"], T]) -> T:
+        """Run ``work`` on a worker thread, through a read-only connection of its own.
+
+        Call it on the thread that writes: the snapshot it reads is taken here, so it is
+        never one from the middle of a series of writes.
+        """
+        reader = self._readers.pop() if self._readers else Store(self.path, readonly=True)
+        reader.db.execute("BEGIN")
+        reader.db.execute("SELECT 1 FROM meta LIMIT 1").fetchall()
+        reader._pinned = self._state()
+        reader._snapshots, reader._waits = self._snapshots, self._waits
+        reader._points = {}
+        reader.unreadable = {table: set(keys) for table, keys in self.unreadable.items()}
+        written = self.db.total_changes
+
+        def run() -> tuple[T, dict[str, set[Any]]]:
+            try:
+                return work(reader), reader.unreadable
+            finally:
+                # Here, not after the await: a request given up on must not lose its reader.
+                reader._points = None
+                reader.db.rollback()
+                self._readers.append(reader)
+
+        result, unreadable = await asyncio.to_thread(run)
+        # What could not be read then may have been saved again since.
+        if self.db.total_changes == written:
+            for table, keys in unreadable.items():
+                self.unreadable.setdefault(table, set()).update(keys)
+        return result
+
+    def close(self) -> None:
+        while self._readers:
+            self._readers.pop().db.close()
+        self.db.close()
+
+    def _state(self) -> tuple[int, int]:
+        """Changes after any write: another connection's, or one of this connection's."""
+        version = self.db.execute("PRAGMA data_version").fetchone()[0]
+        return self._pinned or (version, self.db.total_changes)
 
     def _skip(self, table: str, key: Any, reason: Any) -> None:
         keys = self.unreadable.setdefault(table, set())
@@ -267,7 +403,7 @@ class Store:
         return result
 
     def set_attention_state(self, key: str, data: dict[str, Any]) -> None:
-        with self.db:
+        with self.transaction():
             self.db.execute(
                 "INSERT OR REPLACE INTO attention_state VALUES (?, ?)", (key, json.dumps(data))
             )
@@ -276,7 +412,7 @@ class Store:
     def delete_attention_state(self, keys: list[str]) -> None:
         if not keys:
             return
-        with self.db:
+        with self.transaction():
             self.db.executemany("DELETE FROM attention_state WHERE key=?", ((key,) for key in keys))
         for key in keys:
             self._repaired("attention_state", key)
@@ -316,11 +452,21 @@ class Store:
                 if type(setting) is not int or not minimum <= setting <= maximum:
                     self._skip("meta", key, "unsupported value")
                     continue
+            if name == "cost_limits":
+                try:
+                    COST_LIMITS.validate_python(setting)
+                except ValueError:
+                    self._skip("meta", key, "unsupported value")
+                    continue
             result[name] = setting
         return result
 
+    def language_set(self) -> bool:
+        """Whether somebody chose the server's language; otherwise browsers use their own."""
+        return self._meta("setting:language") is not None
+
     def save_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
-        with self.db:
+        with self.transaction():
             for key, value in changes.items():
                 if key not in DEFAULT_SETTINGS:
                     raise ValueError(f"Unknown setting: {key}")
@@ -328,6 +474,8 @@ class Store:
                     minimum, maximum = LOW_USE_SETTINGS[key]
                     if type(value) is not int or not minimum <= value <= maximum:
                         raise ValueError(f"Invalid setting: {key}")
+                if key == "cost_limits":
+                    COST_LIMITS.validate_python(value)
                 self.db.execute(
                     "INSERT OR REPLACE INTO meta VALUES (?, ?)",
                     (f"setting:{key}", json.dumps(value)),
@@ -342,7 +490,7 @@ class Store:
         return None if row is None else self._read("meta", key, row[0])
 
     def _set_meta(self, key: str, value: Any) -> None:
-        with self.db:
+        with self.transaction():
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
         self._repaired("meta", key)
 
@@ -359,6 +507,19 @@ class Store:
 
     def save_plugin_settings(self, plugin_id: str, values: dict[str, Any]) -> None:
         self._set_meta(f"plugin:{plugin_id}:settings", values)
+
+    def credential_shared(self, reference: str, source_id: str) -> bool:
+        """Whether another connection, or an add-on's settings, names this credential too."""
+        if any(
+            source["id"] != source_id and source.get("credential") == reference
+            for source in self.sources()
+        ):
+            return True
+        keys = self.db.execute("SELECT key FROM meta WHERE key LIKE 'plugin:%:settings'")
+        return any(
+            reference in self.plugin_settings(key.split(":")[1]).values()
+            for (key,) in keys.fetchall()
+        )
 
     def plugin_cursor(self, plugin_id: str) -> int | None:
         value = self._meta(f"plugin:{plugin_id}:cursor")
@@ -381,11 +542,28 @@ class Store:
         value = self._meta("service:last_gap")
         return value if isinstance(value, dict) else None
 
+    def service_alive_at(self) -> str | None:
+        """When the service last recorded that it is running, at most a minute behind."""
+        return job_time(self._meta("service:alive_at"))
+
+    def record_faults(self, faults: dict[str, Any]) -> None:
+        self._set_meta("service:faults", {"at": now(), **faults})
+
+    def faults(self) -> dict[str, Any]:
+        """The running service's own errors, as last recorded, with the time of that."""
+        value = self._meta("service:faults")
+        return value if isinstance(value, dict) else {}
+
+    def record_version(self, version: str) -> None:
+        """Which version last ran here, so that the next one copies the database first."""
+        if self._meta("service:version") != version:
+            self._set_meta("service:version", version)
+
     def record_heartbeat(self, at: str) -> dict[str, str] | None:
         """Record a heartbeat and any gap together; ordinary ticks write at most once a minute."""
         gap = None
         updates: dict[str, Any] = {}
-        with self.db:
+        with self.transaction():
             previous = job_time(self._meta("service:alive_at"))
             elapsed = (
                 (datetime.fromisoformat(at) - datetime.fromisoformat(previous)).total_seconds()
@@ -415,7 +593,7 @@ class Store:
     def add_events(self, events: list[dict[str, Any]]) -> int:
         """Store events; one whose ``key`` was seen before is ignored. Returns how many are new."""
         added = 0
-        with self.db:
+        with self.transaction():
             for event in events:
                 added += self.db.execute(
                     "INSERT OR IGNORE INTO events (key, type, at, source_id, silent, data) "
@@ -465,9 +643,23 @@ class Store:
             ]
         )
 
+    def _expiry(self, days: int) -> str | None:
+        """The time before which rows may go, or None while the clock is in doubt.
+
+        A clock set far ahead makes all history look old. Nothing expires until an
+        observation from one to three days ago shows that this clock was already running
+        then, however many were made since.
+        """
+        current = datetime.now(UTC)
+        earlier = tuple((current - timedelta(days=ago)).isoformat() for ago in (3, 1))
+        seen = self.db.execute(
+            "SELECT 1 FROM history WHERE at BETWEEN ? AND ? LIMIT 1", earlier
+        ).fetchone()
+        return (current - timedelta(days=days)).isoformat() if seen else None
+
     def _prune_events(self) -> None:
-        cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
-        self.db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
+        if cutoff := self._expiry(30):
+            self.db.execute("DELETE FROM events WHERE at < ?", (cutoff,))
 
     def events(
         self,
@@ -476,12 +668,13 @@ class Store:
         *,
         include_silent: bool = True,
         include_changes: bool = True,
+        listed_only: bool = False,
     ) -> list[dict[str, Any]]:
         rows = self.db.execute(
             "SELECT id, key, type, at, source_id, silent, data FROM events "
             "WHERE id > ? AND (? OR silent = 0) "
-            "AND (? OR type NOT LIKE 'change.%') ORDER BY id LIMIT ?",
-            (after, int(include_silent), int(include_changes), limit),
+            f"AND (? OR type NOT LIKE 'change.%') AND (NOT ? OR {_LISTED}) ORDER BY id LIMIT ?",
+            (after, int(include_silent), int(include_changes), int(listed_only), limit),
         )
         result = []
         for row in rows:
@@ -502,19 +695,24 @@ class Store:
         return result
 
     def recent_events(
-        self, limit: int = 50, *, include_changes: bool = False
+        self, limit: int = 50, *, include_changes: bool = False, listed_only: bool = True
     ) -> list[dict[str, Any]]:
-        """The latest events people should see, newest first."""
+        """The latest events, newest first: those people see in a list, unless asked for all
+        that were sent."""
         rows = self.db.execute(
-            "SELECT id FROM events WHERE silent = 0 "
+            f"SELECT id FROM events WHERE silent = 0 AND (NOT ? OR {_LISTED}) "
             "AND (? OR type NOT LIKE 'change.%') ORDER BY id DESC LIMIT ?",
-            (int(include_changes), limit),
+            (int(listed_only), int(include_changes), limit),
         ).fetchall()
         if not rows:
             return []
         oldest = rows[-1][0]
         events = self.events(
-            oldest - 1, limit, include_silent=False, include_changes=include_changes
+            oldest - 1,
+            limit,
+            include_silent=False,
+            include_changes=include_changes,
+            listed_only=listed_only,
         )
         return [event for event in reversed(events) if not event["silent"]]
 
@@ -526,6 +724,7 @@ class Store:
         after_id: int | None = None,
         types: list[str] | None = None,
         category: str | None = None,
+        outcome: str | None = None,
         source_id: str | None = None,
         cluster_id: str | None = None,
         job: str | None = None,
@@ -533,22 +732,22 @@ class Store:
         until: str | None = None,
         q: str | None = None,
         include_changes: bool = False,
+        overlap: bool = False,
         group: bool = False,
     ) -> list[dict[str, Any]]:
         """Visible Activity rows. Filters precede grouping; cursors address display rows."""
         # Local import: events also uses Store's clock.
         from .events import FAILURE_OUTCOMES, group_events
 
-        where = ["silent = 0", "json_valid(data)"]
+        where = self._visible(include_changes)
         args: list[Any] = []
-        if not include_changes:
-            where.append("type NOT LIKE 'change.%'")
         if types:
             where.append("type IN (" + ",".join("?" for _ in types) + ")")
             args.extend(types)
         if category == "failed":
             where.append(
-                "(type IN ('job.failed', 'source.failed') OR (type = 'job.finished' "
+                "(type IN ('job.failed', 'source.failed', 'cluster.down') "
+                "OR (type = 'job.finished' "
                 "AND json_extract(data, '$.outcome') IN ("
                 + ",".join("?" for _ in FAILURE_OUTCOMES)
                 + ")))"
@@ -564,6 +763,20 @@ class Store:
                     "plugins": "type = 'change.tool'",
                 }[category]
             )
+        if outcome == "failed":
+            # A failure already reported on its own (`job.failed`) counts once.
+            where.append(
+                "(type = 'job.failed' OR (type = 'job.finished' "
+                "AND json_extract(data, '$.failure_announced') IS NULL "
+                "AND json_extract(data, '$.outcome') IN ("
+                + ",".join("?" for _ in FAILURE_OUTCOMES)
+                + ")))"
+            )
+            args.extend(FAILURE_OUTCOMES)
+        elif outcome == "completed":
+            where.append("type = 'job.finished' AND json_extract(data, '$.outcome') = 'completed'")
+        elif outcome == "started":
+            where.append("type = 'job.started'")
         for column, value in (("source_id", source_id), ("json_extract(data, '$.job.id')", job)):
             if value is not None:
                 where.append(f"{column} = ?")
@@ -581,113 +794,126 @@ class Store:
         if since is not None:
             where.append("julianday(at) >= julianday(?)")
             args.append(since)
-        if until is not None:
+        if until is not None and since is not None and overlap:
+            # A run that began before the period's end and ended after it belongs to the period,
+            # and is told once, by its end: its start is left out.
+            began = "julianday(json_extract(data, '$.started_at')) < julianday(?)"
+            where.append(f"(julianday(at) < julianday(?) OR (type = 'job.finished' AND {began}))")
+            run = "json_extract(data, '$.job.id'), json_extract(data, '$.started_at')"
+            where.append(
+                f"NOT (type = 'job.started' AND COALESCE(({run}) IN (SELECT {run} FROM events "
+                "WHERE type = 'job.finished' AND silent = 0 AND json_valid(data) "
+                f"AND julianday(at) >= julianday(?) AND {began}), 0))"
+            )
+            args.extend([until, until, since, until])
+        elif until is not None:
             where.append("julianday(at) < julianday(?)")
             args.append(until)
-        if q:
+        fields = (
+            "cluster_id",
+            "job.id",
+            "job.name",
+            "job.node",
+            "job.user",
+            "username",
+            "source_name",
+            "name",
+        )
+        # Every word that was typed is in one of these.
+        for word in (q or "").split():
             # Treat LIKE metacharacters as literal search text.
-            pattern = "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-            fields = ("cluster_id", "job.id", "job.name", "source_name", "name")
-            where.append(
-                "("
-                + " OR ".join(
-                    f"json_extract(data, '$.{field}') LIKE ? ESCAPE '!'" for field in fields
-                )
-                + ")"
-            )
-            args.extend([pattern] * len(fields))
-        cursor = []
+            literal = word.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            # A word that is the whole id of a job means that job alone.
+            own = "json_extract(data, '$.job.id') LIKE ? ESCAPE '!'"
+            visible = " AND ".join(self._visible(include_changes))
+            if self.db.execute(
+                f"SELECT 1 FROM events WHERE {visible} AND {own} LIMIT 1", [f"%:{literal}"]
+            ).fetchone():
+                where.append(own)
+                args.append(f"%:{literal}")
+                continue
+            pattern = f"%{literal}%"
+            # A number is found from its start, which LIKE cannot say: asked of what it finds.
+            number = word[0] in string.digits
+            terms = []
+            for field in fields:
+                value = f"json_extract(data, '$.{field}')"
+                term = f"{value} LIKE ? ESCAPE '!'"
+                terms.append(f"({term} AND holds_word({value}, ?))" if number else term)
+                args.extend([pattern, word] if number else [pattern])
+            if called := outcomes_called(word):
+                terms.append(f"json_extract(data, '$.outcome') IN ({', '.join('?' * len(called))})")
+                args.extend(called)
+            where.append("(" + " OR ".join(terms) + ")")
+        if group:
+            rows = self._event_page(where, args, limit, before_id, after_id)
+            return group_events(self._event_rows(rows))
         for operator, cursor_id in (("<", before_id), (">", after_id)):
             if cursor_id is not None:
-                cursor.append(f"display_id {operator} ?")
+                where.append(f"id {operator} ?")
                 args.append(cursor_id)
-        cursor_sql = " AND ".join(cursor) or "1"
-        filtered = "SELECT * FROM events WHERE " + " AND ".join(where)
-        if group:
-            sql = (
-                "WITH filtered AS (" + filtered + "), collections AS ("
-                "SELECT *, CASE WHEN type LIKE 'change.%' THEN key ELSE "
-                "COALESCE(json_extract(data, '$.observed_at'), at) END AS observed FROM filtered), "
-                "sizes AS (SELECT source_id, type, observed, COUNT(*) AS n, MAX(id) AS newest "
-                "FROM collections GROUP BY source_id, type, observed), keyed AS ("
-                "SELECT c.*, CASE WHEN s.n >= 3 THEN s.newest ELSE c.id END AS display_id "
-                "FROM collections c JOIN sizes s ON c.source_id IS s.source_id "
-                "AND c.type = s.type AND c.observed = s.observed), page AS ("
-                "SELECT DISTINCT display_id FROM keyed WHERE "
-                + cursor_sql
-                + " ORDER BY display_id DESC LIMIT ?) SELECT id, key, type, at, source_id, data "
-                "FROM keyed WHERE display_id IN (SELECT display_id FROM page) ORDER BY id DESC"
-            )
-        else:
-            sql = (
-                "WITH keyed AS (SELECT *, id AS display_id FROM (" + filtered + ")) "
-                "SELECT id, key, type, at, source_id, data FROM keyed WHERE "
-                + cursor_sql
-                + " ORDER BY id DESC LIMIT ?"
-            )
-        args.append(limit)
-        result = []
-        for key, event_key, kind, at, source, raw in self.db.execute(sql, args):
-            data = self.record("events", key, raw, {})
-            if data is not None:
-                result.append(
-                    dict(
-                        id=key,
-                        key=event_key,
-                        type=kind,
-                        at=at,
-                        source_id=source,
-                        silent=False,
-                        data=data,
-                    )
-                )
-        return group_events(result) if group else result
+        sql = f"SELECT {_EVENT_COLUMNS} FROM events WHERE " + " AND ".join(where)
+        return self._event_rows(self.db.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]))
 
-    def events_in_collection(
-        self, source_id: str | None, observed_at: str, kind: str
-    ) -> list[dict[str, Any]]:
-        """Non-silent siblings, in delivery order; pre-0.6 rows use their event time."""
-        rows = self.db.execute(
-            "SELECT id, key, type, at, source_id, data FROM events WHERE silent = 0 "
-            "AND source_id IS ? AND type = ? AND CASE WHEN json_valid(data) THEN "
-            "COALESCE(json_extract(data, '$.observed_at'), at) END = ? ORDER BY id",
-            (source_id, kind, observed_at),
-        )
-        result = []
-        for key, event_key, event_type, at, source, raw in rows:
-            data = self.record("events", key, raw, {})
-            if data is not None:
-                result.append(
-                    {
-                        "id": key,
-                        "key": event_key,
-                        "type": event_type,
-                        "at": at,
-                        "source_id": source,
-                        "silent": False,
-                        "data": data,
-                    }
-                )
-        return result
+    def _visible(self, include_changes: bool) -> list[str]:
+        where = ["silent = 0", "json_valid(data)", _LISTED]
+        if not include_changes:
+            where.append("type NOT LIKE 'change.%'")
+        return where
 
-    def recent_event_collections(
-        self, limit: int, *, include_changes: bool = False
-    ) -> list[dict[str, Any]]:
-        """Complete collections for display, so a burst does not consume the row limit."""
-        rows = self.db.execute(
-            "WITH collections AS ("
-            "SELECT id, source_id, type, CASE WHEN type LIKE 'change.%' THEN key "
-            "ELSE COALESCE(json_extract(data, '$.observed_at'), at) END "
-            "AS observed FROM events WHERE silent = 0 AND json_valid(data) "
-            "AND (? OR type NOT LIKE 'change.%')), "
-            "latest AS (SELECT source_id, type, observed FROM collections "
-            "GROUP BY source_id, type, observed ORDER BY MAX(id) DESC LIMIT ?) "
-            "SELECT e.id, e.key, e.type, e.at, e.source_id, e.data FROM latest "
-            "JOIN collections c ON c.source_id IS latest.source_id "
-            "AND c.type = latest.type AND c.observed = latest.observed "
-            "JOIN events e ON e.id = c.id ORDER BY e.id DESC",
-            (int(include_changes), limit),
-        )
+    def _collections(
+        self, where: list[str], args: list[Any], before_id: int | None = None
+    ) -> Iterator[tuple[int, list[Any]]]:
+        """Matching events by collection, newest first, reading only as far as asked.
+
+        Yields the newest id (below ``before_id``) that led to a collection, and all of the
+        collection's matching rows. A user's change is a collection of its own.
+        """
+        matching = " AND ".join(where)
+        below, bound = ("", []) if before_id is None else (" AND id < ?", [before_id])
+        seen: set[Any] = set()
+        for event_id, source, kind, observed, change in self.db.execute(
+            f"SELECT id, source_id, type, {_COLLECTION}, type LIKE 'change.%' FROM events "
+            f"WHERE {matching}{below} ORDER BY id DESC",
+            [*args, *bound],
+        ):
+            key = event_id if change else (source, kind, observed)
+            if key in seen:
+                continue
+            seen.add(key)
+            same = "id = ?" if change else f"source_id IS ? AND type = ? AND {_COLLECTION} = ?"
+            members = self.db.execute(
+                f"SELECT {_EVENT_COLUMNS} FROM events WHERE {matching} AND {same} ORDER BY id DESC",
+                [*args, *([event_id] if change else key)],
+            )
+            yield event_id, members.fetchall()
+
+    def _event_page(
+        self,
+        where: list[str],
+        args: list[Any],
+        limit: int,
+        before_id: int | None,
+        after_id: int | None,
+    ) -> list[Any]:
+        """The events of the newest ``limit`` display rows within the cursors. A collection of
+        three or more is one display row, under its newest id."""
+        shown: list[tuple[int, list[Any]]] = []
+        for newest, members in self._collections(where, args, before_id):
+            if after_id is not None and newest <= after_id:
+                break
+            # Nothing further on can be newer than these.
+            if sum(row_id > newest for row_id, _ in shown) >= limit:
+                break
+            for rows in [members] if len(members) >= 3 else [[row] for row in members]:
+                row_id = rows[0][0]
+                if (before_id is None or row_id < before_id) and (
+                    after_id is None or row_id > after_id
+                ):
+                    shown.append((row_id, rows))
+        return sorted((row for _, rows in sorted(shown)[-limit:] for row in rows), reverse=True)
+
+    def _event_rows(self, rows: Any) -> list[dict[str, Any]]:
         result = []
         for key, event_key, kind, at, source, raw in rows:
             data = self.record("events", key, raw, {})
@@ -704,6 +930,27 @@ class Store:
                     }
                 )
         return result
+
+    def events_in_collection(
+        self, source_id: str | None, observed_at: str, kind: str
+    ) -> list[dict[str, Any]]:
+        """Non-silent siblings, in delivery order; pre-0.6 rows use their event time."""
+        return self._event_rows(
+            self.db.execute(
+                f"SELECT {_EVENT_COLUMNS} FROM events WHERE silent = 0 "
+                f"AND source_id IS ? AND type = ? AND {_COLLECTION} = ? ORDER BY id",
+                (source_id, kind, observed_at),
+            )
+        )
+
+    def recent_event_collections(
+        self, limit: int, *, include_changes: bool = False
+    ) -> list[dict[str, Any]]:
+        """Complete collections for display, so a burst does not consume the row limit."""
+        collections = islice(self._collections(self._visible(include_changes), []), limit)
+        return self._event_rows(
+            sorted((row for _, rows in collections for row in rows), reverse=True)
+        )
 
     def last_event_id(self) -> int:
         row = self.db.execute("SELECT MAX(id) FROM events").fetchone()
@@ -735,7 +982,7 @@ class Store:
         return self._node(*row) if row else None
 
     def save_node(self, node: dict[str, Any]) -> None:
-        with self.db:
+        with self.transaction():
             self.db.execute(
                 "INSERT INTO nodes VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
                 (node["id"], json.dumps(node)),
@@ -743,7 +990,7 @@ class Store:
         self._repaired("nodes", node["id"])
 
     def delete_node(self, node_id: str) -> bool:
-        with self.db:
+        with self.transaction():
             deleted = self.db.execute("DELETE FROM nodes WHERE id=?", (node_id,)).rowcount == 1
         self._repaired("nodes", node_id)
         return deleted
@@ -802,12 +1049,14 @@ class Store:
     def save_source(self, source: dict[str, Any]) -> None:
         stored = {key: value for key, value in source.items() if key not in {"kind", "stale"}}
         previous = self.source(source["id"])
-        with self.db:
+        with self.transaction():
             if previous and any(
                 (previous.get(key) or None) != (source.get(key) or None)
                 for key in ("driver", "cluster_id", "username", "ssh_alias", "options", "node")
             ):
                 self.db.execute("DELETE FROM job_wait_samples WHERE source_id=?", (source["id"],))
+            if previous and (previous.get("username") or "") != (source.get("username") or ""):
+                self._forget_login(source["id"])
             self.db.execute(
                 "INSERT INTO sources VALUES (?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
@@ -816,8 +1065,22 @@ class Store:
         self._repaired("sources", source["id"])
         self.identity_slots()
 
+    def _forget_login(self, source_id: str) -> None:
+        """Drop what was read as a login that has since been corrected, so that none of it
+        counts as the new one's: its job lists and its share of past usage. A cluster's nodes
+        and machines stay, and past events go on naming the login they happened under."""
+        self.db.execute(
+            "UPDATE snapshots SET data=json_remove(data, '$.jobs', '$.failures', "
+            "'$.lifecycle_pending', '$.lifecycle_ended') WHERE source_id=? AND json_valid(data)",
+            (source_id,),
+        )
+        self.db.execute(
+            "UPDATE history SET data=json_remove(data, ?) WHERE json_valid(data)",
+            (f'$.by_login."{source_id}"',),
+        )
+
     def delete_source(self, source_id: str) -> bool:
-        with self.db:
+        with self.transaction():
             deleted = self.db.execute("DELETE FROM sources WHERE id=?", (source_id,)).rowcount
             self.db.execute("DELETE FROM snapshots WHERE source_id=?", (source_id,))
             self.db.execute("DELETE FROM job_wait_samples WHERE source_id=?", (source_id,))
@@ -832,7 +1095,7 @@ class Store:
             return
         current = datetime.now(UTC)
         cutoff = (current - timedelta(days=30)).isoformat()
-        with self.db:
+        with self.transaction():
             for job in jobs:
                 sample = wait_sample(job, source)
                 if sample is None or not cutoff <= sample["ended_at"] <= current.isoformat():
@@ -847,7 +1110,8 @@ class Store:
                         json.dumps(sample),
                     ),
                 )
-            self.db.execute("DELETE FROM job_wait_samples WHERE ended_at < ?", (cutoff,))
+            if expired := self._expiry(30):
+                self.db.execute("DELETE FROM job_wait_samples WHERE ended_at < ?", (expired,))
 
     def save_snapshot(self, source_id: str, snapshot: dict[str, Any]) -> None:
         for key, rows in snapshot.items():
@@ -897,7 +1161,7 @@ class Store:
             ]
             snapshot = {**snapshot, "instances": [*listed, *missing]}
         merged.update(snapshot)
-        with self.db:
+        with self.transaction():
             if "instances" in snapshot:
                 for row in snapshot["instances"]:
                     before = previous.get(row["id"], {})
@@ -956,7 +1220,7 @@ class Store:
     def record_instance_sample(
         self, instance: dict[str, Any], reading: dict[str, Any], at: str
     ) -> None:
-        with self.db:
+        with self.transaction():
             self._record_instance_sample(instance, reading, "probe", at)
 
     def manual_instances(self) -> list[dict[str, Any]]:
@@ -973,9 +1237,13 @@ class Store:
     def update_cloud_metrics(
         self, instance_id: str, endpoint: dict[str, Any], updates: dict[str, Any]
     ) -> None:
-        # A hardware probe updates one endpoint, never the inventory membership.
+        # A hardware probe updates one endpoint, never the inventory membership. The source's own
+        # reading of each GPU stays: a probe leaves out what runs on it.
+        updates = {
+            key: value for key, value in updates.items() if key not in ("gpus", "gpus_observed_at")
+        }
         rows = list(self.db.execute("SELECT source_id, data FROM snapshots"))
-        with self.db:
+        with self.transaction():
             for source_id, encoded in rows:
                 snapshot = _read_snapshot(encoded)[0]
                 changed = False
@@ -1000,7 +1268,7 @@ class Store:
 
     def save_instance(self, instance: dict[str, Any]) -> None:
         old = next((row for row in self.manual_instances() if row["id"] == instance["id"]), {})
-        with self.db:
+        with self.transaction():
             if any(
                 old.get(key) != instance.get(key)
                 for key in (
@@ -1023,7 +1291,7 @@ class Store:
         self.identity_slots()
 
     def delete_instance(self, instance_id: str) -> bool:
-        with self.db:
+        with self.transaction():
             deleted = self.db.execute("DELETE FROM instances WHERE id=?", (instance_id,)).rowcount
         self._repaired("instances", instance_id)
         self.identity_slots()
@@ -1043,7 +1311,8 @@ class Store:
             source["stale"] = (
                 source["enabled"]
                 and age is not None
-                and age > source["interval_minutes"] * 66 + 120
+                # A collection in the future predates a clock that was set back.
+                and not -120 <= age <= source["interval_minutes"] * 66 + 120
             )
         history_sources = [s for s in sources if self.fresh(s, "history")]
         history_ids = {source["id"] for source in history_sources}
@@ -1063,8 +1332,11 @@ class Store:
                 item.get("observed_at") or "",
             )
 
-        for source_id, encoded in self.db.execute("SELECT source_id, data FROM snapshots"):
-            snapshot, invalid = self._snapshot(source_id, encoded)
+        stored = dict(self.db.execute("SELECT source_id, data FROM snapshots"))
+        for source_id in self._snapshots.keys() - stored.keys():
+            self._snapshots.pop(source_id, None)
+        for source_id, encoded in stored.items():
+            snapshot, invalid = self._cached_snapshot(source_id, encoded)
             if invalid:
                 for source in sources:
                     if source["id"] == source_id:
@@ -1089,7 +1361,7 @@ class Store:
             # collection may show them as recent.
             if source_id in history_ids:
                 for item in snapshot.get("failures", []):
-                    failures.setdefault(item["id"], item)
+                    failures.setdefault(item["id"], dict(item))
         history_sources = [source for source in history_sources if source["id"] in history_ids]
         manual = [
             {"source_id": "manual", "manual": True, **item, "state": manual_state(item)}
@@ -1143,13 +1415,16 @@ class Store:
         history = self.history(24)
         for node in nodes.values():
             node.update(node_health_fields(node, source_by_id.get(node["source_id"], {})))
+        first = self.db.execute("SELECT MIN(at) FROM history").fetchone()[0]
         data = {
             "mode": "live",
+            "record_since": timestamp(first),
             "identity_slots": self.identity_slots(),
             "low_use_settings": {
                 "threshold": settings["low_use_threshold"],
                 "window_minutes": settings["low_use_window_minutes"],
             },
+            "cost_limits": settings["cost_limits"],
             **freshness(sources),
             "collecting": [],
             "sources": sources,
@@ -1173,15 +1448,42 @@ class Store:
         }
 
         data["summary"] = summarize({**data, **observations})
-        wait_samples = [
+        data["wait_history"] = self._wait_history(sources, current)
+        return data
+
+    def _cached_snapshot(self, source_id: str, encoded: str) -> tuple[dict[str, Any], bool]:
+        """A snapshot validated once for as long as its stored text stays the same.
+        It is shared between reads: copy a row before changing it."""
+        cached = self._snapshots.get(source_id)
+        if cached is None or cached[0] != encoded:
+            cached = (encoded, *_read_snapshot(encoded, lifecycle=False))
+            self._snapshots[source_id] = cached
+        if cached[2]:
+            self._skip("snapshots", source_id, "malformed snapshot")
+        return cached[1], cached[2]
+
+    def _wait_history(self, sources: list[dict[str, Any]], current: datetime) -> dict[str, Any]:
+        """Kept until a write, or until a sample enters or leaves the 30 days."""
+        state = self._state()
+        cached = self._waits.get(None)
+        if cached and cached[0] == state and cached[1] <= current < cached[2]:
+            return cached[3]
+        window = timedelta(days=30)
+        samples = [
             json.loads(row[0])
             for row in self.db.execute(
                 "SELECT data FROM job_wait_samples WHERE ended_at >= ?",
-                ((current - timedelta(days=30)).isoformat(),),
+                ((current - window).isoformat(),),
             )
         ]
-        data["wait_history"] = summarize_waits(sources, wait_samples, now=current)
-        return data
+        changes = (datetime.fromisoformat(sample["ended_at"]) for sample in samples)
+        until = min(
+            (ended if ended > current else ended + window for ended in changes),
+            default=datetime.max.replace(tzinfo=UTC),
+        )
+        summary = summarize_waits(sources, samples, now=current)
+        self._waits[None] = (state, current, until, summary)
+        return summary
 
     def history(self, hours: int, max_points: int = 600) -> list[dict[str, Any]]:
         """Points of the last ``hours``, thinned to at most ``max_points``.
@@ -1194,7 +1496,7 @@ class Store:
         for at, data in self.db.execute(
             "SELECT at, data FROM history WHERE at >= ? ORDER BY at", (since,)
         ):
-            row = self._read("history", at, data, {"at": str})
+            row = self._point(at, data)
             if row is not None and timestamp(row["at"]) is None:
                 self._skip("history", at, "no valid at")
             elif row is not None:
@@ -1209,6 +1511,14 @@ class Store:
         # A sliding window can overlap an extra absolute bucket; keep the newest ones.
         return [kept[index] for index in sorted(kept)[-max_points:]]
 
+    def _point(self, at: str, data: str) -> Any:
+        """A history row, decoded once within a threaded read however many parts use it."""
+        if self._points is None:
+            return self._read("history", at, data, {"at": str})
+        if at not in self._points:
+            self._points[at] = self._read("history", at, data, {"at": str})
+        return self._points[at]
+
     def _usage_points(self, hours: int, end: datetime) -> list[dict[str, Any]]:
         """Raw points of the range, with the one before it that may still hold across its start."""
         since = end - timedelta(hours=hours, seconds=HOLD_SECONDS)
@@ -1217,18 +1527,23 @@ class Store:
             "SELECT at, data FROM history WHERE at >= ? AND at <= ? ORDER BY at",
             (since.isoformat(), end.isoformat()),
         ):
-            row = self._read("history", at, data, {"at": str})
+            row = self._point(at, data)
             if row is not None and timestamp(row["at"]) is not None:
                 points.append(row)
         return points
 
-    def history_rollups(self, hours: int, end: datetime | None = None) -> dict[str, Any]:
+    def history_rollups(
+        self, hours: int, end: datetime | None = None, dashboard: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Usage by group in hourly periods, as the Cost page shows it; pass the ``dashboard``
+        where one is at hand."""
         end = end or datetime.now(UTC)
-        return rollup_history(self._usage_points(hours, end), hours, end=end)
+        rollups = rollup_history(self._usage_points(hours, end), hours, end=end)
+        return add_unread(rollups, dashboard or self.dashboard())
 
     def history_breakdowns(self, hours: int, end: datetime | None = None) -> dict[str, Any]:
         end = end or datetime.now(UTC)
-        return breakdown_history(self._usage_points(hours, end), hours, end=end)
+        return breakdown_history(self._usage_points(hours, end), hours, self.dashboard(), end=end)
 
     def history_chart(self, hours: int, end: datetime, current: datetime) -> dict[str, Any]:
         points = []
@@ -1237,7 +1552,7 @@ class Store:
             "AND julianday(at) <= julianday(?) ORDER BY at",
             ((end - timedelta(hours=hours)).isoformat(), end.isoformat()),
         ):
-            row = self._read("history", at, data, {"at": str})
+            row = self._point(at, data)
             if row is not None and timestamp(row["at"]) is not None:
                 points.append(row)
         preceding = self.db.execute(
@@ -1246,12 +1561,14 @@ class Store:
             ((end - timedelta(hours=hours)).isoformat(),),
         ).fetchone()
         if preceding:
-            row = self._read("history", preceding[0], preceding[1], {"at": str})
+            row = self._point(*preceding)
             if row is not None and timestamp(row["at"]) is not None:
                 points.insert(0, row)
         return chart_history(points, hours, end=end, current=current)
 
-    def record_history(self) -> None:
+    def record_history(self) -> dict[str, Any]:
+        """Add a point; return the dashboard it was taken from, so callers need not build it
+        again."""
         dashboard = self.dashboard()
         summary = dashboard["summary"]
         point = {
@@ -1264,31 +1581,28 @@ class Store:
             "by_group": group_history(dashboard),
             "by_login": login_history(dashboard),
             "by_account": account_history(dashboard),
+            "by_machine": machine_history(dashboard),
             "chart_coverage": chart_observation(dashboard),
         }
-        with self.db:
+        with self.transaction():
             self.db.execute("INSERT INTO history VALUES (?, ?)", (point["at"], json.dumps(point)))
-            cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
-            self.db.execute("DELETE FROM history WHERE at < ?", (cutoff,))
-            self.db.execute("DELETE FROM job_wait_samples WHERE ended_at < ?", (cutoff,))
-            self.db.execute(
-                "DELETE FROM instance_samples WHERE at < ?",
-                ((datetime.now(UTC) - timedelta(days=7)).isoformat(),),
-            )
+            if cutoff := self._expiry(30):
+                self.db.execute("DELETE FROM job_wait_samples WHERE ended_at < ?", (cutoff,))
+                self.db.execute("DELETE FROM instance_samples WHERE at < ?", (self._expiry(7),))
+                self._trim_history()
+        return dashboard
+
+    def _trim_history(self) -> None:
+        """Keep two months, for a month and the one it is compared with. Past the 32 days of
+        the longest period, one point in ten minutes is enough and keeps the database small."""
+        self.db.execute("DELETE FROM history WHERE at < ?", (self._expiry(63),))
+        older = self._expiry(32)
+        self.db.execute(
+            "DELETE FROM history WHERE at < ? AND at NOT IN (SELECT MIN(at) FROM history "
+            "WHERE at < ? GROUP BY CAST(strftime('%s', at) AS INTEGER) / 600)",
+            (older, older),
+        )
 
     def backup(self, directory: Path, keep: int = 10) -> Path:
-        """Write a consistent copy; then remove all but the newest ``keep`` copies."""
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = directory / f"computedeck-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.sqlite"
-        with closing(sqlite3.connect(path)) as backup:
-            self.db.backup(backup)
-        path.chmod(0o600)
-        # Only files named as this method names them; the names sort by time.
-        copies = sorted(
-            item
-            for item in directory.iterdir()
-            if re.fullmatch(r"computedeck-\d{8}-\d{6}-\d{6}\.sqlite", item.name)
-        )
-        for old in copies[: max(0, len(copies) - max(1, keep))]:
-            old.unlink(missing_ok=True)
-        return path
+        """Write a consistent, checked copy; then keep the newest ``keep`` made this way."""
+        return backups.write(self.db, directory, backups.MANUAL, keep)

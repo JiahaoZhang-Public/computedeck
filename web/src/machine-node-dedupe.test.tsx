@@ -8,6 +8,7 @@ import { CloudPage } from './pages/Cloud';
 import { InstanceDetail } from './pages/Details';
 import type { Ctx } from './pages/shared';
 import { serverDashboard, serverDemo } from './test-server';
+import type { Dashboard } from './types';
 
 let demo: ReturnType<typeof serverDemo>;
 beforeAll(() => {
@@ -39,18 +40,23 @@ function element(html: string) {
   return root;
 }
 
+/** The machines Where to run offers, by name. */
+const offered = (data: Dashboard) =>
+  machineOptions(data, { gpus: 1, gpuType: '', hours: null }).map(({ instance }) => instance.name);
+
 describe.each(['en', 'zh-CN'] as const)('machine/node identity in %s', (locale) => {
   it('keeps the scheduler-node note in the drawer, not the machine row, and hardware checks enabled', () => {
     setLocale(locale);
     const { item, ctx } = fixture();
     const note = t('instance.sameNode', { node: 'a-gpu-01', cluster: 'Cluster A' });
     const page = element(renderToStaticMarkup(<CloudPage ctx={ctx} />));
-    const row = [...page.querySelectorAll('tbody tr')].find((r) =>
+    const row = [...page.querySelectorAll('.item')].find((r) =>
       r.textContent?.includes(item.name),
     )!;
     // The row stays one line and opens the drawer, which gives the full explanation.
-    expect(row.getAttribute('data-detail-key')).toBe('instance');
-    expect(row.getAttribute('data-detail-id')).toBe(item.id);
+    const name = row.querySelector('button')!;
+    expect(name.getAttribute('data-detail-key')).toBe('instance');
+    expect(name.getAttribute('data-detail-id')).toBe(item.id);
     expect(row.textContent).not.toContain('On cluster node a-gpu-01');
     expect(row.textContent).not.toContain(note);
     const detail = element(
@@ -76,7 +82,7 @@ describe.each(['en', 'zh-CN'] as const)('machine/node identity in %s', (locale) 
   it('removes scheduler-managed SSH machines from free-machine options and stale hints', () => {
     const { data } = fixture();
     const machine = data.instances.find((i) => i.name === 'lab-server')!;
-    expect(machineOptions(data, { gpus: 1, gpuType: '', hours: null })).toHaveLength(1);
+    expect(offered(data)).toContain('lab-server');
     machine.ssh_endpoint = { host: '192.0.2.31', port: 22 };
     machine.host_name = 'a-gpu-01';
     // Addresses only match within one route: through the campus jump host, the same IP may
@@ -87,9 +93,9 @@ describe.each(['en', 'zh-CN'] as const)('machine/node identity in %s', (locale) 
     const linked = serverDashboard(data);
     const item = linked.instances.find((i) => i.id === machine.id)!;
     expect(item.same_node?.name).toBe('a-gpu-01');
-    expect(machineOptions(linked, { gpus: 1, gpuType: '', hours: null })).toEqual([]);
+    expect(offered(linked)).not.toContain('lab-server');
     item.gpus_observed_at = null;
-    expect(machineSamples(linked)).toEqual({ current: [], staleCount: 0 });
+    expect(machineSamples(linked).staleCount).toBe(0);
     item.hourly_cost = 1;
     item.low_use = {
       state: 'low',
@@ -112,9 +118,9 @@ describe.each(['en', 'zh-CN'] as const)('machine/node identity in %s', (locale) 
     const separate = serverDashboard(data);
     const item = separate.instances.find((i) => i.id === machine.id)!;
     expect(item.same_node).toBeUndefined();
-    expect(machineOptions(separate, { gpus: 1, gpuType: '', hours: null })).toHaveLength(1);
+    expect(offered(separate)).toContain('lab-server');
     const page = element(renderToStaticMarkup(<CloudPage ctx={{ ...ctx, data: separate }} />));
-    const row = [...page.querySelectorAll('tbody tr')].find((r) =>
+    const row = [...page.querySelectorAll('.item')].find((r) =>
       r.textContent?.includes(item.name),
     )!;
     expect(row.textContent).not.toContain(

@@ -34,7 +34,8 @@ Only instances whose type has GPUs (`GpuInfo.Gpus` in [DescribeInstanceTypes](ht
 | `host`, `port` | `PublicIpAddress`, port 22 |
 | `username` | the `ssh_user` option, default `ec2-user` |
 | `region` | the configured Region |
-| `hourly_cost` | not read (`null`) |
+| `instance_type` | `InstanceType` |
+| `hourly_cost` | not read: your own price for the type from `prices`, in USD, else `null` |
 | `started_at` | valid timezone-aware `LaunchTime` for running instances; otherwise `null` |
 
 State, from [`InstanceState`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceState.html):
@@ -60,12 +61,13 @@ Not returned: tags other than `Name`, key pair names, IAM roles, network and sto
 | `region` (option) | yes | The Region to list, e.g. `us-east-1`. Add one source per Region. |
 | `profile` (option) | no | A named profile of the AWS CLI. Empty uses the CLI's default credential chain. |
 | `ssh_user` (option) | no | SSH login for the listed instances, default `ec2-user`. Use `ubuntu` for Ubuntu AMIs. |
+| `prices` (option) | no | Your own USD price per hour by instance type, e.g. `g5.xlarge=1.50,p4d.24xlarge=32.77`. Used from the next check and marked **your price**. |
 
 There is no credential field.
 
 ## Limitations
 
-- No prices. On-Demand, Spot, Savings Plans and Capacity Blocks price the same instance differently, and the Price List API is out of scope. A running instance is named as missing a price in current spend totals; its cost remains unknown.
+- No listed prices. On-Demand, Spot, Savings Plans and Capacity Blocks price the same instance differently, and the Price List API is out of scope. Enter your own in `prices`; without one a running instance is named as missing a price in current spend totals and its cost remains unknown.
 - No utilization. EC2 reports configuration and lifecycle; use an SSH check or CloudWatch for usage.
 - The SSH user depends on the AMI and cannot be read from EC2, so one `ssh_user` applies to every instance of the source.
 - Instances without a public IPv4 address (private subnets, IPv6 only) get no SSH endpoint. Add them by hand with an existing SSH alias, for example one that uses a bastion host.
@@ -74,4 +76,5 @@ There is no credential field.
 
 For running instances, the provider's `LaunchTime` is exposed as `started_at` only when it
 is a valid timezone-aware timestamp. EC2 documents it as the last launch time, not initial
-creation. No price is collected, so the drawer shows running-since with unknown cost.
+creation. No price is collected: without one of yours the panel shows how long it has run,
+with no known price, and offers **Add a price**.

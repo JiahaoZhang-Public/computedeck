@@ -4,7 +4,10 @@ Driver name: `runpod`. Reads pods and SSH endpoints through the
 [RunPod REST API](https://docs.runpod.io/api-reference/pods/GET/pods).
 No pods are created, started or stopped.
 
-Use a credential reference such as `env:RUNPOD_API_KEY` when adding the source.
+Paste an API key when you add the connection: ComputeDeck keeps it in the system keychain and
+stores only a reference. A key kept elsewhere is named by its place, such as
+`env:RUNPOD_API_KEY`.
+
 `GET /v1/pods` with `includeMachine=true` supplies GPU counts/models, endpoints and
 prices. No separate billing request is made. The driver uses `publicIp` and the
 external port mapped from `portMappings["22"]`, with SSH user `root` by default.

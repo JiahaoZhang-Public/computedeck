@@ -1,4 +1,5 @@
-import { formatMessage } from './i18n';
+import { sameModel } from './format';
+import { formatMessage, t } from './i18n';
 export {
   relativeTime,
   dateTime,
@@ -8,16 +9,7 @@ export {
   runDuration,
   percentage,
 } from './format';
-import type {
-  ComputeNode,
-  Dashboard,
-  HistoryPoint,
-  GpuRow,
-  Instance,
-  Job,
-  QosLimit,
-  Source,
-} from './types';
+import type { ComputeNode, Dashboard, GpuRow, Instance, Job, QosLimit, Source } from './types';
 
 export function uniqueJobs(jobs: Job[]): Job[] {
   return [...new Map(jobs.map((job) => [job.id, job])).values()];
@@ -86,9 +78,9 @@ export function jobCount(current: number, missing: number) {
   return missing ? partialCount(null, current) : current;
 }
 
-/** Show a known subtotal as a lower bound when the complete total is unknown. */
+/** What is known of a total. That some of it is not known is said once on the page, in words. */
 export function partialCount(total: number | null, known: number | null) {
-  return total ?? (known == null || known === 0 ? '—' : `≥ ${known}`);
+  return total ?? (known || t('status.unknown'));
 }
 
 export function jobGpuResources(job: Job) {
@@ -108,10 +100,35 @@ export function uniqueNodes(nodes: ComputeNode[]) {
   }
   return [...result.values()];
 }
-export function historyAllocation(point: HistoryPoint): number | null {
-  return point.known_allocated_gpus !== undefined
-    ? point.known_allocated_gpus
-    : point.allocated_gpus;
+
+/**
+ * Memory in MB a job could get now; null when the node cannot take work or does not say. Here, not
+ * beside freeGpus in nodeFacts: plan.ts loads with the start page.
+ */
+export const freeMemory = ({ health, memory_mb: total, memory_allocated_mb: used }: ComputeNode) =>
+  health === 'usable' && total != null && used != null ? Math.max(0, total - used) : null;
+
+/**
+ * A cluster's nodes as its logins list them: those of a current list first, then those that only
+ * a login without one still remembers (`old`). A paused login, or one that does not list nodes,
+ * shows none.
+ */
+export function clusterNodes(data: Pick<Dashboard, 'sources' | 'nodes'>, clusterId: string) {
+  const logins = data.sources.filter(
+    (source) =>
+      source.enabled && source.cluster_id === clusterId && source.capabilities.includes('nodes'),
+  );
+  const listing = new Set(logins.map((source) => source.id));
+  const current = new Set(
+    logins.filter((source) => sourceHasData(source, 'nodes')).map((source) => source.id),
+  );
+  const own = data.nodes.filter(
+    (node) => node.cluster_id === clusterId && listing.has(node.source_id),
+  );
+  const seen = uniqueNodes(own.filter((node) => current.has(node.source_id)));
+  const names = new Set(seen.map((node) => node.name));
+  const old = uniqueNodes(own.filter((node) => !names.has(node.name)));
+  return { nodes: [...seen, ...old], old: new Set(old.map((node) => node.id)) };
 }
 /**
  * GPUs an instance holds: those with processes or significant memory use over SSH, the
@@ -123,6 +140,15 @@ export function instanceAllocation(instance: Instance): number | null {
     ? (instance.gpu_allocated ?? null)
     : instance.gpu_count;
 }
+/** Running, with GPUs whose use is neither reported nor seen in its processes. */
+export const notMeasured = (instances: Instance[]) =>
+  instances.filter(
+    (item) =>
+      instanceLifecycle(item.state) === 'held' &&
+      item.gpu_count !== 0 &&
+      item.gpu_utilization == null &&
+      !((item.manual || item.metrics_scope === 'host_visible') && item.gpu_allocated != null),
+  );
 /** The hourly price applies while an instance runs; a stopped or terminated one is not billed at it. */
 export function runningPrice(item: Instance): number | null {
   return instanceLifecycle(item.state) === 'held' ? item.hourly_cost : null;
@@ -177,6 +203,8 @@ export type JobArray = {
   other: number;
   heldGpus: number | string;
   unknownGpus: number;
+  /** What the queued elements ask for; a lower bound when some do not say. */
+  requestedGpus: number | string;
   qos: string | null;
   qosMixed: boolean;
   partition: string | null;
@@ -184,12 +212,16 @@ export type JobArray = {
   pendingReasons: Job[];
 };
 
+/** Never looked at, though it could be: a different thing from a reading that says nothing. */
+export const unchecked = (item: Instance) =>
+  item.ssh_status === 'unverified' && !item.last_probe_attempt && !!item.host;
+
 export function arrayLabel(id: string): string {
   return id.endsWith('[]') ? id : `[${id}]`;
 }
 
 /** A shared array fact; unknown values are distinct from differing values. */
-export function arrayField(jobs: Job[], field: 'user' | 'qos' | 'partition') {
+export function arrayField(jobs: Job[], field: 'user' | 'qos' | 'partition' | 'account') {
   const value = jobs[0]?.[field] ?? null;
   const mixed = jobs.some((job) => (job[field] ?? null) !== value);
   return { value: mixed ? null : value, mixed };
@@ -219,17 +251,38 @@ export function foldRepeats<T>(items: T[], keyOf: (item: T) => string | null): (
   });
 }
 
+export function runKey(job: Pick<Job, 'cluster_id' | 'array_id'>) {
+  return job.array_id ? `${job.cluster_id}:${job.array_id}` : null;
+}
+
+/**
+ * Whether a panel's address names this task: it names a whole run, or "cluster:48200~3,30-39" for
+ * the tasks of it that a search or a view left.
+ */
+export function inRun(job: Job, address: string) {
+  const [run, some] = address.split('~');
+  const index = Number(job.array_index);
+  return (
+    runKey(job) === run &&
+    (!some ||
+      some.split(',').some((range) => {
+        const [from, to = from] = range.split('-').map(Number);
+        return index >= from && index <= to;
+      }))
+  );
+}
+
 /** Group the already filtered, ordered list; the first element determines each group's rank. */
 export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
-  return foldRepeats(jobs, (job) =>
-    job.array_id ? `${job.cluster_id}:${job.array_id}` : null,
-  ).map((elements): Job | JobArray => {
+  return foldRepeats(jobs, runKey).map((elements): Job | JobArray => {
     if (!Array.isArray(elements)) return elements;
     const [job] = elements;
     const held = elements.filter(holdsAllocation);
     const pending = elements.filter((item) => PENDING_STATES.includes(item.state.toUpperCase()));
     const known = held.reduce((sum, item) => sum + (item.gpu_count ?? 0), 0);
     const unknown = held.filter((item) => item.gpu_count == null).length;
+    const asked = pending.reduce((sum, item) => sum + (item.gpu_count ?? 0), 0);
+    const unasked = pending.some((item) => item.gpu_count == null);
     const reasons = new Map<string, Job[]>();
     for (const item of pending) {
       if (item.reason == null) continue;
@@ -250,6 +303,7 @@ export function groupArrays(jobs: Job[]): (Job | JobArray)[] {
       other: elements.length - held.length - pending.length,
       heldGpus: partialCount(unknown ? null : known, known),
       unknownGpus: unknown,
+      requestedGpus: partialCount(unasked ? null : asked, asked),
       qos: qos.value,
       qosMixed: qos.mixed,
       partition: partition.value,
@@ -303,7 +357,7 @@ export function qosGpuUsed(qos: QosLimit): number | null {
 }
 
 export function gpuMatchesModel(gpu: GpuRow, model: string) {
-  return !model || gpu.name?.toLowerCase() === model.toLowerCase();
+  return !model || sameModel(gpu.name, model);
 }
 
 /** Only the driver's explicit free state is evidence; unknown never becomes free. */
@@ -312,6 +366,20 @@ export function freeGpuIndexes(instance: Instance, model: string) {
     .filter((gpu) => gpu.in_use === false && gpuMatchesModel(gpu, model))
     .flatMap((gpu) => (gpu.index == null ? [] : [gpu.index]));
 }
+
+/** Entered by hand or read over SSH, not a provider's listing: its price is only what was given. */
+export const ownMachine = (item: Instance, source: Source | undefined) =>
+  !!item.manual || !source || source.driver === 'ssh';
+
+/** Rented machines that nobody can tell to be idle: how busy their GPUs are is not known. */
+export const unwatched = (data: Pick<Dashboard, 'sources'>, instances: Instance[]) =>
+  notMeasured(instances).filter(
+    (item) =>
+      !ownMachine(
+        item,
+        data.sources.find(({ id }) => id === item.source_id),
+      ),
+  );
 
 export function lowUseText(item: Instance, settings = { threshold: 10, window_minutes: 60 }) {
   const usage = item.low_use;
@@ -326,3 +394,13 @@ export function lowUseText(item: Instance, settings = { threshold: 10, window_mi
     cost: item.hourly_cost == null ? null : (item.hourly_cost * usage.covered_minutes) / 60,
   });
 }
+
+/** Clusters are connected and none was ever read: nothing to list yet, not even a zero. */
+export function clustersUnread({ sources }: Dashboard) {
+  const clusters = sources.filter((source) => source.kind === 'cluster' && source.enabled);
+  return clusters.length > 0 && clusters.every((source) => !source.last_success);
+}
+/** No machine, and no account or SSH host that could report one. */
+export const noMachines = ({ instances, sources }: Dashboard) =>
+  !instances.length &&
+  !sources.some((source) => source.kind === 'cloud' || source.driver === 'ssh');

@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, MinusCircle, XCircle } from 'lucide-react';
-import { testSource } from './sourceActions';
-import { errorText, localized, t } from './i18n';
+import { shown, useChecks, type CheckRow } from './sourceCheck';
+import { useCopy } from './copy';
+import { listText, t } from './i18n';
+import { Command } from './ui/Command';
+import { NextStepLine } from './ui/NextStepLine';
 import type { Localized } from './types';
 
 export interface Diagnostic {
@@ -12,7 +14,8 @@ export interface Diagnostic {
   detail: Localized;
 }
 
-export function DiagnosticRows({ rows }: { rows: Diagnostic[] }) {
+export function DiagnosticRows({ rows, edit }: { rows: CheckRow[]; edit?: () => void }) {
+  const copy = useCopy();
   return (
     <ol className="checklist" aria-label={t('sources.checkSteps')}>
       {rows.map((row) => (
@@ -26,57 +29,77 @@ export function DiagnosticRows({ rows }: { rows: Diagnostic[] }) {
           ) : (
             <MinusCircle size={16} />
           )}
-          <span>
+          <div>
             <strong>
-              {localized(row.label)}{' '}
+              {row.label}{' '}
               <small className="check-state">{t(`sources.checkState.${row.state}`)}</small>
             </strong>
-            {Object.keys(row.detail).length > 0 && <small>{localized(row.detail)}</small>}
-            {row.command && <code className="diagnostic-command">{row.command}</code>}
-          </span>
+            {row.detail && <small>{row.detail}</small>}
+            {row.raw && <small className="meta raw-error">{row.raw}</small>}
+            {row.command && (
+              <Command
+                text={row.command}
+                label={t('common.copyValue', { value: row.command })}
+                copy={() => void copy?.(row.command!, { kind: 'command' })}
+              />
+            )}
+            {row.step && <NextStepLine step={row.step} edit={edit} />}
+          </div>
         </li>
       ))}
     </ol>
   );
 }
 
-export function ConnectionChecks({ sourceId }: { sourceId: string }) {
-  const [rows, setRows] = useState<Diagnostic[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let closed = false;
-    const controller = new AbortController();
-    void testSource(sourceId, {
-      signal: controller.signal,
-      onRows: (next) => {
-        if (!closed) setRows(next);
-      },
-    })
-      .then((result) => {
-        if (!closed && result) setRows(result);
-      })
-      .catch((reason) => {
-        if (!closed) setError(errorText(reason, 'error.service'));
-      });
-    return () => {
-      closed = true;
-      controller.abort();
-    };
-  }, [sourceId]);
+export function CheckList({
+  rows,
+  done,
+  error,
+  edit,
+}: {
+  rows: CheckRow[] | null;
+  done: boolean;
+  error: string | null;
+  edit?: () => void;
+}) {
+  const failed = (rows ?? []).filter((row) => row.state === 'failed');
   return (
     <>
-      {rows && <DiagnosticRows rows={rows} />}
+      {/* Says the result to a screen reader, which would not hear the rows change. */}
+      <p className="sr-only" role="status">
+        {error
+          ? null
+          : !done
+            ? t('sources.checking')
+            : failed.length
+              ? t('sources.checkedFailed', { steps: listText(failed.map((row) => row.label)) })
+              : t('sources.checkedOk')}
+      </p>
+      {rows && <DiagnosticRows rows={rows} edit={edit} />}
       {error ? (
         <p className="red-text" role="alert">
           {error}
         </p>
       ) : (
         !rows && (
-          <p>
+          <p aria-hidden="true">
             <Loader2 size={16} className="spin" /> {t('sources.checking')}
           </p>
         )
       )}
     </>
   );
+}
+
+export function ConnectionChecks({
+  sourceId,
+  told = false,
+}: {
+  sourceId: string;
+  /** The page already gives a command for this failure: the steps add no second one. */
+  told?: boolean;
+}) {
+  const { rows, done, error } = useChecks(sourceId);
+  const said = rows?.map(shown).map((row) => (told ? { ...row, command: undefined } : row));
+  return <CheckList rows={said ?? null} done={done} error={error} />;
 }

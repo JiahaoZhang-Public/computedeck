@@ -7,7 +7,7 @@ The driver class is `computedeck.drivers.lambda_cloud.LambdaCloudDriver` (driver
 ## Requirements
 
 - A Lambda Cloud API key (created in the Lambda Cloud console under API keys). The driver only lists instances; it never launches, restarts or terminates anything.
-- The key must be readable by the ComputeDeck service, for example as the environment variable `LAMBDA_API_KEY` of the service process, or in the system keychain (`keyring set computedeck lambda`, reference `keychain:computedeck/lambda`).
+- Paste it when you add the connection: ComputeDeck keeps it in the system keychain and stores only a reference. A key kept elsewhere must be readable by the ComputeDeck service, for example as the environment variable `LAMBDA_API_KEY` of the service process (reference `env:LAMBDA_API_KEY`).
 - HTTPS access from the service to `cloud.lambda.ai`.
 
 ## What is read
@@ -41,7 +41,7 @@ Not read or not returned: Jupyter tokens and URLs, SSH key names, file systems, 
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `credential` | yes | Where the API key is read, default `env:LAMBDA_API_KEY`. `env:NAME` or `keychain:service/account`; never the key itself. |
+| `credential` | yes | The pasted key, stored as a `keychain:` reference; or where it is read, such as `env:LAMBDA_API_KEY`. |
 
 The driver has no options. A source-level `username` replaces `ubuntu` for SSH.
 

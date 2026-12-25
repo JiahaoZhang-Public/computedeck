@@ -1,0 +1,36 @@
+/* Nothing connected: one centred column, the same on every page. */
+.first-start {
+  margin-top: 12vh;
+  text-wrap: balance;
+}
+.first-start h2 {
+  color: var(--fg-default);
+}
+.first-start .toolbar {
+  justify-content: center;
+  gap: 12px 24px;
+  margin-top: 16px;
+}
+/* The first start: four short lines on what it does, then the ways in. */
+.setup-guide ul {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 8px;
+  padding: 0;
+  color: var(--text-2);
+}
+/* Nothing read yet: each problem with its way out, as wide as a sentence needs. */
+.unread > ul {
+  width: min(36rem, 100%);
+  margin: 16px auto 0;
+  padding-block: 8px;
+  text-align: start;
+}
+.unread li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 8px;
+  color: var(--text);
+}

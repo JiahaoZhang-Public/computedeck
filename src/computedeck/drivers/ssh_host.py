@@ -7,8 +7,10 @@ A short Python script runs on the machine with ``python3 -I -c``. It reads /proc
 import csv
 import io
 import json
+import re
 import shlex
 import textwrap
+from string import ascii_uppercase
 from typing import Any, ClassVar, Literal
 
 from ..host_identity import ssh_endpoint
@@ -18,6 +20,7 @@ from .base import (
     EMPTY,
     Batch,
     DriverCheck,
+    DriverField,
     DriverInfo,
     SourceError,
     integer,
@@ -25,6 +28,7 @@ from .base import (
     now,
     number,
     ssh_alias_field,
+    username_field,
 )
 
 _GPU_QUERY = "index,uuid,name,utilization.gpu,memory.used,memory.total"
@@ -32,6 +36,15 @@ _APPS_QUERY = "gpu_uuid,pid,used_memory"
 
 # Shell start-up files may print a banner first; the result is the line after this mark.
 MARKER = "computedeck-probe:"
+# What the user pays for a rented machine, "0.40 EUR"; also the form's pattern. A comma before
+# three digits could mean thousands, so it is not taken.
+_AMOUNT = r"[0-9]{1,6}([.,][0-9]{1,2}|\.[0-9]{3,6})?"
+# A sign stands before the amount or after it; a code and 元 only after. It is also the
+# form's pattern, so it stays one that a browser reads too.
+_SIGN = "[$€£¥￥]"
+PRICE = rf"{_SIGN} ?{_AMOUNT}|{_AMOUNT}( ?([A-Z]{{3}}|元|{_SIGN}))?"
+# The full-width ￥ is what a Chinese input method types.
+_CURRENCIES = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "CNY", "￥": "CNY", "元": "CNY"}
 # Runs on the remote machine. Every command is an argument list (no shell); the only value
 # taken from a command's output and passed to another one is a digit-only pid.
 _PROBE = textwrap.dedent(f"""\
@@ -318,6 +331,18 @@ def measure(snapshot: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[d
     return readings, capabilities, warnings
 
 
+def price(source: dict[str, Any]) -> tuple[float | None, str]:
+    """The hourly price the user gave and its currency, USD unless named."""
+    text = (source.get("options") or {}).get("price", "").strip()
+    if not text:
+        return None, "USD"
+    if not re.fullmatch(PRICE, text):
+        raise SourceError("invalid_option", option="price")
+    amount = text.strip(ascii_uppercase + " " + "".join(_CURRENCIES))
+    unit = text.replace(amount, "").strip()
+    return float(amount.replace(",", ".")), _CURRENCIES.get(unit, unit or "USD")
+
+
 def parse_machine(output: str, source: dict[str, Any], alias: str) -> Batch:
     """The probe's JSON as one running instance, with warnings for what was not read."""
     snapshot = read_output(output)
@@ -326,6 +351,7 @@ def parse_machine(output: str, source: dict[str, Any], alias: str) -> Batch:
         username = validate_username(str(snapshot.get("user") or ""))
     except ValueError:
         username = ""
+    hourly_cost, currency = price(source)
     observed = now()
     instance = {
         "id": f"{source['cluster_id']}:{alias}",
@@ -346,14 +372,21 @@ def parse_machine(output: str, source: dict[str, Any], alias: str) -> Batch:
         "existing_alias": True,
         "identity_file": None,
         "started_at": None,
-        "hourly_cost": None,
-        "currency": "USD",
+        "hourly_cost": hourly_cost,
+        "currency": currency,
+        **({"price_origin": "user"} if hourly_cost is not None else {}),
         "observed_at": observed,
         "gpus_observed_at": observed,
         "last_probe_attempt": observed,
         "ssh_status": "reachable",
     }
     return Batch(instances=[instance], capabilities=capabilities, warnings=warnings)
+
+
+def _login(source: dict[str, Any]) -> list[str]:
+    """Who logs in, where the user said so; else SSH and its configuration decide."""
+    username = source.get("username") or ""
+    return ["-l", validate_username(username)] if username else []
 
 
 def _alias(source: dict[str, Any]) -> str:
@@ -378,10 +411,10 @@ class SSHHostDriver:
             "zh-CN": "一台机器的 GPU、CPU 和内存。",
         },
         details={
-            "en": "Runs a short read-only python3 script through an SSH host alias on {where}: "
+            "en": "Runs a short read-only python3 script over SSH from {where}: "
             "/proc, nvidia-smi or rocm-smi, and ps. Nothing is installed or written on the "
             "machine. ProxyJump and keys come from that SSH config.",
-            "zh-CN": "通过{where}的 SSH Host 别名运行一段只读的 python3 脚本，读取 /proc、"
+            "zh-CN": "从{where}通过 SSH 运行一段只读的 python3 脚本，读取 /proc、"
             "nvidia-smi 或 rocm-smi 以及 ps。不会在机器上安装或写入任何内容。"
             "ProxyJump 和密钥沿用该 SSH 配置。",
         },
@@ -389,13 +422,33 @@ class SSHHostDriver:
             ssh_alias_field(
                 placeholder="gpu-box",
                 hint={
-                    "en": "A Host in ~/.ssh/config on {where} that reaches this machine. "
-                    "Connections are non-interactive; accept the host key with a normal ssh "
-                    "login first.",
-                    "zh-CN": "{where} ~/.ssh/config 里能连到这台机器的 Host。采集是非交互的，"
-                    "首次使用前请先用 ssh 正常登录一次，确认主机密钥。",
+                    "en": "The name you type after ssh on {where}, or your whole login, as in "
+                    "alice@gpu.example.org. ComputeDeck cannot type a password or confirm a "
+                    "host key: log in once with ssh first.",
+                    "zh-CN": "在{where}上 ssh 后面输入的名称，或完整的登录地址，例如 "
+                    "alice@gpu.example.org。自动连接时无法输入密码，也无法确认主机指纹，"
+                    "请先在终端用 ssh 登录一次。",
                 },
-            )
+            ),
+            username_field(
+                required=False,
+                identity=False,
+                hint={
+                    "en": "Empty: the one SSH uses by itself.",
+                    "zh-CN": "不填就用 SSH 默认的用户名。",
+                },
+            ),
+            DriverField(
+                key="price",
+                label={"en": "Price per hour", "zh-CN": "每小时价格"},
+                hint={
+                    "en": "Counted in Cost, in US dollars unless you write another currency. "
+                    "0 for a machine that costs you nothing.",
+                    "zh-CN": "填了才计入费用，不写币种按美元算。不用你付费的机器填 0。",
+                },
+                placeholder="0.40 EUR",
+                pattern=PRICE,
+            ),
         ],
         checks=[
             DriverCheck(
@@ -421,13 +474,18 @@ class SSHHostDriver:
 
     def validate(self, source: dict[str, Any]) -> None:
         _alias(source)
+        try:
+            _login(source)
+        except ValueError as error:
+            raise SourceError("invalid_endpoint", str(error)) from None
+        price(source)
 
     async def collect(self, source: dict[str, Any]) -> Batch:
         alias = _alias(source)
         try:
-            output = await ssh.run(alias, probe_command())
+            output = await ssh.run(alias, probe_command(), _login(source))
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         return parse_machine(output, source, alias)

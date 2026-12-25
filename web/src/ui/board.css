@@ -1,0 +1,340 @@
+/* What the pages are built from: an answer, rows, and one cell per GPU. */
+.answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: last baseline;
+  gap: 0 12px;
+  font: var(--type-heading);
+}
+.answer strong {
+  font: var(--type-answer);
+  letter-spacing: -0.02em;
+}
+/* What is counted stands beside its number, or whole below it. */
+.answer > strong + span {
+  flex: 1 1 auto;
+}
+.answer-lead {
+  flex-basis: 100%;
+}
+.figure {
+  overflow-wrap: anywhere;
+  font: var(--type-figure);
+  letter-spacing: -0.01em;
+}
+.meta,
+.partial-note,
+.item-open small {
+  color: var(--fg-muted);
+  font: var(--type-meta);
+}
+/* The font shorthand sets the digits back to uneven widths. */
+:is(.answer strong, .figure, .meta, .item-end, .job-progress) {
+  font-variant-numeric: tabular-nums;
+}
+/* Nothing lacks from any total: no empty block keeps its place. */
+.meta.red-text {
+  color: var(--status-error-fg);
+}
+.free-text {
+  color: var(--status-ok-fg);
+}
+
+/* A command wraps where it must: nothing of it is out of sight before it is copied. */
+.command {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--r-control);
+  background: var(--bg-control);
+}
+.command > :is(code, pre) {
+  flex: 1;
+  margin: 0;
+  align-self: center;
+  min-width: 0;
+  padding-block: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--type-meta);
+  font-family: var(--font-mono);
+  /* What wraps stands indented under the line it belongs to. */
+  padding-inline-start: 2ch;
+  text-indent: -2ch;
+}
+.command-line {
+  display: block;
+}
+/* A word is a box of its own and would take the indent again. */
+.command .nowrap {
+  text-indent: 0;
+}
+
+.cells {
+  --cell-max: 14px;
+  /* On a phone both gaps give way first, so that a cluster stays one line. */
+  --cell-gap: round(min(2px, 0.25cqi), 1px);
+  --node-gap: clamp(4px, 1.5cqi, 12px);
+  /* One whole width for every row on the page, set by the one with the most: longer is more. */
+  --cell-w: clamp(
+    3px,
+    round(
+      down,
+      (100cqi - var(--nodes, 0) * var(--node-gap)) / var(--gpus, 1) - var(--cell-gap),
+      1px
+    ),
+    var(--cell-max)
+  );
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px var(--node-gap);
+}
+/* The line wraps between nodes, so a node stays one group. */
+.cells span {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 20px;
+  gap: 4px var(--cell-gap);
+}
+/* One cell a node runs to hundreds: it wraps like any other line. */
+.cells.many {
+  --cell-w: var(--cell-max);
+  span {
+    flex-wrap: wrap;
+  }
+}
+.cells i {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  width: var(--cell-w);
+  min-width: 3px;
+  height: var(--cell-h, 20px);
+  border-radius: calc(var(--cell-w) / 4);
+  background: color-mix(in srgb, var(--gpu-used), var(--fg-muted));
+}
+/* In use stands half as high on the same base line, so colour is not the only difference. */
+.cells .used {
+  height: calc(var(--cell-h, 20px) / 2);
+}
+.cells .free {
+  background: var(--gpu-free);
+}
+/* Out of service is a pale box; on demand, which is no fault, is empty and dashed. */
+.cells :is(.off, .demand) {
+  border: 1px solid var(--border-strong);
+  background: none;
+}
+.cells .off {
+  background: var(--bg-control);
+}
+.cells .demand {
+  border-style: dashed;
+}
+.cells [data-open] {
+  cursor: pointer;
+  border-radius: 4px;
+}
+/* A finger has more than the cells to land on, and the outline stands clear of them. */
+.cells > span[data-open] {
+  margin: -3px;
+  padding: 3px;
+}
+@media (hover: hover) {
+  .cells [data-open]:hover {
+    outline: 1px solid var(--border-strong);
+  }
+}
+.cells [data-open='at'] {
+  outline: 2px solid var(--accent-fill);
+}
+.cells .mixed {
+  background: linear-gradient(
+    to top,
+    var(--gpu-free) var(--share),
+    color-mix(in srgb, var(--gpu-used), var(--fg-muted)) var(--share)
+  );
+}
+.cells.small {
+  --cell-max: 6px;
+}
+.cells.bar {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.cells.bar i {
+  --cell-h: 8px;
+  width: auto;
+  flex-basis: 0;
+}
+
+/* What the figures lack at the left, what the cells mean always at the right. */
+.data-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+}
+.cells-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+.cells-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cells-key .cells {
+  align-items: flex-end;
+}
+.cells-key i {
+  --cell-h: 12px;
+  --cell-w: 8px;
+}
+
+/* A quiet line, "a · b · c": it is set out by the width of a dot and cut there, so that a dot
+   which would begin a line is not seen, and none is left at an end. */
+:has(> .part) {
+  --dot: 0.875em;
+  display: block;
+  margin-inline-start: calc(-1 * var(--dot));
+  text-indent: var(--dot);
+  clip-path: inset(-6px -6px -6px calc(var(--dot) - 3px));
+}
+:has(> .part) > * {
+  text-indent: 0;
+}
+.part {
+  display: inline-block;
+  max-width: calc(100% - var(--dot));
+  overflow-wrap: anywhere;
+}
+.whole {
+  white-space: nowrap;
+}
+/* The dot stands in the part's own padding, so its second line begins like its first. */
+.part:has(> .sep) {
+  padding-inline-start: var(--dot);
+}
+.sep {
+  margin-inline-start: calc(-1 * var(--dot));
+  display: inline-block;
+  width: var(--dot);
+  text-align: center;
+  white-space: pre;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.item:not(.selected) + .item:not(.selected)::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  border-top: 1px solid var(--border-muted);
+}
+.item-open {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) auto;
+  align-items: center;
+  gap: 0 24px;
+  min-width: 0;
+  min-height: var(--row-two-h);
+  margin-inline: -12px;
+  padding: var(--row-pad, 7px) 12px;
+  border-radius: var(--r-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+}
+.item-open > span {
+  min-width: 0;
+}
+.item-open:is(a, button):hover {
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+.item-open[aria-current],
+.item.selected .item-open {
+  background: var(--bg-selected);
+}
+.item-open :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-end {
+  text-align: end;
+  white-space: nowrap;
+}
+@media (min-width: 37.5em) {
+  .phone-only {
+    display: none;
+  }
+}
+@media (max-width: 37.49em) {
+  /* A long "starts in about 3 h" takes two lines before it squeezes the name. */
+  .item-open {
+    grid-template-columns: minmax(0, 1fr) fit-content(7.5rem);
+    gap: 0 12px;
+  }
+  .item-end,
+  .item-end strong {
+    white-space: normal;
+  }
+  /* The name stands on the line of the first word at the end. */
+  .item-open:has(> .item-end) {
+    align-items: baseline;
+  }
+  /* What a dot separates on a wide row takes a line each. */
+  .line-dot {
+    display: block;
+    height: 0;
+    overflow: hidden;
+  }
+  /* Two lines a row, unless a list keeps the third. */
+  :where(.item-open:has(> .item-what)) .item-name small {
+    display: none;
+  }
+  .item-what {
+    grid-area: 2 / 1 / 3 / 3;
+    color: var(--fg-muted);
+  }
+  .more {
+    display: none;
+  }
+}
+/* A narrow screen with large text: one thing on a line, nothing cut off. */
+@media (max-width: 18em) {
+  .item-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .item-open > .item-what {
+    grid-area: auto;
+  }
+  .item-open > .item-end {
+    text-align: start;
+  }
+  .item-open :is(strong, small) {
+    white-space: normal;
+  }
+}
+@media (forced-colors: active) {
+  .cells i {
+    forced-color-adjust: none;
+  }
+  .item-open[aria-current] {
+    outline: 2px solid;
+  }
+}

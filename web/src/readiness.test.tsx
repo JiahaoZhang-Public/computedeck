@@ -3,6 +3,7 @@ import { serverDashboard } from './test-server';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DiagnosticRows } from './ConnectionChecks';
+import { shown } from './sourceCheck';
 import { sourceState } from './labels';
 import { PlanPage } from './pages/Plan';
 import { setLocale, t } from './i18n';
@@ -77,12 +78,12 @@ describe('optional capabilities', () => {
     const html = renderToStaticMarkup(
       <DiagnosticRows
         rows={[
-          {
+          shown({
             id: 'ssh_alias',
             state: 'failed',
             label: { en: 'SSH alias resolves' },
             detail: { en: 'Check HostName.' },
-          },
+          }),
         ]}
       />,
     );
@@ -92,7 +93,7 @@ describe('optional capabilities', () => {
   });
 });
 
-it('shows unknown access inline and keeps only unassociated options in a closed disclosure', () => {
+it('shows unknown access and queues with no access in words, behind nothing but the row', () => {
   setLocale('en');
   const data: Dashboard = serverDashboard({
     mode: 'live',
@@ -115,26 +116,19 @@ it('shows unknown access inline and keeps only unassociated options in a closed 
     refreshing: false,
   });
   const ctx = { data, groups: groupsOf(data), demo: false } as unknown as Ctx;
-  const html = renderToStaticMarkup(<PlanPage ctx={ctx} />);
   const root = document.createElement('div');
-  root.innerHTML = html;
-  const disclosures = root.querySelectorAll('details.panel');
-  expect(disclosures).toHaveLength(1);
-  expect(disclosures[0].hasAttribute('open')).toBe(false);
-  expect(disclosures[0].textContent).toContain('Not associated (2)');
-  expect(disclosures[0].textContent).toContain('denied');
-  expect(disclosures[0].textContent).toContain('restricted');
-  expect(disclosures[0].querySelectorAll('.plan-explanation')).toHaveLength(2);
-  expect(disclosures[0].textContent).not.toContain('unverified');
-  disclosures[0].remove();
-  expect(root.textContent).toContain('allowed');
-  // Unchecked access stays inline: its estimate reads Unknown and its disclosure says why.
-  const unverified = [...root.querySelectorAll('.plan-table tbody tr.plan-option-row')].find(
-    (row) => row.querySelector(`td[data-label="${t('job.qos')}"]`)?.textContent === 'unverified',
-  )!;
-  expect(unverified).toBeTruthy();
-  expect(unverified.querySelector('.plan-verdict .status')!.textContent).toBe('Unknown');
-  expect(unverified.nextElementSibling!.textContent).toContain(
-    t('plan.accessNote', { source: 'Example cluster · alice' }),
+  root.innerHTML = renderToStaticMarkup(<PlanPage ctx={ctx} />);
+  const table = root.querySelector('.plan-options .plan-queues')!;
+  const rows = [...table.querySelectorAll<HTMLTableRowElement>('tbody tr')].filter((row) =>
+    row.querySelector('.plan-verdict'),
   );
+  const verdict = (name: string) =>
+    rows.find((row) => row.cells[0].textContent === name)!.cells[3].textContent;
+  expect(rows.map((row) => row.cells[0].textContent).slice(-2)).toEqual(['denied', 'restricted']);
+  expect(verdict('denied')).toBe(t('plan.verdict.denied'));
+  expect(verdict('restricted')).toBe(t('plan.verdict.denied'));
+  // Unchecked access stays in place: its estimate is not known and a note says why.
+  expect(verdict('unverified')).toBe(t('plan.verdict.unknown'));
+  expect(table.parentElement!.parentElement!.textContent).toContain(t('plan.accessNote'));
+  expect(root.textContent).toContain('allowed');
 });

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useId } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useId } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLayer, useMedia, modalHost } from './stack';
@@ -20,6 +20,14 @@ export function Popover({
   fromEnd?: boolean;
 }) {
   const touch = useMedia('(pointer: coarse)');
+  // Back changes the page behind it, which it was opened from. The page renders again while the
+  // event is still being delivered: a listener renewed by that render would not hear it.
+  const leave = useEffectEvent(close);
+  useEffect(() => {
+    const onBack = () => leave();
+    window.addEventListener('popstate', onBack);
+    return () => window.removeEventListener('popstate', onBack);
+  }, []);
   if (touch)
     return (
       <Sheet
@@ -66,12 +74,19 @@ function Floating({
     const node = ref.current!;
     function place() {
       const rect = anchor.getBoundingClientRect();
-      const box = node.getBoundingClientRect();
-      node.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - box.width - 8))}px`;
-      const below = rect.bottom + 4;
-      const above = rect.top - box.height - 4;
-      const top = below + box.height <= innerHeight - 8 ? below : above;
-      node.style.top = `${Math.max(8, Math.min(top, innerHeight - box.height - 8))}px`;
+      const { width } = node.getBoundingClientRect();
+      // From the button's start, or up to its end where the window leaves no room.
+      const left = rect.left + width > innerWidth - 8 ? rect.right - width : rect.left;
+      node.style.left = `${Math.max(8, left)}px`;
+      // It takes the side with room and scrolls there, so that it never covers its button.
+      const height = node.scrollHeight + 2;
+      const below = innerHeight - rect.bottom - 12;
+      const above = rect.top - 12;
+      const under = height <= below || below >= above;
+      const room = Math.max(160, under ? below : above);
+      node.style.maxHeight = `${room}px`;
+      const top = under ? rect.bottom + 4 : rect.top - 4 - Math.min(height, room);
+      node.style.top = `${Math.max(8, top)}px`;
     }
     place();
     window.addEventListener('resize', place);
@@ -117,6 +132,8 @@ export function MenuButton({
     disabled?: boolean;
     checked?: boolean;
     role?: 'menuitemradio' | 'menuitemcheckbox';
+    /** A heading over this item and its neighbours of the same one. */
+    section?: string;
   }[];
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -127,6 +144,30 @@ export function MenuButton({
   const touch = useMedia('(pointer: coarse)');
   const [fromEnd, setFromEnd] = useState(false);
   const search = useRef({ text: '', at: 0 });
+  const sections: [string | undefined, typeof items][] = [];
+  for (const item of items) {
+    const last = sections.at(-1);
+    if (last && last[0] === item.section) last[1].push(item);
+    else sections.push([item.section, [item]]);
+  }
+  const option = (item: (typeof items)[number]) => (
+    <button
+      type="button"
+      role={item.checked === undefined ? 'menuitem' : (item.role ?? 'menuitemradio')}
+      aria-checked={item.checked}
+      tabIndex={-1}
+      aria-disabled={item.disabled || undefined}
+      key={item.id}
+      onClick={() => {
+        if (!item.disabled) {
+          setAnchor(null);
+          item.action();
+        }
+      }}
+    >
+      {item.label}
+    </button>
+  );
   return (
     <>
       <button
@@ -202,24 +243,16 @@ export function MenuButton({
               buttons[next]?.focus();
             }}
           >
-            {items.map((item) => (
-              <button
-                type="button"
-                role={item.checked === undefined ? 'menuitem' : (item.role ?? 'menuitemradio')}
-                aria-checked={item.checked}
-                tabIndex={-1}
-                aria-disabled={item.disabled || undefined}
-                key={item.id}
-                onClick={() => {
-                  if (!item.disabled) {
-                    close();
-                    item.action();
-                  }
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
+            {sections.map(([section, own]) =>
+              section ? (
+                <div role="group" aria-label={section} key={section}>
+                  <p aria-hidden="true">{section}</p>
+                  {own.map(option)}
+                </div>
+              ) : (
+                own.map(option)
+              ),
+            )}
           </div>
         </Popover>
       )}

@@ -19,8 +19,8 @@ those destinations are tested by the SSH connection rather than by local DNS.
 
 Credential references are resolved without printing their values or resolver exceptions.
 Check environment references in the service's environment, not only in your interactive shell.
-Sources assigned to collection nodes are checked on those nodes through the existing read-only
-collection protocol. If that fails, run doctor on the collection node to inspect its local setup.
+Sources that a reading machine reads are checked on that machine through the read-only
+collection protocol. If that fails, run doctor there to inspect its local setup.
 
 Sources routed through an SSH jump host (a `[[node]]` with `mode = "jump"`) start with a
 `route` step, "Reach <jump host> from this computer", which runs `true` on the jump host
@@ -31,8 +31,8 @@ failed login explains that the connection goes from the jump host to the target:
 jump host could not reach the target, the target refused it, or the target rejected this
 computer's key. The suggested command then uses `ssh -J <jump-alias>`.
 
-The **Test connection** button in a source's details and the initial connection dialog use the same
-diagnostic labels and repair messages as this command, in English or Chinese. A successful
+The **Test connection** button in a connection's panel and the check after **Add connection** use the
+same diagnostic labels and repair messages as this command, in English or Chinese. A successful
 command-presence check does not guarantee scheduler permissions; the first collection reports
 which data can actually be read. Missing optional history or inventories remain informational.
 
@@ -44,23 +44,23 @@ if it is free or already answers as ComputeDeck; no credential is sent to identi
 
 ## Diagnose and repair a connection
 
-Click a source on the Sources page to open its details and choose **Test connection**. Steps update as they run; a failed
+Open a connection on the Connections page and choose **Test connection**. Steps update as they run; a failed
 step explains what to check next. A suggested SSH command runs `true` only. Confirm a changed
 host key with its administrator before updating `known_hosts`; do not disable host checks.
-Closing the diagnosis cancels the active request. Opening the diagnosis alone runs no checks.
+Closing the panel cancels the active request. Opening the panel alone runs no checks.
 
-For an error with a known fix, the health panel and the source's details name the next step
-under the error, before any check is run: the `ssh <alias>` login to repeat once in a terminal
-(through the source's route when it has one), where an unreadable key belongs, or a link to
-the settings that need correcting. The remote's own words stay behind the error line.
+For an error with a known fix, the connection's panel names the next step under the error,
+before any check is run: the `ssh <alias>` login to repeat once in a terminal (through the
+connection's route when it has one), where an unreadable key belongs, or a link to the settings
+that need correcting. The remote's own words are shown above that step.
 
-Use **Edit connection or credential reference** to change the source. Update the secret in
+Use **Edit** in the connection's panel to change it. Update the secret in
 its configured credential store; the dashboard only stores the reference. A successful
 reference lookup proves that the service can read it, not that the provider accepts it.
 After saving, the form waits for a new collection and reports that result separately.
-**Collect now** can confirm recovery after a network or credential repair.
+**Refresh** can confirm recovery after a network or credential repair.
 
 中文：连接检查逐步显示结果，失败步骤提供对应建议。密码或密钥在其原有存储中更新，
-来源只保存引用。保存配置、读取凭据、认证成功与采集恢复是不同结果；修改后以新一轮采集
-为准。关闭诊断会取消当前检查，打开诊断本身不会发起连接。已知原因的错误会在健康面板和来源详情中
-直接给出下一步，例如在终端运行一次 `ssh <别名>`。
+连接只保存引用。保存配置、读取凭据、认证成功与采集恢复是不同结果；修改后以新一轮采集
+为准。关闭面板会取消当前检查，打开连接面板本身不会发起检查。已知原因的错误会在连接面板里、错误的下面
+直接写明下一步，例如在终端运行一次 `ssh <别名>`。

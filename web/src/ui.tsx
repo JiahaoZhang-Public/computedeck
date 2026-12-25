@@ -28,7 +28,9 @@ export function Meter({ value, text }: { value: number | null; text?: ReactNode 
       <span className="meter-track">
         <i style={{ width: `${width}%` }} />
       </span>
-      <span className="meter-text">{text ?? (value == null ? '—' : `${Math.round(value)}%`)}</span>
+      <span className="meter-text">
+        {text ?? (value == null ? t('status.unknown') : `${Math.round(value)}%`)}
+      </span>
     </span>
   );
 }
@@ -39,12 +41,15 @@ export function Stat({
   unit,
   hint,
   href,
+  alert,
 }: {
   label: string;
   href?: string;
   value: ReactNode;
   unit?: string;
   hint?: ReactNode;
+  /** The figure is a problem, so it reads in red. */
+  alert?: boolean;
 }) {
   return (
     <div className="stat">
@@ -56,7 +61,7 @@ export function Stat({
       ) : (
         <span className="stat-label">{label}</span>
       )}
-      <span className="stat-value">
+      <span className={alert ? 'stat-value red-text' : 'stat-value'}>
         {value}
         {unit && <small>{unit}</small>}
       </span>
@@ -95,7 +100,7 @@ export function Panel({
   tabIndex,
 }: {
   title?: ReactNode;
-  /** A number, or a partial ("≥ 3") or unknown ("—") count. */
+  /** A number, or a partial ("3+") or unknown count. */
   count?: number | string;
   actions?: ReactNode;
   children: ReactNode;
@@ -173,6 +178,8 @@ export function Switch({
   checked,
   label,
   name,
+  id,
+  describedBy,
   disabled,
   onChange,
 }: {
@@ -181,6 +188,8 @@ export function Switch({
   label: string;
   /** What the switch turns on, for screen readers; the state is announced separately. */
   name?: string;
+  id?: string;
+  describedBy?: string;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
@@ -190,7 +199,9 @@ export function Switch({
       <input
         type="checkbox"
         role="switch"
+        id={id}
         aria-label={name}
+        aria-describedby={describedBy}
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
@@ -276,8 +287,8 @@ export function RankedBars({
           </span>
           <span className="ranked-value">
             {item.value == null
-              ? '—'
-              : `${item.partial ? '≥ ' : ''}${format(item.value, !!item.partial)}`}
+              ? t('status.unknown')
+              : `${format(item.value, !!item.partial)}${item.partial ? '+' : ''}`}
           </span>
           {item.note && <span className="ranked-note">{item.note}</span>}
         </li>

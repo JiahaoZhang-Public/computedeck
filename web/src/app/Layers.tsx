@@ -1,20 +1,23 @@
 import { Suspense } from 'react';
 import { lazyView } from './lazyView';
 import { X } from 'lucide-react';
-import type { DeckEvent, Instance, Job, Source, SSHConfig } from '../types';
+import type { ComputeNode, DeckEvent, Instance, Job, Source, SSHConfig } from '../types';
 import type { SourcePreset } from '../forms';
 import type { Ctx } from '../pages/shared';
-import { snoozeItems } from '../pages/snooze';
-import { dateTime, listedJobs } from '../domain';
+import { hiddenNote, hideActions } from '../standing';
+import { clusterNodes, dateTime, listedJobs, uniqueJobs } from '../domain';
 import { groupLabel } from '../groups';
 import type { computeHealth } from '../health';
 import { HealthPanel } from '../HealthPanel';
 import { SourceDiagnosis } from '../SourceDiagnosis';
 import { ArrayDetail, InstanceDetail, JobDetail, SSHConfigView } from '../pages/Details';
-import { Status } from '../ui';
+import { runTasks } from '../pages/JobPanel';
+import { NodeDetail } from '../pages/NodePanel';
 import { ContextPanel, FocusView } from '../layers/Surface';
 import { routeParams } from '../useRouteParam';
-import { replaceLayer, detailValues, stepVisibleDetail } from '../layers/routes';
+import { replaceLayer, detailValues } from '../layers/routes';
+import { Stepper } from '../layers/Stepper';
+import { findSteps } from '../layers/step';
 import { where } from '../pages/util';
 import { errorText, t } from '../i18n';
 import { api } from '../api';
@@ -30,6 +33,10 @@ const SourceForm = lazyView(
   'modal-title',
 );
 
+/** The service deletes a stored key with its connection only where asked to. */
+const sourceRemoval = (id: string, deleteKey: boolean) =>
+  `/sources/${encodeURIComponent(id)}${deleteKey ? '?delete_key=true' : ''}`;
+
 export type Modal =
   | { kind: 'missing' }
   | { kind: 'instance'; item?: Instance }
@@ -40,13 +47,15 @@ export type Modal =
 export type Detail =
   | { kind: 'job'; item: Job; event?: DeckEvent }
   | { kind: 'instance'; item: Instance }
-  | { kind: 'array'; item: { id: string; name: string; jobs: Job[] } }
+  | { kind: 'array'; item: { id: string; name: string; jobs: Job[]; of?: number } }
+  | { kind: 'node'; item: ComputeNode }
   | null;
 
 export function Layers({
   ctx,
   modal,
   setModal,
+  editedFrom,
   detail,
   detailId,
   closeDetail,
@@ -64,6 +73,7 @@ export function Layers({
   ctx: Omit<Ctx, 'data'> & { data: Ctx['data'] | null };
   modal: Modal;
   setModal: (modal: Modal) => void;
+  editedFrom: Modal;
   detail: Detail;
   detailId: string | null;
   closeDetail: () => void;
@@ -93,10 +103,52 @@ export function Layers({
     navigate,
   } = ctx;
   const params = routeParams();
-  const returnToRow = () =>
-    [...document.querySelectorAll<HTMLElement>('main [data-detail-key]')].find(
-      (row) => params.get(row.dataset.detailKey!) === row.dataset.detailId,
-    ) ?? null;
+  const key = ['job', 'failure', 'instance', 'array', 'event', 'node'].find((key) =>
+    params.get(key),
+  );
+  const at = key ? { key, id: params.get(key)! } : null;
+  const element = detail?.kind === 'job' && detail.item.array_id ? detail.item : null;
+  // A run's tasks, in the order of its panel, or a cluster's nodes, in the order of its list: for
+  // stepping where no list on the page shows them.
+  const siblings =
+    detail?.kind === 'node' && data
+      ? clusterNodes(data, detail.item.cluster_id).nodes.map(({ id }) => ({ key: 'node', id }))
+      : element && data
+        ? runTasks(
+            uniqueJobs([...listedJobs(data).jobs, ...(data.recent_failures ?? [])]).filter(
+              (job) => job.cluster_id === element.cluster_id && job.array_id === element.array_id,
+            ),
+            data.sources.find((source) => source.id === element.source_id)?.driver ?? '',
+          ).groups.flatMap(({ jobs, failed }) =>
+            jobs.map((job) => ({ key: failed ? 'failure' : 'job', id: job.id })),
+          )
+        : undefined;
+  const returnToRow = () => {
+    if (!at) return null;
+    const { steps, index } = findSteps(at, siblings);
+    return steps[index]?.row ?? null;
+  };
+  // J and K: along a list inside the pane while the focus is in it, else along the page's list.
+  const onStep = (direction: number, from: Element) => {
+    const list = from.closest('.drawer [data-detail-list]');
+    if (!list) {
+      document.querySelector<HTMLElement>(`.drawer [data-step="${direction}"]`)?.click();
+      return;
+    }
+    const rows = [...list.querySelectorAll<HTMLElement>('[data-detail-key][tabindex]')];
+    const next = rows[rows.indexOf(from as HTMLElement) + direction];
+    next?.focus();
+    next?.scrollIntoView?.({ block: 'nearest' });
+  };
+  // Every way out of a form opened from a source's pane leads back to that pane.
+  const closeModal = () =>
+    setModal(
+      modal?.kind === 'source' &&
+        editedFrom?.kind === 'diagnosis' &&
+        editedFrom.sourceId === modal.source?.id
+        ? editedFrom
+        : null,
+    );
   const detailCtx = data ? { ...ctx, data } : null;
   const offline =
     ctx.disconnected && data ? (
@@ -104,7 +156,7 @@ export function Layers({
         {data.updated_at
           ? t('connection.cached', { time: dateTime(data.updated_at) })
           : t('connection.unreachable')}{' '}
-        <button className="link" onClick={() => void ctx.reload()}>
+        <button className="button" onClick={() => void ctx.reload()}>
           {t('common.retry')}
         </button>
       </p>
@@ -124,98 +176,69 @@ export function Layers({
           refresh={refresh}
           close={() => setHealthOpen(false)}
           nodes={nodes}
-          server={remote ? serverName : undefined}
-          configure={(source) => {
-            // Example data answers with why nothing opens; the panel stays for that.
-            if (!demo) setHealthOpen(false);
-            configure(source);
-          }}
-          addSource={
-            !demo && !ctx.readOnly && !needsToken && data && data.sources.length === 0
-              ? () => {
-                  setHealthOpen(false);
-                  configure();
-                }
-              : undefined
-          }
+          tools={ctx.tools}
         />
       )}
       {detailId && !detail && detailCtx && (
         <ContextPanel labelledBy="detail-title" close={closeDetail}>
-          <h2 id="detail-title">
-            {t(eventId && eventLoad === 'loading' ? 'chart.loading' : 'drawer.unavailable')}
-          </h2>
-          <p>
-            {t(eventId && eventLoad === 'error' ? 'event.loadError' : 'drawer.unavailableHint')}
-          </p>
-          <button className="button" onClick={closeDetail}>
-            {t('common.close')}
-          </button>
+          <header className="drawer-header">
+            <div className="drawer-title">
+              <h2 id="detail-title">
+                {t(eventId && eventLoad === 'loading' ? 'chart.loading' : 'drawer.unavailable')}
+              </h2>
+            </div>
+            <button className="icon-button" aria-label={t('common.close')} onClick={closeDetail}>
+              <X size={16} />
+            </button>
+          </header>
+          <div className="drawer-body pane">
+            <p>
+              {t(eventId && eventLoad === 'error' ? 'event.loadError' : 'drawer.unavailableHint')}
+            </p>
+          </div>
         </ContextPanel>
       )}
       {detail && detailCtx && (
         <ContextPanel
           labelledBy="detail-title"
           close={closeDetail}
-          onStep={stepVisibleDetail}
+          onStep={onStep}
           returnFocus={returnToRow}
         >
           <header className="drawer-header">
-            <div>
-              {/* Breadcrumb: where the item lives; then the name with its state; then its ids. */}
-              <span className="drawer-kind">
-                {detail.kind === 'instance' ? t('nav.cloud') : t('nav.jobs')}
-                <span aria-hidden="true"> ›</span>
-              </span>
-              <div className="drawer-title">
-                <h2 id="detail-title">{detail.item.name}</h2>
-                {detail.kind !== 'array' &&
-                  (ctx.disconnected ||
-                  (detail.kind === 'job' &&
-                    !detail.event &&
-                    !detail.item.end &&
-                    detailCtx.data.summary.jobs.missing_source_ids.includes(
-                      detail.item.source_id,
-                    )) ? (
-                    <Status state="stale" label={t('display.lastKnown')} />
-                  ) : (
-                    <Status state={detail.item.state} />
-                  ))}
-              </div>
-              <div className="drawer-chips">
-                {(() => {
-                  const id =
-                    detail.kind === 'array'
-                      ? `${t('drawer.array')} · ${detail.item.id}`
-                      : detail.item.id;
-                  // Each chip stays on one line; the full value is its tooltip and in Details.
-                  return (
-                    <code className="drawer-id" title={id}>
-                      {id}
-                    </code>
-                  );
-                })()}
-                {/* The scheduler's own code, beside the id it belongs to. */}
-                {detail.kind === 'job' &&
-                  detail.item.reason &&
-                  !/^none$/i.test(detail.item.reason) && (
-                    <code className="drawer-code" title={detail.item.reason}>
-                      {detail.item.reason}
-                    </code>
-                  )}
-              </div>
+            <div className="drawer-title">
+              <h2 id="detail-title">
+                {detail.item.name}
+                {'array_index' in detail.item && detail.item.array_index && (
+                  <span className="muted"> [{detail.item.array_index}]</span>
+                )}
+              </h2>
             </div>
+            {at && <Stepper at={at} siblings={siblings} />}
             <button className="icon-button" aria-label={t('common.close')} onClick={closeDetail}>
               <X size={16} />
             </button>
           </header>
           {offline}
-          {detail.kind === 'array' ? (
-            <ArrayDetail key={detail.item.id} jobs={detail.item.jobs} ctx={detailCtx} />
+          {detail.kind === 'node' ? (
+            <NodeDetail key={detail.item.id} node={detail.item} ctx={detailCtx} />
+          ) : detail.kind === 'array' ? (
+            <ArrayDetail
+              key={detail.item.id}
+              jobs={detail.item.jobs}
+              of={detail.item.of}
+              ctx={detailCtx}
+            />
           ) : detail.kind === 'job' ? (
-            <JobDetail job={detail.item} ctx={detailCtx} event={detail.event} />
+            <JobDetail
+              key={detail.item.id}
+              job={detail.item}
+              ctx={detailCtx}
+              event={detail.event}
+            />
           ) : (
             <InstanceDetail
+              key={detail.item.id}
               item={detail.item}
               ctx={detailCtx}
               onProbe={async () => {
@@ -227,6 +250,8 @@ export function Layers({
                   notify(t('toast.probed'));
                 } catch (reason) {
                   notify(errorText(reason, 'error.probe'), 'error');
+                  // The service kept the failure: the row behind says it at once.
+                  await ctx.reload();
                 }
               }}
               onEdit={() => setModal({ kind: 'instance', item: detail.item })}
@@ -247,15 +272,16 @@ export function Layers({
         <ModalHost
           className={modal.kind === 'ssh' ? 'wide' : ''}
           labelledBy="modal-title"
-          close={() => setModal(null)}
-          initial={ModalHost === FocusView ? '.modal-close' : undefined}
+          close={closeModal}
+          // A new form starts at its first field or choice; anything else at its title.
+          initial="[data-start]"
         >
           {/* A source's detail draws its own header, close button included. */}
           {!(modal.kind === 'diagnosis' && diagnosisSource) && (
             <button
               className="icon-button modal-close"
               aria-label={t('common.close')}
-              onClick={() => setModal(null)}
+              onClick={closeModal}
             >
               <X size={16} />
             </button>
@@ -283,13 +309,10 @@ export function Layers({
                         })
                     : undefined
                 }
-                remove={async () => {
+                sources={data?.sources}
+                remove={async (deleteKey) => {
                   try {
-                    await mutate(
-                      `/sources/${encodeURIComponent(diagnosisSource.id)}`,
-                      {},
-                      'DELETE',
-                    );
+                    await mutate(sourceRemoval(diagnosisSource.id, deleteKey), {}, 'DELETE');
                     setModal(null);
                     notify(t('toast.sourceRemoved', { name: diagnosisSource.name }));
                   } catch (reason) {
@@ -298,7 +321,8 @@ export function Layers({
                 }}
                 collect={() => collect(diagnosisSource)}
                 pause={() => ctx.pauseSource(diagnosisSource)}
-                snooze={snoozeItems(ctx, diagnosisSource.id)}
+                snooze={hideActions(ctx, diagnosisSource)}
+                hidden={hiddenNote(ctx.attention, diagnosisSource)}
                 nodes={ctx.nodes}
                 server={remote ? serverName : undefined}
                 close={() => setModal(null)}
@@ -324,7 +348,12 @@ export function Layers({
                   ]}
                   where={where({ remote, serverName })}
                   busy={busy}
-                  onCancel={() => setModal(null)}
+                  onCancel={closeModal}
+                  onBack={
+                    !modal.item && drivers.some((driver) => driver.name === 'ssh')
+                      ? () => setModal({ kind: 'source' })
+                      : undefined
+                  }
                   onSubmit={async (body) => {
                     await mutate(
                       modal.item ? `/instances/${encodeURIComponent(modal.item.id)}` : '/instances',
@@ -339,10 +368,15 @@ export function Layers({
                       step: null,
                       instance: null,
                     });
-                    notify(
-                      remote ? t('toast.savedRemote', { server: serverName }) : t('toast.savedSsh'),
-                    );
-                    navigate('cloud');
+                    // Only aliases that were installed follow what is saved here.
+                    const said = remote
+                      ? t('toast.savedRemote', { server: serverName })
+                      : t(ctx.health?.ssh_installed ? 'toast.savedSsh' : 'toast.saved');
+                    // Whoever works on Connections stays there; the machine is one press away.
+                    const stays = window.location.hash.startsWith('#/sources');
+                    const show = { label: t('toast.showMachine'), run: () => navigate('cloud') };
+                    notify(said, 'ok', stays ? show : undefined);
+                    if (!stays) navigate('cloud');
                   }}
                 />
               )}
@@ -358,10 +392,10 @@ export function Layers({
                   groups={groups}
                   where={where({ remote, serverName })}
                   busy={busy}
-                  onCancel={() => setModal(null)}
+                  onCancel={closeModal}
                   onManual={() => setModal({ kind: 'instance' })}
-                  onDelete={async (source) => {
-                    await mutate(`/sources/${encodeURIComponent(source.id)}`, {}, 'DELETE');
+                  onDelete={async (source, deleteKey) => {
+                    await mutate(sourceRemoval(source.id, deleteKey), {}, 'DELETE');
                     setModal(null);
                     notify(t('toast.sourceRemoved', { name: source.name }));
                   }}
@@ -375,7 +409,8 @@ export function Layers({
                       await api('/refresh', { source_id: saved.id });
                       followCollection([saved.id]);
                     }
-                    if (modal.source) notify(t('toast.sourceSaved'));
+                    // An enabled one stays open and says how reading it went.
+                    if (modal.source && !saved.enabled) notify(t('toast.sourceSaved'));
                     return saved;
                   }}
                 />

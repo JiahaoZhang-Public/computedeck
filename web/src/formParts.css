@@ -1,0 +1,41 @@
+/* A refused value: the field is red, and the sentence under it says how to mend it. */
+input[aria-invalid='true'],
+select[aria-invalid='true'],
+textarea[aria-invalid='true'],
+.form-grid input:not([type='checkbox'])[aria-invalid='true'],
+fieldset[aria-invalid='true'] legend {
+  border-color: var(--red);
+}
+.field-error,
+.form-grid label small.field-error {
+  display: block;
+  color: var(--red);
+  font: var(--type-meta);
+}
+/* Its words first and the switch at the end of the row, like a line of Settings. */
+.form-grid label.field-switch {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text);
+  font-weight: 400;
+}
+.field-switch i {
+  flex: none;
+}
+.field-switch small {
+  display: block;
+}
+/* A field with buttons of its own under it: they must not belong to its label. */
+.form-grid .field {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.form-grid .field > span {
+  font-weight: 600;
+}
+.form-grid .field > small {
+  color: var(--text-3);
+  font: var(--type-meta);
+}

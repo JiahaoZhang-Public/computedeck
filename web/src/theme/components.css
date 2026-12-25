@@ -7,79 +7,70 @@
   --font-mono:
     ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'IBM Plex Mono', Consolas, 'Liberation Mono',
     'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', monospace;
-  --space-1: 2px;
-  --space-2: 4px;
-  --space-3: 8px;
-  --space-4: 12px;
-  --space-5: 16px;
-  --space-6: 24px;
-  --space-7: 32px;
-  --space-8: 48px;
   --r-chip: 4px;
-  --r-control: 6px;
+  --r-control: 8px;
   --r-block: 8px;
   --r-pop: 12px;
   --r-sheet: 16px;
   --r-pill: 999px;
-  --r-panel: 0px;
-  --row-h: 44px;
-  --row-two-h: 64px;
-  --control-h: 32px;
-  --nav-w: 224px;
-  --rail-w: 72px;
-  --topbar-h: 52px;
+  --row-h: 2.75rem;
+  --row-two-h: 3.5rem;
+  --control-h: 2rem;
+  --nav-w: clamp(224px, 14rem, 22vw);
+  --rail-w: 5.5rem;
+  --topbar-h: 3.5rem;
+  --page-w: 72rem;
   --tabbar-h: 56px;
-  --panel-w: 400px;
+  --panel-w: clamp(27.5rem, 33.5vw, 34rem);
   --tabbar-space: 0px;
   --hint-h: 0px;
   --chrome-bottom: calc(max(var(--tabbar-space), var(--hint-h)) + 8px);
   --dur-fast: 100ms;
   --dur-base: 160ms;
   --dur-slow: 240ms;
-  --type-caption: 12px/16px var(--font-sans);
-  --type-small: 13px/20px var(--font-sans);
-  --type-body: 14px/20px var(--font-sans);
-  --type-title-s: 600 15px/20px var(--font-sans);
-  --type-title-m: 600 17px/24px var(--font-sans);
-  --type-title-l: 600 20px/28px var(--font-sans);
-  --type-metric: 600 28px/32px var(--font-sans);
-  --type-mono: 13px/20px var(--font-mono);
-  --type-mono-s: 12px/16px var(--font-mono);
+  /* Five sizes, two weights. A page has one answer at most. */
+  --type-answer: 600 3.5rem/3.75rem var(--font-sans);
+  --type-figure: 600 1.75rem/2.125rem var(--font-sans);
+  --type-heading: 600 1.25rem/1.75rem var(--font-sans);
+  --type-body: 0.9375rem/1.375rem var(--font-sans);
+  --type-meta: 0.8125rem/1.125rem var(--font-sans);
   --shadow: none;
+  --shadow-card: 0 1px 2px color-mix(in srgb, var(--ink) 7%, transparent);
   --shadow-pop: 0 12px 32px color-mix(in srgb, var(--ink) 14%, transparent);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
+    --shadow-card: none;
     --shadow-pop: 0 12px 32px color-mix(in srgb, var(--bg-sunken) 85%, transparent);
   }
 }
 :root[data-theme='dark'] {
+  --shadow-card: none;
   --shadow-pop: 0 12px 32px color-mix(in srgb, var(--bg-sunken) 85%, transparent);
 }
 :root[data-theme='light'] {
+  --shadow-card: 0 1px 2px color-mix(in srgb, var(--ink) 7%, transparent);
   --shadow-pop: 0 12px 32px color-mix(in srgb, var(--ink) 14%, transparent);
 }
 .table.compact,
-[data-density='compact'] .table {
-  --row-h: 36px;
-  --row-two-h: 52px;
-  --control-h: 30px;
+[data-density='compact'] :is(.table, .item) {
+  --row-h: 2.25rem;
+  --row-pad: 3px;
+  --row-two-h: 3.25rem;
+  --control-h: 1.875rem;
 }
 :lang(zh) {
   font-synthesis: none;
   text-autospace: no-autospace;
 }
-.prose {
-  font-size: 14px;
-  line-height: 1.5;
-}
-.prose:lang(zh) {
-  line-height: 1.7;
-}
 @media (pointer: coarse) {
+  /* A screen held in the hand reads its body text at 16px, from whatever size the reader set. */
+  :root {
+    font-size: calc(100% * 8 / 7);
+  }
   :root,
   .table.compact,
-  [data-density='compact'] .table {
+  [data-density='compact'] :is(.table, .item) {
     --row-h: 44px;
     --row-two-h: 60px;
     --control-h: 44px;
@@ -92,14 +83,37 @@
   .secondary-button,
   .link,
   .switch,
+  .nav-item,
+  .page-nav a,
   summary {
     min-height: 44px !important;
     min-width: 44px !important;
   }
-  /* A figure that opens its sources keeps the full target but stays in its line and column. */
-  button.partial {
+  /* A row of a stacked table is as high as what is in it. */
+  td > .link {
+    margin-block: 0;
+  }
+  /* In a line of text, without pushing the lines around it apart. */
+  .link.node-name {
     margin-block: -12px;
-    text-align: inherit;
+  }
+  /* Its padding takes the finger, not the lines: a link of two lines stays two lines. A button is
+     never set as running text, so it gives its padding back. */
+  :is(small, .meta) .link {
+    display: inline;
+    margin-block: -14px;
+    padding-block: 14px;
+  }
+  .partial-note a {
+    margin-block: -14px;
+    padding-block: 14px;
+  }
+  .panel-actions > .link:last-child {
+    justify-content: flex-end;
+  }
+  /* iOS zooms the page into a field whose text is smaller than this. */
+  :is(input, select, textarea):not(.plan-form *) {
+    font-size: max(16px, 0.875rem) !important;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -115,9 +129,6 @@
   [aria-current='page'] {
     border: 2px solid Highlight;
   }
-  .hatch {
-    border: 1px dashed CanvasText;
-  }
 }
 
 .button,
@@ -129,14 +140,4 @@
 }
 .icon-button {
   min-width: var(--control-h);
-}
-
-.hatch {
-  background-color: var(--bg-sunken);
-  background-image: repeating-linear-gradient(
-    135deg,
-    var(--hatch) 0 1.5px,
-    transparent 1.5px 4.5px
-  );
-  border: 1px dashed var(--hatch-edge);
 }

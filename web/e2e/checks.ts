@@ -110,7 +110,13 @@ export async function checkLayout(page: Page): Promise<DomFinding[]> {
         const target = control.matches('input[type="checkbox"]')
           ? (control.closest('label') ?? control)
           : control;
-        const { width, height } = target.getBoundingClientRect();
+        const box = target.getBoundingClientRect();
+        // A link stretched over its card or row takes taps on all of it.
+        const area = ['::before', '::after']
+          .map((part) => getComputedStyle(control, part))
+          .filter(({ content, position }) => content !== 'none' && position === 'absolute');
+        const width = Math.max(box.width, ...area.map((style) => parseFloat(style.width) || 0));
+        const height = Math.max(box.height, ...area.map((style) => parseFloat(style.height) || 0));
         if (width < 44 || height < 44)
           issues.push({ kind: 'small-touch-target', identity: identity(control), width, height });
       }

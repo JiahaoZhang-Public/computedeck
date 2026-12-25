@@ -49,3 +49,21 @@ it('remembers choices newest first, each once, and survives unusable storage', (
   window.localStorage.setItem('computedeck.palette.recent', '["a", 3, null]');
   expect(readRecent()).toEqual(['a']);
 });
+
+it('answers a request before anything that only matches its words', () => {
+  const request = item('request:4:H100', 'actions', 'Where to run 4 × H100');
+  const groups = searchItems(items, 'train', [], undefined, () => request);
+  expect(groups.map((group) => group.group)).toEqual(['actions', 'jobs', 'machines']);
+  expect(groups[0].results.map((result) => result.item.id)).toEqual(['request:4:H100']);
+});
+
+it('finds only the job whose id was typed in full, not those it begins', () => {
+  const tasks = ['3', '30', '31'].map((task) =>
+    item(`job:cluster-a:48200_${task}`, 'jobs', `sweep [${task}]`, [`48200_${task}`]),
+  );
+  const found = (query: string) =>
+    searchItems(tasks, query, []).flatMap((group) => group.results.map((result) => result.item.id));
+  expect(found('48200_3')).toEqual(['job:cluster-a:48200_3']);
+  expect(found('#48200_3')).toEqual(['job:cluster-a:48200_3']);
+  expect(found('48200_')).toHaveLength(3);
+});

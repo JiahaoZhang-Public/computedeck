@@ -23,22 +23,28 @@ or other cluster can prove an association grant.
 An explicit grant is `verified`; a successfully read effective list that omits a QoS is
 `not_associated`. Verification means at least one association grants the QoS. Account,
 partition and other scheduling constraints can still prevent a particular job from starting.
-The planner shows verified and unknown-access choices together in the main table, with
-one unchecked-access note per login. Only `not_associated` choices are collapsed.
-Unknown access keeps a fitting option at “Possible”; it cannot produce “Likely to start.”
+Where to run counts only your own login. Other logins of the same cluster are listed apart,
+folded. Unknown access keeps an estimate at “Not known”; it cannot produce “Has room”.
 PBS, LSF and Kubernetes report `unknown` access until their own permission checks are
 implemented.
 
 Estimates account for the login's eligible queued GPU demand in the same QoS. Held,
 dependency, begin-time and array-throttled jobs are left out; unknown demand that could
-consume the remaining room prevents a “Likely” estimate. Within each verdict, choices
-rank by whether the request fits one node, room after your queue, free GPUs and verified
-access. The best-estimate card uses the first row only when it is likely or possible.
+consume the remaining room prevents “Has room”. Free GPUs that are not together on one node
+(or, for more than one node holds, on whole nodes) only make it “May wait”. Within each
+estimate, places rank by whether the request fits one node, room after your queue, free GPUs
+and verified access. With a run time, the shortest queue that allows it is named; without
+one, the queue that allows the longest.
 These are estimates, not a queue position or a guarantee that Slurm will start the job.
 
+How long a job may run is the QoS's `MaxWallPJ`. Where the QoS sets none, it is the `MaxTime`
+of the partitions that accept the QoS, when they agree; partitions your own jobs in that QoS
+use come first. Otherwise the limit is unknown, and a request with a run time is not
+estimated there: it is neither counted as room nor offered as a command.
+
 A pending personal-limit wait (for example `QOSMaxGRESPerUser` or
-`AssocMaxJobsLimit`) whose known GPU request fits the collected headroom caps a
-"Likely" estimate at "Possible". The explanation names the job and reason: the
+`AssocMaxJobsLimit`) whose known GPU request fits the collected headroom lowers
+“Has room” to “May wait”. The explanation names the job and reason: the
 scheduler may count differently or enforce limits that were not collected. A larger
 limit-held job does not trigger this cap, and stale or unknown relevant data is not
 treated as proof of a contradiction.
@@ -51,8 +57,8 @@ and are not collected; a wait can also reflect an uncollected partition QoS limi
 Any collected jobs or submit rule already at its limit prevents contradiction evidence.
 Zero-GPU GRES waits and CPU-limit waits are not used because their resource headroom
 is not evaluated.
-CPU-only running jobs do not make model-specific GPU use unknown. Queue reasons
-use short translated class labels, with the raw code on hover. Unrecognised reasons remain visible as reported.
+CPU-only running jobs do not make model-specific GPU use unknown. The scheduler's own
+reasons for your waiting jobs show on hover.
 Duplicate sources for the same cluster and username merge per QoS, preferring current
 QoS-limit data, then current job data, then the latest successful collection.
 Jobs from either current source are deduplicated by their newest
@@ -82,6 +88,16 @@ to scheduler nodes, and `NodeHostName` as `host_names` to corroborate an IP matc
 with the probed hostname. `NodeName` and `NodeHostName` alone are not identity evidence;
 DNS-only addresses remain unmatched without a lookup. Matching does not change
 scheduler allocations or add a cluster query. See [machine/node accounting](../metrics.md#machines-that-are-also-scheduler-nodes).
+
+Node memory is `RealMemory=`, what Slurm can give to jobs, and `AllocMem=`, what it has given,
+both in MB, from the same output. `FreeMem=` is the operating system's and does not decide what a
+job gets, so it is not read. `RealMemory=1`, the value where nobody set it, counts as unknown.
+
+Why a node is out comes from the `Reason=` of the same `scontrol show nodes` output, kept only
+for nodes that cannot take work: the text on one line, without control characters, at most
+200 characters, and `reason_at` from its time stamp, read at the login node's offset. The name
+of who set it, a colleague's login, is removed. Anything an operator wrote into the text itself
+stays. The node table and panel show it; `sinfo -R` is suggested only where there is none.
 
 References: [scontrol](https://slurm.schedmd.com/scontrol.html),
 [sacctmgr](https://slurm.schedmd.com/sacctmgr.html),
@@ -145,25 +161,49 @@ If `sacct` is missing, denied or unavailable, current jobs and nodes can still b
 but that collection supplies no failure history. This is an optional capability gap, not
 proof that no jobs failed. A source that has never reported accounting resolves departed
 jobs as unknown immediately. If accounting worked before, departures wait for a successful
-history collection, up to 24 hours during an outage; see [job lifecycle](../metrics.md#job-lifecycle-and-activity).
+history collection, up to 24 hours during an outage; see [job lifecycle](../metrics.md#job-lifecycle-and-history).
 PBS and LSF use the offset from their existing remote clock for terminal timestamps;
 that current offset may differ across a daylight-saving transition. Their legacy
 failure-row `end` strings also remain unchanged, with `ended_at` carrying the offset. No extra SSH connection is added.
 
-### Copy-only submit flags
+### Copy-only submit command
 
-Where to run can copy flags or `#SBATCH` header lines using the requested GPU count and
+Where to run can copy an `sbatch` command, its flags alone or `#SBATCH` header lines, using the requested GPU count and
 optional run time. A safe QoS name always comes from the selected option. GPU model
 spelling comes from current scheduler node records in that cluster, regardless of health,
 and must have one unambiguous safe spelling matching the request case-insensitively.
 Account and partition come from your own current jobs or recent failures in that QoS,
-including current jobs from twin logins with the same cluster and username. A partition
-also needs a currently observed usable matching node. Unknown or unsafe flags are
+including current jobs from twin logins with the same cluster and username. Where they used
+several accounts, the command takes that of the latest job and a note names the others.
+A request that comes from a job keeps its CPU cores for each GPU (`-c`); one that ran out of
+memory asks for one and a half times what it had (`--mem`), when that was read. A partition
+also needs a currently observed usable matching node, large enough for its share of that memory.
+Unknown or unsafe flags are
 combined into one visible note; model, multi-node and zero-time notes remain separate.
-Neither copied format includes notes. Uniform known node capacity permits an exact
-multi-node split; other layouts remain manual. This is not a submission or an access check.
+No copied format includes notes. Uniform known node capacity permits an exact
+multi-node split with one task a node, started with `srun`; other layouts remain manual. This is not a submission or an access check.
 See [request copying](../metrics.md#copying-requests-and-reusing-job-shapes)
 for the evidence, rounding and preset rules.
+
+## Output and memory of one job
+
+**Show log** in a job's details reads that job from its cluster at that moment, over the same
+SSH login as collection:
+
+- the last 60 lines of its output file, 8,000 characters at most. The path comes from `scontrol show job`;
+  when the job has a separate, non-empty error file, that one is shown.
+- requested and peak memory from `sacct`. Peak memory (`MaxRSS`) is the largest single task,
+  sampled at intervals, so it is compared with the job's request only for a job of one task on
+  one node.
+- the folder it was submitted from (`WorkDir`) and its script (`Command`), for the command that
+  submits it again. `Command` is used only for a batch job, and only when it is one absolute path
+  without spaces: an argument may hold a secret. `SubmitLine`, `Comment` and the environment are not
+  read.
+
+Nothing is stored or logged, because output may hold secrets, and read-only mode does not offer
+the button. Slurm forgets a job's output path and script some minutes after it ends (`MinJobAge`);
+after that ComputeDeck says so and shows the memory, and the folder where `sacct` gives it. It is
+not available for other schedulers or for a source collected by a reading machine.
 
 ## Queue estimates and fair-share
 
@@ -238,7 +278,15 @@ job/start count once. See
 [wait-history semantics](../metrics.md#typical-wait-from-your-job-history) for buckets,
 percentile interpolation and coverage limitations.
 
-Slurm 记账与实时作业采用相同证据：只有节点 CfgTRES 确认追踪 GPU 时，非空但没有
+Slurm 记账与实时任务采用相同证据：只有节点 CfgTRES 确认追踪 GPU 时，非空但没有
 GPU 条目的 AllocTRES 才表示零 GPU。否则数量保持未知，计入此登录的
 `unknown_gpu_samples`，不进入 GPU 分组。空 AllocTRES 保持未知，未分配资源且
-Start 等于 End 的取消记录仍排除。匹配分组历史不足时说明记账数量缺失，不再永久显示零作业。
+Start 等于 End 的取消记录仍排除。匹配分组历史不足时说明记账数量缺失，不再永久显示零任务。
+
+节点内存取自同一条输出：`RealMemory=` 是 Slurm 能分给任务的内存，`AllocMem=` 是已经分出去的，单位都是 MB。
+`FreeMem=` 是操作系统的读数，不决定任务能分到多少，所以不读取。`RealMemory=1` 是没有配置时的默认值，按未知处理。
+
+节点为什么不可用，取自同一条 `scontrol show nodes` 输出中的 `Reason=`，只为不能接任务的
+节点保留：原文并成一行、去掉控制字符、最多 200 个字符；`reason_at` 取自其中的时间，按登录节点
+的时区偏移解读。设置者的账号名（同事的账号）会被删掉，管理员写在原文里的内容保持原样。
+节点列表和节点面板直接显示它；只有读不到原因时，才建议运行 `sinfo -R`。

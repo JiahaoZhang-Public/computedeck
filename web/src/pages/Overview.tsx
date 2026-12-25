@@ -1,176 +1,93 @@
-import { ClockText } from '../data/ClockText';
-import { useId, useState } from 'react';
-import { ChevronRight, Cloud, Server, Terminal, X } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
-import type { Attention, Job } from '../types';
-import { UnmeasuredLinks } from './UnmeasuredLinks';
-import { attentionText } from '../health';
-import { errorText, localized, t } from '../i18n';
-import { sortDrivers } from '../drivers';
-import {
-  groupArrays,
-  jobCount,
-  jobsMissing,
-  listedJobs,
-  partialCount,
-  relativeTime,
-  dateTime,
-} from '../domain';
-import { summarizeView, useJobViews, viewLink } from '../jobViews';
+import { Suspense } from 'react';
+import './cloud.css';
+import './overview.css';
+import { instanceAllocation, jobsMissing, listedJobs, partialCount, uniqueNodes } from '../domain';
+import { failureCoverage } from '../failures';
+import { gpuModel, money } from '../format';
+import { listText, t } from '../i18n';
 import { routeHash } from '../routes';
-import { Empty, Meter, Panel, Stat, Status } from '../ui';
-import { ActivityTeaser } from './Activity';
+import { allMachines, freeOnMachines, gpuUseText, machineStateName } from '../machines';
+import { readingOff, stateName } from '../standing';
+import type { Unmeasured } from '../types';
+import { useRouteParam } from '../useRouteParam';
+import { lazyPart } from '../app/lazyView';
+import { Answer, CellsKey, GpuCells, Item, List } from '../ui/board';
+import { cellScale } from '../ui/cells';
+import type { NodeCells } from '../ui/board';
+import { allowances, mayUse, whereMay } from '../places';
+import type { Allowance } from '../places';
+import { joined } from './JobRows';
+import { JobsCard } from './OverviewJobs';
+import { MachinesAnswer, TurnOn } from './machineParts';
+import { PartialNote, silent } from './PartialNote';
 import type { Ctx } from './shared';
-import { JobsMissingNote, JobsNotCollected, JobsTable } from './shared';
-import { allocationText, groupSummary } from './summary';
+import { useSteadyRow } from './steadyRow';
+
+// Nothing waits for these: they stand beside the answer, or show only on some visits.
+const Needs = lazyPart(async () => ({ default: (await import('./OverviewSide')).Needs }));
+const Spend = lazyPart(async () => ({ default: (await import('./OverviewSide')).Spend }));
+const PinnedViews = lazyPart(async () => ({
+  default: (await import('./PinnedViews')).PinnedViews,
+}));
+// The first run only: its own file, loaded when needed.
+const SetupGuide = lazyPart(async () => ({ default: (await import('./SetupGuide')).SetupGuide }));
+const Unread = lazyPart(async () => ({ default: (await import('./SetupGuide')).Unread }));
+
+/** Rows a card lists before it sends the reader to the whole list. */
+const PLACES = 4;
 
 export function OverviewPage({ ctx }: { ctx: Ctx }) {
   const { data, demo } = ctx;
-  const summary = data.summary;
-  // Current jobs first, then the last-known jobs of logins whose job list is not current.
-  const listing = listedJobs(data);
-  const { jobs: allJobs, stale } = listing;
-  const jobRows = groupArrays(allJobs).slice(0, 8);
-  const visibleJobs = jobRows.flatMap((row) => ('jobs' in row ? row.jobs : [row]));
-  const missingJobs = jobsMissing(data);
-  const setupNeeded =
-    !demo && !data.sources.length && !data.instances.length && !ctx.attention.length;
-  const issues = data.attention_count ?? ctx.attention.length;
-  const clusterLogins = data.sources.filter(
-    (source) => source.kind === 'cluster' && source.enabled,
-  ).length;
-  const hasClusters = clusterLogins > 0;
-  const jobsKnown = summary.jobs.missing_source_ids.length < clusterLogins;
+  const { ref, onClickCapture } = useSteadyRow();
   const asides =
     demo && !__TEST_PLUGIN_SLOTS__ ? [] : ctx.webPlugins.filter((plugin) => plugin.overview);
-  // Before anything is connected the dashboard has nothing to say; show how to start.
-  if (setupNeeded) return <SetupGuide ctx={ctx} />;
-  const waiting =
-    !demo &&
-    data.sources.length > 0 &&
-    data.sources.every((source) => !source.last_success && source.status !== 'error');
-  return (
-    <>
-      {waiting && (
-        <div className="callout amber first-collection">
-          <strong>{t('overview.waiting')}</strong>
-          <span>{t('overview.waitingHint')}</span>
-        </div>
-      )}
-      <div className="stats">
-        <Stat
-          label={t('overview.allocated')}
-          href="#/resources"
-          value={
-            <UnmeasuredLinks
-              value={partialCount(summary.allocated, summary.known_allocated)}
-              items={summary.unmeasured}
-              ctx={ctx}
-              label={t('unmeasured.count', {
-                count: summary.unmeasured.length + summary.unmonitored,
-              })}
-              note={
-                summary.unmonitored > 0 && t('summary.unmonitored', { count: summary.unmonitored })
-              }
-            />
-          }
-        />
-        <Stat
-          label={t('overview.queued')}
-          href="#/jobs?state=pending"
-          value={
-            <UnmeasuredLinks
-              value={partialCount(summary.requested, summary.known_requested)}
-              items={hasClusters && summary.requested == null ? summary.queued_unmeasured : []}
-              ctx={ctx}
-            />
-          }
-        />
-        <Stat
-          label={t('overview.running')}
-          href="#/jobs?state=running"
-          value={
-            <UnmeasuredLinks
-              value={partialCount(summary.running, jobsKnown ? summary.known_running : null)}
-              items={
-                hasClusters && summary.running == null
-                  ? summary.queued_unmeasured.filter((item) =>
-                      summary.jobs.missing_source_ids.includes(item.subject.id),
-                    )
-                  : []
-              }
-              ctx={ctx}
-            />
-          }
-        />
+  // Before anything is connected the dashboard has nothing to say; show how to start, and what
+  // the service itself needs.
+  if (!demo && !data.sources.length && !data.instances.length)
+    return (
+      <div className="home">
+        <Suspense>
+          <SetupGuide ctx={ctx} />
+        </Suspense>
+        {ctx.attention.length > 0 && (
+          <Suspense>
+            <Needs ctx={ctx} />
+          </Suspense>
+        )}
       </div>
-      {/* What needs you and what is running lead; capacity and history sit beside them. */}
-      <div className="overview-grid">
-        <div className="overview-main">
-          <AttentionSection ctx={ctx} issues={issues} jobs={allJobs} />
-          <PinnedViews ctx={ctx} listing={listing} />
-          <Panel
-            title={
-              <>
-                {t('overview.jobs')}
-                {/* A partial count is its own trigger: it opens whose jobs are not counted. */}
-                <span className="count">
-                  {missingJobs.length > 0 && allJobs.length > 0 ? (
-                    <JobsMissingNote
-                      ctx={ctx}
-                      missing={missingJobs}
-                      staleRows={visibleJobs.some((job) => stale.has(job.source_id))}
-                      staleCount={visibleJobs.filter((job) => stale.has(job.source_id)).length}
-                      value={jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)}
-                    />
-                  ) : (
-                    jobCount(summary.jobs.known, summary.jobs.missing_source_ids.length)
-                  )}
-                </span>
-              </>
-            }
-            actions={
-              <a className="link" href={routeHash('jobs')}>
-                {t('overview.allJobs')}
-              </a>
-            }
-          >
-            <JobsTable
-              jobs={jobRows}
-              groups={ctx.groups}
-              onOpen={ctx.openJob}
-              onOpenArray={ctx.openArray}
-              stale={stale}
-              empty={
-                missingJobs.length ? (
-                  <JobsNotCollected
-                    groups={ctx.groups}
-                    missing={missingJobs}
-                    partial={hasClusters && missingJobs.length < clusterLogins}
-                  />
-                ) : (
-                  <Empty
-                    title={t('overview.jobs.empty')}
-                    text={hasClusters ? undefined : t('overview.jobs.emptyHint')}
-                  />
-                )
-              }
-            />
-          </Panel>
+    );
+  // Nothing was read yet: there is no figure to show, not even a zero.
+  if (
+    !demo &&
+    !data.instances.length &&
+    data.sources.every((source) => !source.last_success) &&
+    !ctx.attention.some((item) => item.subject.kind !== 'source')
+  )
+    return (
+      <Suspense>
+        <Unread ctx={ctx} />
+      </Suspense>
+    );
+  const clusters = ctx.groups.filter(
+    (group) => group.kind === 'cluster' && group.sources.some((source) => source.enabled),
+  );
+  const listing = listedJobs(data);
+  return (
+    <div className="home" ref={ref} onClickCapture={onClickCapture}>
+      {clusters.length ? <FreeGpus ctx={ctx} /> : <Machines ctx={ctx} />}
+      <div className="home-grid">
+        <div className="home-main">
+          {clusters.length > 0 && <JobsCard ctx={ctx} listing={listing} />}
+          <Suspense>
+            <PinnedViews ctx={ctx} listing={listing} />
+          </Suspense>
         </div>
-        <div className="overview-side">
-          <Panel
-            title={t('overview.sources')}
-            actions={
-              <a className="link" href={routeHash('sources')}>
-                {t('overview.manageSources')}
-              </a>
-            }
-          >
-            <GroupsTable ctx={ctx} />
-          </Panel>
-          <ActivityTeaser key={String(demo)} ctx={ctx} />
-        </div>
+        <Suspense>
+          <Needs ctx={ctx} />
+        </Suspense>
+        <Suspense>
+          <Spend ctx={ctx} />
+        </Suspense>
       </div>
       {asides.map((plugin) => {
         const Aside = plugin.overview!;
@@ -180,315 +97,307 @@ export function OverviewPage({ ctx }: { ctx: Ctx }) {
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
 
-function PinnedViews({ ctx, listing }: { ctx: Ctx; listing: ReturnType<typeof listedJobs> }) {
-  const { views } = useJobViews(ctx);
-  const pinned = views.filter((view) => view.pinned);
-  if (!pinned.length) return null;
-  return (
-    <Panel
-      title={t('views.pinned')}
-      actions={
-        <a className="link" href="#/jobs">
-          {t('views.all')}
-        </a>
-      }
-    >
-      <div className="rows pinned-views">
-        {pinned.map((view) => {
-          const stats = summarizeView(view, ctx.data, ctx.groups, listing);
-          return (
-            <div className="toolbar bare" key={view.name}>
-              <a href={viewLink(view)}>
-                <strong>{view.name}</strong>
-              </a>
-              <a className="tag green" href={viewLink(view, 'running')}>
-                {t('status.RUNNING')} {jobCount(stats.running, Number(stats.incomplete))}
-              </a>
-              <a className="tag" href={viewLink(view, 'pending')}>
-                {t('status.PENDING')} {jobCount(stats.pending, Number(stats.incomplete))}
-              </a>
-              <a className={stats.failed ? 'tag red' : 'tag'} href={viewLink(view, 'failed')}>
-                {t('jobs.failed24h')} {jobCount(stats.failed, Number(stats.failuresPartial))}
-              </a>
-              {stats.lastKnown > 0 && (
-                <span className="muted">{t('views.known', { count: stats.lastKnown })}</span>
-              )}
-              {stats.unseen > 0 && (
-                <span className="muted">{t('views.absent', { count: stats.unseen })}</span>
-              )}
-              {(stats.incomplete || stats.failuresPartial) && (
-                <span className="muted">{t('views.partial')}</span>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </Panel>
-  );
+/**
+ * What the page's partial figures lack: the logins without a current job list or failure list,
+ * and the accounts whose prices are not known.
+ */
+function unanswered(ctx: Ctx, free: Unmeasured[]) {
+  return [
+    ...free,
+    ...jobsMissing(ctx.data).map(silent),
+    // A login that keeps no record of failures did answer; the jobs say so at their count.
+    ...failureCoverage(ctx.data).missing.filter(
+      (item) => item.reason.code !== 'summary_capability_missing',
+    ),
+    ...(ctx.data.summary.spend?.unpriced ?? []),
+  ].filter((item) => item.subject.kind === 'source');
 }
 
-/** Needs attention: each item can be dismissed; an empty list is one quiet line. */
-function AttentionSection({ ctx, issues, jobs }: { ctx: Ctx; issues: number; jobs: Job[] }) {
-  const active = ctx.attention.filter((item) => !item.muted);
-  const muted = ctx.attention.filter((item) => item.muted);
-  const restore = muted.length > 0 && (
-    <details className="attention-muted">
-      <summary>{t('attention.acknowledged', { count: ctx.attention.length - issues })}</summary>
-      <ul className="attention">
-        {muted.map((item) => (
-          <AttentionRow key={item.key} item={item} ctx={ctx} />
-        ))}
-      </ul>
-    </details>
+/** The GPUs of one cluster as cells, node by node, and what a picture alone would not say. */
+function cellsOf(ctx: Ctx, cluster: string) {
+  const nodes = uniqueNodes(ctx.data.nodes.filter((node) => node.cluster_id === cluster)).filter(
+    (node) => node.gpu_count,
   );
-  if (!active.length)
-    return (
-      <section className="attention-quiet" id="attention" tabIndex={-1}>
-        <p>{t('overview.attention.none')}</p>
-        {restore}
-      </section>
-    );
-  return (
-    <Panel title={t('overview.attention')} id="attention" tabIndex={-1}>
-      <ul className="attention">
-        {active.map((item, i) => (
-          <AttentionRow key={item.key} item={item} ctx={ctx} jobs={i === 0 ? jobs : undefined} />
-        ))}
-      </ul>
-      {restore}
-    </Panel>
-  );
-}
-
-function AttentionRow({ item, ctx, jobs }: { item: Attention; ctx: Ctx; jobs?: Job[] }) {
-  const affected =
-    jobs &&
-    item.action === 'diagnose' &&
-    ctx.data.summary.jobs.missing_source_ids.includes(item.subject.id)
-      ? jobs.filter((job) => job.source_id === item.subject.id)
-      : null;
-  const labelId = useId();
-  const title = attentionText(item, ctx.tools);
-  const [busy, setBusy] = useState(false);
-  async function update(action: 'acknowledge' | 'clear', from: HTMLElement) {
-    // Focus moves to the next item (or the previous one, or the section) once this one leaves.
-    const row = from.closest('li');
-    const next = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector('button');
-    setBusy(true);
-    try {
-      await ctx.muteAttention(item, action);
-      if (action === 'acknowledge')
-        ctx.notify(t('attention.acknowledgedToast'), 'ok', {
-          label: t('layer.undo'),
-          undo: true,
-          run: () =>
-            void ctx
-              .muteAttention(item, 'clear')
-              .catch((error) => ctx.notify(errorText(error, 'error.save'), 'error')),
-        });
-      else ctx.notify(t('attention.unmutedToast'));
-      (next?.isConnected ? next : document.getElementById('attention'))?.focus();
-    } catch (error) {
-      ctx.notify(errorText(error, 'error.save'), 'error');
-    } finally {
-      setBusy(false);
+  let used = 0;
+  let off = 0;
+  let demand = 0;
+  const cells: NodeCells[] = nodes.map((node) => {
+    const count = node.gpu_count!;
+    const taken = node.gpu_allocated;
+    if (node.health !== 'usable' || taken == null) {
+      const waits = node.health === 'on_demand';
+      if (waits) demand += count;
+      else off += count;
+      return { key: node.id, used: 0, free: 0, off: waits ? 0 : count, demand: waits ? count : 0 };
     }
-  }
-  return (
-    <li>
-      {/* Keep the original cause in the diagnosis. A stale job is not a failed job. */}
-      <button className="attention-open" onClick={() => ctx.openAttention(item)}>
-        <span className={`dot ${item.severity === 'error' ? 'red' : 'amber'}`} />
-        <span className="attention-title">
-          <strong id={labelId}>{title}</strong>
-          {affected && (
-            <span className="impact">
-              {affected.length
-                ? t(affected.length === 1 ? 'triage.lastJob' : 'triage.lastJobs', {
-                    name: affected[0].name,
-                    count: affected.length - 1,
-                  })
-                : t('triage.noSnapshot')}{' '}
-              <span className="accent-action">{t('triage.check')} →</span>
-            </span>
-          )}
-        </span>
-        <span className="attention-age">
-          <ClockText>
-            {() =>
-              item.muted
-                ? item.muted.state === 'snoozed'
-                  ? t('attention.snoozedUntil', { time: dateTime(item.muted.until) })
-                  : t('attention.untilChanges')
-                : relativeTime(item.since ?? item.observed_at)
-            }
-          </ClockText>
-        </span>
-      </button>
-      {/* A service fault cannot be dismissed; everything else has one control. */}
-      {!ctx.readOnly &&
-        item.mutable !== false &&
-        (item.muted ? (
-          <button
-            className="button small quiet"
-            disabled={busy}
-            aria-describedby={labelId}
-            onClick={(event) => void update('clear', event.currentTarget)}
-          >
-            {t('attention.unmute')}
-          </button>
-        ) : (
-          <button
-            className="icon-button attention-dismiss"
-            disabled={busy}
-            aria-label={t('attention.dismiss', { title })}
-            title={t('attention.dismiss', { title })}
-            onClick={(event) => void update('acknowledge', event.currentTarget)}
-          >
-            <X size={14} />
-          </button>
-        ))}
-    </li>
-  );
+    used += taken;
+    return { key: node.id, used: taken, free: count - taken, off: 0 };
+  });
+  const models = [...new Set(nodes.flatMap((node) => gpuModel(node.gpu_type) || []))];
+  return {
+    cells,
+    model: models.length > 2 ? t('overview.models', { count: models.length }) : models.join(' · '),
+    rest: listText(
+      [
+        t('overview.cells.used', { count: used }),
+        off ? t('overview.cells.off', { count: off }) : '',
+        demand ? t('overview.cells.demand', { count: demand }) : '',
+      ].filter(Boolean),
+    ),
+  };
 }
 
-function SetupGuide({ ctx }: { ctx: Ctx }) {
-  const names = (kind: 'cluster' | 'cloud') =>
-    sortDrivers(ctx.drivers)
-      .filter((driver) => driver.kind === kind && driver.name !== 'ssh')
-      .map((driver) => localized(driver.label))
-      .join(' · ');
-  const ssh = ctx.drivers.some((driver) => driver.name === 'ssh');
-  const choices: {
-    key: string;
-    icon: LucideIcon;
-    title: string;
-    text: string;
-    open: () => void;
-  }[] = [
-    {
-      key: 'cluster',
-      icon: Server,
-      title: t('setup.cluster'),
-      text: names('cluster'),
-      open: () => ctx.configure(undefined, { kind: 'cluster' }),
-    },
-    {
-      key: 'cloud',
-      icon: Cloud,
-      title: t('setup.cloud'),
-      text: names('cloud'),
-      open: () => ctx.configure(undefined, { kind: 'cloud' }),
-    },
-    {
-      key: 'machine',
-      icon: Terminal,
-      title: t('setup.machine'),
-      text: t('setup.machineHint'),
-      // Without the SSH driver a machine can still be entered by hand.
-      open: () => (ssh ? ctx.configure(undefined, { driver: 'ssh' }) : ctx.addInstance()),
-    },
-  ];
+/** Of how many, and by whose limits when more than one login is connected. */
+function limitsText(ctx: Ctx, count: number, places: { may: Allowance }[]) {
+  const mine = [...new Set(places.map(({ may }) => may.login))];
+  const logins = ctx.data.sources.filter((source) => source.kind === 'cluster' && source.enabled);
+  return logins.some(({ username }) => !mine.includes(username))
+    ? t('overview.may.for', { count, names: listText(mine) })
+    : t('overview.may.of', { count });
+}
+
+/**
+ * The answer the page is opened for: how many GPUs the reader can use now, and where. A free GPU
+ * that their limits keep from them is no answer; where the limits are not known, all count.
+ */
+function FreeGpus({ ctx }: { ctx: Ctx }) {
+  const places = ctx.groups
+    // A cluster that is switched off is not missing from the count.
+    .filter((group) => group.kind === 'cluster' && group.sources.some((source) => source.enabled))
+    .map(({ key, label }) => {
+      const { nodes, unmeasured } = ctx.data.summary.groups[key];
+      return { key, label, unmeasured, free: nodes.nodes ? nodes.unallocated : null };
+    });
+  const known = places.filter((place) => place.free != null);
+  const sum = known.reduce((total, { free }) => total + free!, 0);
+  const may = allowances(ctx.data, new Map(known.map(({ key, free }) => [key, free!])));
+  const open = known
+    // Full or silent clusters have no row: there is nothing to go to.
+    .filter(({ free }) => free! > 0)
+    .map((place) => ({ ...place, may: may.get(place.key)! }))
+    .sort((a, b) => (b.may.count ?? 0) - (a.may.count ?? 0) || b.free! - a.free!);
+  const sure = open.every((place) => place.may.count != null);
+  const usable = sure ? open.reduce((total, place) => total + place.may.count!, 0) : sum;
+  const total =
+    known.length === places.length ? usable : partialCount(null, known.length ? usable : null);
+  // A silent login is named by the note; a cluster that answered without a count is named too,
+  // or the total would pass for all there is. With no count at all, the answer says so itself.
+  const uncounted = known.length
+    ? places.filter((place) => place.free == null && !place.unmeasured.length)
+    : [];
+  // In which queue so many are to be had is said beside each cluster.
+  const giving = open.filter(({ may }) => may.count);
+  const shown = (open.length > PLACES + 1 ? open.slice(0, PLACES) : open).map((place) => ({
+    ...place,
+    ...cellsOf(ctx, place.key),
+  }));
+  const has = (kind: 'off' | 'demand') =>
+    shown.some(({ cells }) => cells.some((node) => !!node[kind]));
   return (
-    <section className="panel setup hero">
-      <h2>{t('setup.title')}</h2>
-      <p className="setup-lead">{t('setup.lead')}</p>
-      <div className="type-cards setup-cards">
-        {choices.map((choice) => (
-          <button key={choice.key} className="type-card" onClick={choice.open}>
-            <choice.icon size={20} strokeWidth={1.75} aria-hidden="true" />
-            <strong>{choice.title}</strong>
-            <span>{choice.text}</span>
-            <ChevronRight className="go" size={16} aria-hidden="true" />
-          </button>
-        ))}
+    <section className="panel free-card">
+      <h2 className="sr-only">{t('clusters.freeUnit')}</h2>
+      {/* No cluster said how many: a sentence, not a figure. */}
+      {known.length ? (
+        <div>
+          <Answer value={total}>
+            {t(
+              usable === sum
+                ? 'overview.free.answer'
+                : // A queue's limit is what one job can get: another may still take a second one.
+                  giving.length > 1
+                  ? 'overview.may.each'
+                  : 'overview.may.answer',
+              { count: total, value: '{value}' },
+            )}
+          </Answer>
+          {usable < sum && <p className="meta">{limitsText(ctx, sum, open)}</p>}
+          {!sure && <p className="meta">{t('overview.free.limits')}</p>}
+        </div>
+      ) : (
+        <p className="answer">{t('overview.free.unknown')}</p>
+      )}
+      {shown.length > 0 && (
+        <div className="free-places" style={cellScale(shown.map(({ cells }) => cells))}>
+          <List label={t('clusters.freeUnit')}>
+            {shown.map(({ key, label, free, may, cells, model, rest }) => (
+              <Item
+                key={key}
+                href={routeHash('resources', key)}
+                // A phone puts the cells under the name, so the model joins the name there.
+                name={
+                  <span title={label}>
+                    <span className="part">{label}</span>
+                    {model && (
+                      <span className="part phone-only">
+                        <span className="sep"> · </span>
+                        {model}
+                      </span>
+                    )}
+                  </span>
+                }
+                sub={model}
+                what={<GpuCells small nodes={cells} label={rest} />}
+                end={
+                  <strong className={may.full ? undefined : 'free-count free-text'}>
+                    {may.count === free || !mayUse(may)
+                      ? t('overview.free.count', { count: free! })
+                      : mayUse(may)}
+                  </strong>
+                }
+                endSub={
+                  may.count !== free &&
+                  !!mayUse(may) && (
+                    <>
+                      {whereMay(may)}
+                      {/* On a phone the two stand on lines of their own, without the dot. */}
+                      {whereMay(may) && <span className="line-dot"> · </span>}
+                      {t('overview.free.count', { count: free! })}
+                    </>
+                  )
+                }
+              />
+            ))}
+          </List>
+          {open.length > shown.length && (
+            <a className="link" href={routeHash('resources')}>
+              {t('overview.free.more', { count: open.length - shown.length })}
+            </a>
+          )}
+        </div>
+      )}
+      {(known.length > 0 || freeOnMachines(ctx.data, allMachines(ctx.data)).offered) && (
+        <FindPlace />
+      )}
+      <div className="data-line">
+        <PartialNote
+          ctx={ctx}
+          hint={known.length ? undefined : ''}
+          items={unanswered(
+            ctx,
+            places.flatMap(({ free, unmeasured }) => (free == null ? unmeasured : [])),
+          )}
+          uncounted={uncounted.map((place) => place.label)}
+        />
+        {shown.length > 0 && <CellsKey off={has('off')} demand={has('demand')} />}
       </div>
-      <button className="button" onClick={ctx.toggleDemo}>
-        {t('setup.demo')}
-      </button>
     </section>
   );
 }
 
-/** GPUs in use for one row: "≥ n" when part of the use is unknown, never a false 0. */
-function GroupsTable({ ctx }: { ctx: Ctx }) {
-  const { data, groups } = ctx;
-  if (!groups.length)
-    return (
-      <Empty
-        title={t('overview.sources.empty')}
-        action={
-          ctx.demo || ctx.readOnly ? undefined : (
-            <button className="button" onClick={() => ctx.configure()}>
-              {t('source.add')}
-            </button>
-          )
-        }
-      />
-    );
+const FindPlace = () => (
+  <a className="button primary" href={routeHash('plan')}>
+    {t('overview.find')}
+  </a>
+);
+
+/** Rows the machines card lists: it has the card's whole width to itself. */
+const MACHINES = 8;
+
+/**
+ * Without a cluster, the machines and pods are what there is: what is free on them, and how many
+ * stand how. One that does not answer is named with its cause under "Needs you", just below.
+ */
+function Machines({ ctx }: { ctx: Ctx }) {
+  const { data } = ctx;
+  const [selected] = useRouteParam('instance');
+  const machines = allMachines(data);
+  // An account that did not answer may have machines of its own.
+  const silent = data.summary.spend?.unpriced.some((item) => item.subject.kind === 'source');
+  const { spare, free, offered } = freeOnMachines(data, machines);
+  const listed = machines
+    .filter(({ state }) => !['failing', 'refused', 'paused', 'not_held'].includes(state))
+    .sort((a, b) => (spare(b) ?? -1) - (spare(a) ?? -1));
+  const shown = listed.length > MACHINES + 1 ? listed.slice(0, MACHINES) : listed;
+  const items = machines.flatMap(({ item }) => item ?? []);
+  const off = !ctx.readOnly && items.some(readingOff);
   return (
-    <div className="table-wrap">
-      <table className="table stack-on-phone meta-on-phone">
-        <thead>
-          <tr>
-            <th>{t('overview.col.source')}</th>
-            <th className="num">{t('overview.col.allocated')}</th>
-            <th>{t('overview.col.capacity')}</th>
-            <th>{t('overview.col.state')}</th>
-            <th className="num col-mid">{t('overview.col.updated')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((group) => {
-            const row = groupSummary(data, group);
-            const { nodes } = row;
-            const cluster = group.kind === 'cluster';
-            const open = () => ctx.navigate(cluster ? 'resources' : 'cloud', group.key);
+    <section className="panel job-rows">
+      <h2 className="sr-only">{t('overview.machines')}</h2>
+      <div className="data-line cloud-lead">
+        {silent && !machines.length ? (
+          <p className="figure">{t('overview.machines.unknown')}</p>
+        ) : (
+          <MachinesAnswer data={data} machines={machines} />
+        )}
+        <div className="toolbar">
+          <TurnOn ctx={ctx} items={items} primary={!offered} />
+          {offered ? (
+            <FindPlace />
+          ) : (
+            machines.length > 0 && (
+              <a className={off ? 'button' : 'button primary'} href={routeHash('cloud')}>
+                {t('overview.machines.open')}
+              </a>
+            )
+          )}
+        </div>
+      </div>
+      {shown.length > 0 && (
+        <List label={t('overview.machines')}>
+          {shown.map((machine) => {
+            const { key, name, item, source, state } = machine;
+            const count = spare(machine);
+            // Cells only where every GPU is known to be taken or not.
+            const used = item && instanceAllocation(item);
+            const price =
+              state === 'held' &&
+              item?.hourly_cost != null &&
+              t('usage.hourlyRate', { price: money(item.hourly_cost, item.currency) });
+            const gpus = [item?.gpu_count && `${item.gpu_count} ×`, gpuModel(item?.gpu_type)]
+              .filter(Boolean)
+              .join(' ');
+            const does =
+              state === 'held' && item
+                ? joined([gpuUseText(item), readingOff(item) && stateName('off')])
+                : machineStateName(state);
             return (
-              <tr
-                key={group.key}
-                className="clickable"
-                tabIndex={0}
-                onClick={open}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && event.target === event.currentTarget) open();
+              <Item
+                key={key}
+                onOpen={() => (item ? ctx.openInstance(item) : ctx.diagnose(source))}
+                selected={!!item && selected === key}
+                detail={{
+                  'data-detail-key': item ? 'instance' : 'source',
+                  'data-detail-id': key,
                 }}
-              >
-                <td>
-                  <strong>{group.label}</strong>
-                </td>
-                <td className="num key" data-label={t('overview.col.allocated')}>
-                  <UnmeasuredLinks
-                    value={partialCount(row.scoped.allocated, row.scoped.known_allocated)}
-                    items={row.scoped.unmeasured}
-                    ctx={ctx}
-                  />
-                </td>
-                <td
-                  data-label={t('overview.col.capacity')}
-                  className={cluster && nodes.nodes > 0 ? undefined : 'no-value'}
-                >
-                  {cluster && nodes.nodes > 0 ? (
-                    <Meter value={nodes.ratio} text={allocationText(nodes)} />
+                name={<span title={name}>{name}</span>}
+                // Beside a free count the price stands with what the machine is.
+                sub={joined([gpus, !!count && price])}
+                what={
+                  count && used != null ? (
+                    <GpuCells
+                      small
+                      nodes={[{ key, used, free: count, off: 0 }]}
+                      label={t('overview.cells.used', { count: used })}
+                    />
                   ) : (
-                    <span className="muted">—</span>
-                  )}
-                </td>
-                <td data-label={t('overview.col.state')}>
-                  <Status state={row.state} />
-                </td>
-                <td className="num muted col-mid" data-label={t('overview.col.updated')}>
-                  <ClockText>{() => (row.updated ? relativeTime(row.updated) : '—')}</ClockText>
-                </td>
-              </tr>
+                    <span className="meta">{does}</span>
+                  )
+                }
+                end={
+                  count ? (
+                    <strong className="free-count free-text">
+                      {t('overview.free.count', { count })}
+                    </strong>
+                  ) : (
+                    price
+                  )
+                }
+              />
             );
           })}
-        </tbody>
-      </table>
-    </div>
+        </List>
+      )}
+      {listed.length > shown.length && (
+        <a className="link" href={routeHash('cloud')}>
+          {t('overview.machines.more', { count: listed.length - shown.length })}
+        </a>
+      )}
+      {/* A total that is no figure has nothing to be higher than. */}
+      <PartialNote ctx={ctx} items={unanswered(ctx, [])} hint={free ? undefined : ''} />
+    </section>
   );
 }

@@ -21,6 +21,7 @@ export const corePages = [
   'notify',
   'chat',
   'settings',
+  'help',
 ] as const;
 export type CorePage = (typeof corePages)[number];
 /** Core pages plus any page id contributed by a plugin. */
@@ -48,6 +49,20 @@ export function canonicalHash(hash: string): string {
   const query = params.toString();
   return `#/${page}${query ? `?${query}` : ''}`;
 }
+
+type MoveGuard = (event: PopStateEvent | HashChangeEvent) => void;
+const guards = new Set<MoveGuard>();
+/**
+ * Hears of Back, and of an address typed or followed, before the app does. The listeners of a
+ * window run in the order they were added, whatever their phase, so these are added on loading.
+ */
+export function guardMoves(guard: MoveGuard) {
+  guards.add(guard);
+  return () => void guards.delete(guard);
+}
+if (typeof window !== 'undefined')
+  for (const name of ['popstate', 'hashchange'] as const)
+    window.addEventListener(name, (event) => guards.forEach((guard) => guard(event)));
 
 function subscribe(update: () => void) {
   const onChange = () => {
@@ -86,6 +101,14 @@ export function readRoute(
   // `provider` is the parameter name used before groups were introduced.
   const group = params.get('group') ?? params.get('provider');
   return { page, group: group || 'all' };
+}
+
+/** A `#/…` address of a page that is not there: mistyped, or removed with what added it. */
+export function missingPage(knownPages: readonly string[], hash: string) {
+  const path = canonicalHash(hash)
+    .split('?')[0]
+    .replace(/^#\/|\/+$/g, '');
+  return hash.startsWith('#/') && !!path && !knownPages.includes(path);
 }
 
 export function routeHash(page: Page, group: Filter = 'all') {

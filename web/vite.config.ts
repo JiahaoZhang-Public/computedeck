@@ -42,7 +42,8 @@ export default defineConfig({
   define: {
     __TEST_PLUGIN_SLOTS__: JSON.stringify(process.env.COMPUTEDECK_TEST_PLUGIN_SLOTS === '1'),
   },
-  test: { setupFiles: ['./src/test-locales.ts'] },
+  // Some tests start Python for the server's own answer, which may take 10 seconds.
+  test: { setupFiles: ['./src/test-locales.ts'], testTimeout: 20_000 },
   resolve: {
     alias: {
       'computedeck:plugins': plugins,
@@ -60,5 +61,7 @@ export default defineConfig({
     },
     dedupe: ['react', 'react-dom', 'lucide-react'],
   },
+  // One stylesheet: small per-page files compress worse and would apply in the order pages are opened.
+  build: { cssCodeSplit: false },
   server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:8710' } },
 });

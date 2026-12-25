@@ -11,11 +11,11 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import paths, plugin_cli
+from . import paths, plugin_cli, setup_cli, terminal
 
 
 def _with_data_dir(args: argparse.Namespace) -> None:
@@ -83,21 +83,93 @@ def serve(args: argparse.Namespace) -> int:
     from .app import serve as run
 
     port = args.port or paths.port()
-    ready: Callable[[str], None] | None = None
-    if args.open:
-        token = auth.ensure_token(paths.data_dir()) if auth.enabled() else None
+    if paths.web_dir() is None:
+        print(
+            "The web app is missing, so only the API will answer. Install a release, or build "
+            "it in a checkout: npm --prefix web ci && npm --prefix web run build",
+            file=sys.stderr,
+        )
 
-        def open_page(nonce: str) -> None:
+    def ready(nonce: str) -> None:
+        print(f"ComputeDeck runs at http://127.0.0.1:{port}  (Ctrl+C stops it)", flush=True)
+        print(f"Data and log: {paths.data_dir()}", flush=True)
+        if args.open:
             # Only this process: never whatever else may answer on the port.
+            data_dir = paths.data_dir()
+            token = auth.ensure_token(data_dir) if auth.required(data_dir) else None
             _open_page(port, token, name="open.html", nonce=nonce)
 
-        ready = open_page
     if not run(port=port, ready=ready):
+        print(f"ComputeDeck did not start on 127.0.0.1:{port}.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def open_running(args: argparse.Namespace) -> int:
+    """Open the service that already runs, signed in when it asks for the token."""
+    _with_data_dir(args)
+    from . import auth
+
+    port = args.port or paths.port()
+    if auth.service_nonce(port) is None:
         print(
-            f"ComputeDeck did not start on 127.0.0.1:{port} (see above); nothing was opened.",
+            f"ComputeDeck does not answer on port {port}. Start it: computedeck serve --open",
             file=sys.stderr,
         )
         return 1
+    page = paths.data_dir() / "open.html"
+    page.unlink(missing_ok=True)
+    # The service says whether it asks, and first proves that it holds this token.
+    if not _open_page(port, auth.ensure_token(paths.data_dir()), name=page.name):
+        return 1
+    if page.exists():
+        # This command ends, so it waits here for the browser to read the page.
+        try:
+            time.sleep(10)
+        except KeyboardInterrupt:
+            pass
+        page.unlink(missing_ok=True)
+    return 0
+
+
+def restore(args: argparse.Namespace) -> int:
+    from . import backups
+    from .store import SCHEMA_VERSION
+    from .terminal import age, table
+
+    directory = paths.data_dir()
+    folder = directory / "backups"
+    if args.backup is None:
+        found = backups.copies(folder)
+        if not found:
+            print(f"There are no backups in {folder}.")
+            return 1
+        rows = []
+        for copy in found:
+            sound = backups.problem(copy.path) is None
+            rows.append(
+                [
+                    copy.path.name,
+                    "clock was ahead"
+                    if backups.ahead(copy.at)
+                    else age(copy.at.isoformat(), datetime.now(UTC)),
+                    str(backups.source_count(copy.path)) if sound else "-",
+                    "ok" if sound else "damaged",
+                ]
+            )
+        print(table(["BACKUP", "WRITTEN", "SOURCES", "STATE"], rows, right=(2,)))
+        print("\nPut one back with ComputeDeck stopped: computedeck restore latest (or its name)")
+        return 0
+    try:
+        chosen = backups.choose(folder, args.backup)
+        kept = backups.restore(directory, chosen, SCHEMA_VERSION)
+    except backups.RestoreError as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Restored {chosen.name}. Start ComputeDeck again: computedeck serve --open")
+    if kept is not None:
+        print(f"The database it replaced is kept: {kept}")
+    print("So that nothing is announced twice, the first collection sends no job messages.")
     return 0
 
 
@@ -138,10 +210,8 @@ def _confirm_adoption(store: Any, parsed: dict[str, Any], alias: str, assume_yes
     """
     from .records import source_record
 
-    def plain(value: Any) -> str:
-        # The other server wrote these: no escape sequence may redraw or hide the list.
-        return "".join(ch if ch.isprintable() else "\ufffd" for ch in str(value or ""))
-
+    # The other server wrote these: no escape sequence may redraw or hide the list.
+    plain = terminal.plain
     kinds = {node["id"]: node["mode"] for node in parsed["nodes"]}
     print(f"{alias} exports {len(parsed['sources'])} sources:")
     for body in parsed["sources"]:
@@ -256,8 +326,12 @@ def token(args: argparse.Namespace) -> int:
     from . import auth
 
     print(auth.ensure_token(paths.data_dir()))
-    if not auth.enabled():
-        print("The service does not ask for it unless COMPUTEDECK_AUTH=token.", file=sys.stderr)
+    if not auth.required(paths.data_dir()):
+        print(
+            "The service does not ask for it unless it is turned on in Settings "
+            "or with COMPUTEDECK_AUTH=token.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -365,6 +439,12 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--open", action="store_true", help="open the web app in a browser")
     run.set_defaults(handler=serve)
 
+    show = commands.add_parser("open", help="open the running service in a browser, signed in")
+    show.add_argument("--port", type=_port, help=f"port (default {paths.DEFAULT_PORT})")
+    show.set_defaults(handler=open_running)
+
+    terminal.add_parsers(commands, _with_data_dir)
+
     load = commands.add_parser(
         "import", help="create or update sources from a TOML file or another server"
     )
@@ -395,8 +475,19 @@ def parser() -> argparse.ArgumentParser:
     )
     load.set_defaults(handler=import_config)
 
+    setup_cli.add_parser(commands)
+
     dump = commands.add_parser("export", help="print sources and settings as TOML")
     dump.set_defaults(handler=export_config)
+
+    recover = commands.add_parser(
+        "restore",
+        help="list the backups of the database, or put one back",
+        description="Without an argument, list the backups. With one, replace the database "
+        "with it; the replaced database is kept beside the backups.",
+    )
+    recover.add_argument("backup", nargs="?", help="latest, a listed name, or a file")
+    recover.set_defaults(handler=restore)
 
     diagnose = commands.add_parser(
         "doctor", help="check connections, permissions and plugin compatibility"
@@ -458,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import auth
 
     try:
-        auth.enabled()
+        auth.from_environment()
     except ValueError as error:
         print(f"computedeck: {error}", file=sys.stderr)
         return 2

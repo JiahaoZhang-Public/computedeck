@@ -31,10 +31,14 @@ export async function testSource(
 ) {
   if (inFlight[id]) return;
   publish(id, 'test');
+  // A check given up is over at once: the view that replaces it may ask again straight away.
+  const over = () => publish(id);
+  options?.signal.addEventListener('abort', over);
   try {
     return await api<Diagnostic[]>(`/sources/${encodeURIComponent(id)}/check`, {}, 'POST', options);
   } finally {
-    publish(id);
+    options?.signal.removeEventListener('abort', over);
+    if (!options?.signal.aborted) over();
   }
 }
 export async function collectSource(source: Source) {
@@ -62,3 +66,13 @@ export function finishCollections(collecting: string[]) {
 export async function setSourcePaused(source: Source, paused: boolean) {
   await api(`/sources/${encodeURIComponent(source.id)}`, { enabled: !paused }, 'PUT');
 }
+
+let added: (ids: string[]) => void = () => {};
+/** The app follows the first collection of sources added outside its own source form. */
+export function onSourcesAdded(listener: (ids: string[]) => void) {
+  added = listener;
+  return () => {
+    added = () => {};
+  };
+}
+export const announceSources = (ids: string[]) => added(ids);

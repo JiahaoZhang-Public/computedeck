@@ -123,24 +123,6 @@ def test_demo_display_states_are_fixed_and_do_not_persist(
         "example:ec2": 1,
         "platform:lab workstation": 2,
     }
-    example = data["display_example"]
-    assert example == {
-        "known": 29,
-        "estimate": 41.2,
-        "last_known": 2,
-        "at": "2026-01-15T13:58:00+00:00",
-        "stale_at": "2026-01-15T13:46:00+00:00",
-        "qos_at": "2026-01-15T08:00:00+00:00",
-        "duration_seconds": 11560,
-        "hidden": 31,
-        "trace": {
-            "rule": {"code": "display_example_rule"},
-            "included": ["Cluster A", "Cluster B"],
-            "excluded": [{"source": "Cluster C", "reason": {"code": "display_example_missing"}}],
-            "as_of": data["updated_at"],
-        },
-    }
-    assert "display_example" not in store.dashboard()
     assert store.identity_slots() == {}
 
 

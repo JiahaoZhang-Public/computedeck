@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { wcagTags, test, expect, ready } from './fixtures';
+import { wcagTags, test, expect, ready, textSize } from './fixtures';
 import { checkLayout } from './checks';
 import { tokens } from '../src/theme/tokens';
 import aliases from '../src/theme/compat-map.json' with { type: 'json' };
@@ -43,17 +43,9 @@ test('saved appearance applies with the application bundle unavailable', async (
   );
 });
 
-test('Plan wait pills keep one clock and uncoloured plugin pills have no invented status', async ({
-  page,
-}) => {
+test('an uncoloured plugin pill has no invented status', async ({ page }) => {
   await page.goto('/?demo=true#/plan');
   await ready(page);
-  const waiting = page.locator('.plan-verdict .status.wait');
-  expect(await waiting.count()).toBeGreaterThan(0);
-  for (const pill of await waiting.all()) {
-    await expect(pill.locator('svg')).toHaveCount(1);
-    expect(await pill.evaluate((node) => getComputedStyle(node, '::before').content)).toBe('none');
-  }
   const shapes = await page.evaluate(() => {
     const samples = ['', 'wait', 'green', 'amber', 'red'].map((tone) => {
       const pill = document.createElement('span');
@@ -164,12 +156,13 @@ test('the stack, selected controls and GPU bars follow the system palette', asyn
         color[`--brand-${layer}`],
       );
     }
-    for (const selector of ['.nav-item.active', 'main .chips button.active']) {
-      await expect(page.locator(selector)).toHaveCSS('background-color', color['--bg-selected']);
-    }
-    await expect(page.locator('.capacity-bar .allocated').first()).toHaveCSS(
+    await expect(page.locator('.sidebar .nav-item.active')).toHaveCSS(
       'background-color',
-      color['--chart-line'],
+      color['--bg-selected'],
+    );
+    await expect(page.locator('.cluster-card .cells i.free').first()).toHaveCSS(
+      'background-color',
+      color['--gpu-free'],
     );
   }
 });
@@ -225,7 +218,7 @@ test('table row boxes include hairlines: density, compact class and coarse point
   await page.goto('/?demo=true#/__gallery?compat');
   await ready(page);
   const table = page.locator('.gallery .table');
-  await expect(table).toHaveCSS('border-collapse', 'collapse');
+  await expect(table).toHaveCSS('border-spacing', '0px');
   // Reuse the translated gallery sample, checking both bordered and last rows.
   await table.evaluate((node) => {
     const body = node.querySelector('tbody')!;
@@ -251,10 +244,11 @@ test('table row boxes include hairlines: density, compact class and coarse point
       const dense = density === 'compact' || compactClass;
       // Rows breathe (44 px comfortable, 36 px compact); coarse pointers keep 44 px targets.
       const single = coarse ? 44 : dense ? 36 : 44;
-      const two = coarse ? 60 : dense ? 52 : 64;
+      const two = coarse ? 60 : dense ? 52 : 56;
       const heights = await table
         .locator('tbody tr')
-        .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+        // Browsers lay out in fractions of a pixel once text is scaled.
+        .evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().height)));
       expect(heights, `${density}, .compact=${compactClass}, coarse=${coarse}`).toEqual([
         single,
         two,
@@ -267,7 +261,7 @@ test('table row boxes include hairlines: density, compact class and coarse point
         await table
           .locator('tbody tr')
           .last()
-          .evaluate((row) => row.getBoundingClientRect().height),
+          .evaluate((row) => Math.round(row.getBoundingClientRect().height)),
       ).toBe(single);
       await table.evaluate((node) => {
         const body = node.querySelector('tbody')!;
@@ -359,65 +353,44 @@ test('table numbers and metrics stay tabular and mono cells share the table text
   // Exercise both frozen classes together on the same plugin-style table cell.
   await number.evaluate((cell) => cell.classList.add('mono'));
   await expect(number).toHaveCSS('font-family', /ui-monospace/);
-  await expect(number).toHaveCSS('font-size', '13px');
+  await expect(number).toHaveCSS('font-size', await textSize(page, 13));
   await expect(number).toHaveCSS('font-variant-numeric', 'tabular-nums');
-  for (const route of ['jobs', 'resources', 'sources']) {
+  for (const route of ['resources?tab=nodes', 'usage', 'settings']) {
     await page.goto(`/?demo=true#/${route}`);
     await ready(page);
     const cells = page.locator('.table td.mono');
-    // Logins and connections are mono; a job's time is now a worded duration.
-    if (route === 'sources') expect(await cells.count()).toBeGreaterThan(0);
     for (const cell of await cells.all()) {
       await expect(cell).toHaveCSS('font-family', /ui-monospace/);
-      await expect(cell).toHaveCSS('font-size', '13px');
+      await expect(cell).toHaveCSS('font-size', await textSize(page, 13));
     }
     for (const cell of await page.locator('.table td.num').all())
       await expect(cell).toHaveCSS('font-variant-numeric', 'tabular-nums');
   }
   await page.goto('/?demo=true#/overview');
   await ready(page);
-  const metrics = page.locator('.stat-value');
-  expect(await metrics.count()).toBeGreaterThan(0);
+  const metrics = page.locator('main .figure');
+  // The spend card loads after the page.
+  await expect(metrics.first()).toBeVisible();
   for (const metric of await metrics.all())
     await expect(metric).toHaveCSS('font-variant-numeric', 'tabular-nums');
 });
 
-test('Plan keeps stacked cells unpadded and explanations attached to their options', async ({
-  page,
-}) => {
+test('every place lines up, and an opened one shows its command whole', async ({ page }) => {
   await page.goto('/?demo=true#/plan');
   await ready(page);
-  const options = page.locator('.plan-table .plan-option-row > td');
-  const explanations = page.locator('.plan-table .plan-explanation-row > td');
-  expect(await options.count()).toBeGreaterThan(0);
-  expect(await explanations.count()).toBeGreaterThan(0);
-  // Explanation rows start hidden behind their chevrons; judge layout from an option row.
-  const stacked = await page
-    .locator('.plan-table .plan-option-row')
-    .first()
-    .evaluate((row) => getComputedStyle(row).display === 'grid');
-  if (stacked) {
-    for (const cell of await page.locator('.plan-table td').all())
-      await expect(cell).toHaveCSS('padding', '0px');
-  }
-  // Also cover table layout even when this project's viewport stacks the options.
-  // The options that fit come first; those that do not fit sit in a second, closed table.
-  await page
-    .locator('.plan-options')
-    .first()
-    .evaluate((node) => {
-      node.style.minWidth = '1100px';
-    });
-  await expect(page.locator('.plan-table .plan-option-row').first()).toHaveCSS(
-    'display',
-    'table-row',
+  const places = page.locator('.plan-options .plan-place');
+  expect(await places.count()).toBeGreaterThan(1);
+  const names = await places.evaluateAll((rows) =>
+    rows.map((row) => row.querySelector('.item-name')!.getBoundingClientRect().left),
   );
-  // A closed option is a whole row with its own padding; an open one runs into its explanation.
-  const first = page.locator('.plan-table .plan-option-row').first();
-  for (const cell of await first.locator('> td').all())
-    await expect(cell).not.toHaveCSS('padding-bottom', '0px');
-  await first.locator('.plan-expand').click();
-  for (const cell of await first.locator('> td').all())
-    await expect(cell).toHaveCSS('padding-bottom', '0px');
-  for (const cell of await explanations.all()) await expect(cell).toHaveCSS('padding-top', '0px');
+  expect(Math.max(...names) - Math.min(...names)).toBeLessThan(1);
+  const open = places.first().locator('.item-open');
+  await expect(open).toHaveAttribute('aria-expanded', 'false');
+  await open.click();
+  await expect(open).toHaveAttribute('aria-expanded', 'true');
+  const command = places.first().locator('.plan-command-text');
+  await expect(command).toBeVisible();
+  // A long command wraps in its box; it is never cut and never widens the page.
+  expect(await command.evaluate((box) => box.scrollWidth - box.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });

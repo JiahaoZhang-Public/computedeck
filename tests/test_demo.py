@@ -14,11 +14,10 @@ from computedeck.store import gpu_allocation, manual_state
 from computedeck.summary import RUNNING, fresh, summarize
 
 
-def test_demo_mutes_only_the_named_cluster_and_machine() -> None:
+def test_demo_mutes_only_the_named_login() -> None:
     items = dashboard()["attention"]
     assert {item["key"]: item["muted"]["state"] for item in items if item["muted"]} == {
-        "cluster_unavailable:example:cluster-d-alice": "acknowledged",
-        "instance_ssh_failed:example:runpod:demo-pod": "snoozed",
+        "source_stale:example:cluster-a-carol": "snoozed",
     }
     assert all(item["mutable"] for item in items if item["muted"])
 
@@ -80,15 +79,16 @@ def test_demo_shows_named_missing_machine_and_unavailable_capacity() -> None:
     assert all(node["gpu_allocated"] == 0 for node in unavailable)
 
 
-def test_demo_collecting_keeps_the_previous_success_age() -> None:
+def test_demo_is_at_rest_and_says_how_old_each_login_is() -> None:
     data = dashboard()
-    assert data["refreshing"] is True
-    [collecting] = [s for s in data["sources"] if s["id"] in data["collecting"]]
-    assert collecting["status"] == "syncing"
-    assert collecting["last_attempt"] > collecting["last_success"]
-    assert collecting["last_success"] < data["updated_at"]
+    # Nothing in the example ever finishes, so nothing in it is under way.
+    assert data["refreshing"] is False
+    assert data["collecting"] == []
+    assert not [s for s in data["sources"] if s["status"] == "syncing"]
+    earlier = next(s for s in data["sources"] if s["id"] == "example:cluster-a-bob")
+    assert earlier["last_success"] < data["updated_at"]
     oldest = next(s["last_success"] for s in data["sources"] if s["driver"] == "pbs")
-    assert data["as_of"] == oldest < collecting["last_success"]
+    assert data["as_of"] == oldest < earlier["last_success"]
     assert data["behind"] == [
         "example:cluster-a-carol",
         "example:cluster-c-alice",
@@ -97,8 +97,8 @@ def test_demo_collecting_keeps_the_previous_success_age() -> None:
     assert data["failure_history_observed_at"] == data["updated_at"]
     assert all(source["next_due_at"] for source in data["sources"])
     for job in data["jobs"]:
-        if job["source_id"] == collecting["id"]:
-            assert job["observed_at"] == collecting["last_success"]
+        if job["source_id"] == earlier["id"]:
+            assert job["observed_at"] == earlier["last_success"]
 
 
 def test_demo_scenario_has_failures_staleness_and_a_capability_gap() -> None:
@@ -146,6 +146,7 @@ def test_demo_scenario_has_failures_staleness_and_a_capability_gap() -> None:
     assert not any(item["subject"]["id"] == gap["id"] for item in data["attention"])
     assert {failure["state"] for failure in data["recent_failures"]} == {
         "OUT_OF_MEMORY",
+        "NODE_FAIL",
         "TIMEOUT",
         "FAILED",
     }
@@ -177,11 +178,21 @@ def test_demo_ids_are_isolated_and_references_resolve() -> None:
         else:
             assert row["source_id"] in sources
     assert [row["at"] for row in rows] == sorted((row["at"] for row in rows), reverse=True)
-    [started] = [row for row in rows if row["type"] == "job.started"]
-    assert started["at"] == started["data"]["started_at"] == started["data"]["job"]["started_at"]
-    assert datetime.fromisoformat(started["data"]["observed_at"]) - datetime.fromisoformat(
-        started["at"]
-    ) == timedelta(minutes=5)
+    # Every job that runs has its start in the history, but those of a login that is silent.
+    begun = [row for row in rows if row["type"] == "job.started"]
+    answering = {
+        source["id"]
+        for source in data["sources"]
+        if source["status"] != "error" and not source["stale"]
+    }
+    assert {row["data"]["job"]["id"] for row in begun} == {
+        job["id"]
+        for job in data["jobs"]
+        if job["state"] == "RUNNING" and job["source_id"] in answering
+    }
+    for row in begun:
+        at = datetime.fromisoformat(row["at"])
+        assert datetime.fromisoformat(row["data"]["observed_at"]) - at == timedelta(minutes=5)
     assert {
         row["data"]["job"]["state"]
         for row in rows
@@ -331,8 +342,23 @@ def test_demo_queue_waits_show_both_contradictory_and_larger_limit_held_jobs() -
             assert room == 4
         else:
             assert job["gpu_count"] > room
-    # Ordinary resource and priority waits remain visible alongside limit waits.
-    assert {"Priority", "Resources"} <= {job["reason"] for job in queued}
+    # A wait for resources and an array's own limit remain visible alongside limit waits.
+    assert {"JobArrayTaskLimit", "Resources"} <= {job["reason"] for job in queued}
+
+
+def test_demo_job_that_waits_for_resources_does_not_fit_the_free_nodes() -> None:
+    data = dashboard()
+    waiting = [job for job in data["jobs"] if job["reason"] == "Resources"]
+    assert waiting
+    for job in waiting:
+        whole = sum(
+            node["gpu_count"]
+            for node in data["nodes"]
+            if node["cluster_id"] == job["cluster_id"]
+            and node["state"] == "idle"
+            and job["partition"] in node["partitions"]
+        )
+        assert whole < job["gpu_count"]
 
 
 def test_example_all_down_cluster_has_consistent_state_and_capacity() -> None:
@@ -402,6 +428,36 @@ def test_example_history_agrees_with_summary_and_observation_gaps(hours: int) ->
     assert len({p["by_group"]["example:cluster-b"]["known_allocated"] for p in history}) > 1
 
 
+def test_demo_answers_for_the_log_of_every_job_it_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from computedeck import demo
+
+    data, rows = dashboard(), events()
+    # One example answers every question: building it anew for each takes half a minute.
+    monkeypatch.setattr(demo, "dashboard", lambda: data)
+    monkeypatch.setattr(demo, "events", lambda: rows)
+    shown = [*data["jobs"], *data["recent_failures"]]
+    shown += [
+        {"source_id": row["source_id"], **row["data"]["job"]}
+        for row in rows
+        if "job" in row["data"]
+    ]
+    logs = {}
+    for job in shown:
+        answer = demo.evidence(job["source_id"], job["id"])
+        assert answer is not None, job["id"]
+        assert answer["log"] or answer["log_reason"] == "file_gone", job["id"]
+        if not answer["log"]:
+            continue
+        logs[job["id"]] = text = answer["log"]["text"]
+        # No job's output names another project's files.
+        project = "sweep" if job["name"] == "train-sweep" else job["name"].split(" ")[0]
+        assert set(re.findall(r"/work/([\w-]+)/", text)) <= {project}, job["id"]
+    # Every running job, and every task of the sweep that failed, prints something of its own.
+    own = [job["id"] for job in data["jobs"] if job["state"] == "RUNNING"]
+    own += [job["id"] for job in data["recent_failures"] if job["id"] in logs]
+    assert len({logs[job_id] for job_id in own}) == len(own)
+
+
 def test_demo_shows_completed_and_unavailable_outcomes() -> None:
     rows = [row for row in events() if row["type"] == "job.finished"]
     assert {row["data"]["outcome"] for row in rows} == {
@@ -410,6 +466,7 @@ def test_demo_shows_completed_and_unavailable_outcomes() -> None:
         "out_of_memory",
         "unknown",
         "failed",
+        "node_fail",
     }
     unknown = next(row for row in rows if row["data"]["outcome"] == "unknown")
     source = next(
@@ -520,12 +577,17 @@ def test_demo_changes_match_existing_subjects_and_contain_no_setting_values() ->
 def test_array_failure_history_matches_activity_and_coverage() -> None:
     data = dashboard()
     failed = {row["id"]: row for row in data["recent_failures"]}
-    array_events = [row for row in events() if row["data"].get("job", {}).get("array_id")]
+    array_events = [
+        row
+        for row in events()
+        if row["type"] == "job.finished" and row["data"]["job"].get("array_id")
+    ]
     assert len(array_events) == 60
     for event in array_events:
         job = failed[event["data"]["job"]["id"]]
         assert job["source_id"] in data["failure_history_sources"]
-        assert job["state"] == event["data"]["state"] == "FAILED"
+        expected = "NODE_FAIL" if job["array_index"] == "0" else "FAILED"
+        assert job["state"] == event["data"]["state"] == expected
         assert job["end"] == event["data"]["ended_at"]
 
 
@@ -565,9 +627,9 @@ def test_demo_ssh_machine_shows_all_gpu_states() -> None:
 def test_submit_examples_include_unproven_flags_and_unsafe_model() -> None:
     data = dashboard()
     source = next(source for source in data["sources"] if source["id"] == "example:cluster-a-bob")
-    assert any(qos["name"] == "long" for qos in source["qos"])
+    assert any(qos["name"] == "debug" for qos in source["qos"])
     assert not any(
-        job["cluster_id"] == source["cluster_id"] and job["user"] == "bob" and job["qos"] == "long"
+        job["cluster_id"] == source["cluster_id"] and job["user"] == "bob" and job["qos"] == "debug"
         for job in [*data["jobs"], *data["recent_failures"]]
     )
     model = next(
@@ -644,22 +706,23 @@ def test_demo_shows_queue_estimates_and_explicit_unknowns() -> None:
     assert any(job["queue"] and job["queue"][0]["ties"] > 0 for job in waiting)
     assert any(job["reason"] == "Resources" and job["queue"] for job in waiting)
     assert any(job["fairshare"] == 0.12 for job in waiting)
-    assert {job["queue_unknown"] for job in waiting} == {None, "failed"}
+    assert all(job["queue_unknown"] is None for job in waiting)
     assert all(job.get("started_at") is None for job in waiting)
     assert all(job.get("expected_start_at") for job in waiting)
     assert all("queue" not in job for job in jobs if job not in waiting)
 
 
-def test_demo_pending_array_siblings_count_as_ties() -> None:
+def test_demo_array_waits_on_its_own_limit() -> None:
     waiting = [
         job
         for job in dashboard()["jobs"]
         if job.get("array_id") == "48300" and job["state"] == "PENDING"
     ]
+    assert waiting
     for job in waiting:
-        if job["queue"] is not None:
-            earlier = sum(int(other["array_index"]) < int(job["array_index"]) for other in waiting)
-            assert job["queue"] == [{"partition": "gpu", "ahead": 0, "ties": earlier}]
+        assert job["reason"] == "JobArrayTaskLimit"
+        # Slurm plans no start for a task that its own run holds back.
+        assert job["expected_start_at"] is None
 
 
 def test_fixed_demo_clock_keeps_all_examples_and_summary_stable(
@@ -686,6 +749,76 @@ def test_fixed_demo_clock_keeps_all_examples_and_summary_stable(
     assert data["summary"]["known_allocated"] == summarize(data, now=demo.now())["known_allocated"]
     assert first[1][-1]["at"] == demo.now().isoformat()
     assert nodes()[0]["checked_at"] == "2026-01-15T13:57:00+00:00"
+
+
+def test_demo_holds_still_while_it_is_looked_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    from computedeck import demo
+    from computedeck.history import rollup_history
+
+    first = datetime(2026, 1, 15, 14, 7, tzinfo=UTC)
+
+    class Clock(datetime):
+        at = first
+
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[no-untyped-def]
+            return cls.at
+
+    monkeypatch.delenv("COMPUTEDECK_DEMO_NOW")
+    monkeypatch.setattr(demo, "datetime", Clock)
+    monkeypatch.setattr(demo, "_telling", None)
+
+    def seconds(text: str) -> int:
+        days, _, clock = text.rpartition("-")
+        hours, minutes, rest = map(int, clock.split(":"))
+        return ((int(days or 0) * 24 + hours) * 60 + minutes) * 60 + rest
+
+    def look(later: timedelta) -> tuple[dict[str, object], dict[str, int], dict[str, float]]:
+        Clock.at = first + later
+        data = demo.dashboard()
+        jobs = [*data["jobs"], *data["recent_failures"]]
+        keys = ("started_at", "submitted_at", "expected_start_at", "ended_at")
+        fixed: dict[str, object] = {job["id"]: [job.get(key) for key in keys] for job in jobs}
+        for job in data["jobs"]:
+            if job["state"] == "RUNNING":
+                # What is left of the limit is counted from when it was last seen.
+                seen = datetime.fromisoformat(job["observed_at"])
+                fixed[f"end of {job['id']}"] = seen - timedelta(seconds=seconds(job["elapsed"]))
+        fixed["events"] = [(row["key"], row["at"]) for row in demo.events()]
+        fixed["nodes"] = [node.get("reason_at") for node in data["nodes"]]
+        fixed["alerts"] = [row["at"] for row in demo.notifications()["log"]]
+        trace = demo.demo_history(168, data)
+        fixed["past"] = [
+            p for p in trace if first - timedelta(days=6) < Clock.fromisoformat(p["at"]) < first
+        ]
+        days: dict[str, float] = {}
+        end = datetime.fromisoformat(trace[-1]["at"])
+        assert end == Clock.at
+        for bucket in rollup_history(trace, 168, end=end)["buckets"]:
+            day = bucket["at"][:10]
+            if "2026-01-10" <= day < "2026-01-15":
+                for group in bucket["groups"].values():
+                    days[day] = days.get(day, 0) + group["spend"].get("USD", 0)
+        return fixed, {job["id"]: seconds(job["elapsed"]) for job in jobs}, days
+
+    fixed, elapsed, days = look(timedelta())
+    assert len(days) == 5 and all(days.values())
+    for later in (timedelta(minutes=12), timedelta(minutes=95)):
+        again, longer, spent = look(later)
+        assert again == fixed
+        assert spent == days
+        grown = {job_id: longer[job_id] - elapsed[job_id] for job_id in elapsed}
+        # A running job has run that much longer; one that waits, ended or is not seen has not.
+        assert grown["example:cluster-a:48210"] == later.total_seconds()
+        assert grown["example:cluster-a:48300_1"] == later.total_seconds()
+        assert not grown["example:cluster-a:48214"] and not grown["example:cluster-a:48216"]
+        assert not grown["example:cluster-a:48218"] and not grown["example:cluster-a:48300_30"]
+    # Left alone for hours, the example is told anew, and nothing in it is past its time.
+    Clock.at = first + timedelta(hours=4)
+    pending = [
+        job["expected_start_at"] for job in demo.dashboard()["jobs"] if job.get("expected_start_at")
+    ]
+    assert pending and min(map(datetime.fromisoformat, pending)) > Clock.at
 
 
 def test_demo_clock_defaults_to_current_utc_minute(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,3 +856,16 @@ def test_demo_history_api_rollups_end_at_demo_clock(
         rollups = first.json()["rollups"]
         assert rollups["end"] == "2026-01-15T14:00:00+00:00"
         assert rollups["start"] == "2026-01-14T14:00:00+00:00"
+
+
+def test_demo_hours_cover_the_jobs_it_lists() -> None:
+    data = dashboard()
+    running = [job for job in data["jobs"] if job["state"] == "RUNNING"]
+    for sample in demo_history(48, data):
+        held: dict[str, int] = {}
+        for job in running:
+            if job["started_at"] <= sample["at"]:
+                held[job["source_id"]] = held.get(job["source_id"], 0) + job["gpu_count"]
+        for login, gpus in held.items():
+            known = sample["by_login"][login]["known_allocated"]
+            assert known is None or known >= gpus

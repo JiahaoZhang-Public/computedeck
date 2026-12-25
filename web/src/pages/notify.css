@@ -1,0 +1,52 @@
+/* Notifications: what tells you, where it goes, and what was sent, laid out as in Settings. */
+.notify-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: var(--row-two-h);
+  padding-block: 8px;
+}
+.notify-list li > .grow {
+  display: grid;
+  /* At large text the buttons go under the words rather than break them apart. */
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A switch stays beside its question at any text size. */
+.notify-list .notify-rule > .grow {
+  flex-basis: 0;
+}
+/* Two amounts, one under the other on a phone. */
+.notify-rule input {
+  margin-block: 2px;
+}
+.notify-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+/* Where a rule has no ⋯ yet, its switch still stands in the column. */
+.notify-space {
+  inline-size: var(--control-h);
+}
+.notify > .panel > p.meta,
+.notify h3 {
+  padding-top: 8px;
+}
+.channel-dialog details > .form-grid,
+.notify details > .form-grid {
+  padding: 8px 0 0;
+}
+/* The first ring of focus is not cut off by the name above it, which stays while this scrolls. */
+.channel-dialog .choices {
+  padding-top: 12px;
+}
+.channel-dialog .choice-group {
+  flex-direction: column;
+}
+.channel-result {
+  padding: 8px 24px;
+}

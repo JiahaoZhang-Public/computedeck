@@ -19,7 +19,7 @@
   align-items: center;
   gap: 10px;
   padding: 8px 24px;
-  font-size: 14px;
+  font-size: 0.9375rem;
   border-bottom: 1px solid var(--border);
 }
 .banner.amber {
@@ -44,21 +44,21 @@
   gap: 6px;
   height: var(--control-h);
   padding: 0 12px;
-  /* A button is known by its label; only fields carry the strong edge. */
-  border: 1px solid var(--border-default);
+  /* A button is known by its label and its fill; it has no edge of its own. */
+  border: 1px solid transparent;
   border-radius: var(--r-control);
-  background: var(--bg-raised);
+  background: var(--bg-control);
   color: var(--text);
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 500;
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 400;
   white-space: nowrap;
   transition:
     background var(--dur-fast),
     border-color var(--dur-fast);
 }
 .button:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--fg-default) 11%, transparent);
   text-decoration: none;
 }
 .primary-button,
@@ -66,7 +66,6 @@
 .button.primary-button {
   padding-inline: 14px;
   background: var(--accent-fill);
-  border-color: var(--accent-fill);
   color: var(--fg-on-accent);
 }
 .primary-button:hover:not(:disabled),
@@ -79,22 +78,18 @@
   align-items: center;
   gap: 4px;
   color: var(--accent-text);
-  font-size: 14px;
+  font-size: 0.9375rem;
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-.link:hover {
-  text-decoration: underline;
 }
 .form-error {
   color: var(--red);
   background: var(--status-error-bg);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
-  font-size: 14px;
+  font-size: 0.9375rem;
   overflow-wrap: anywhere;
 }
-/* A section is its heading and content on the page itself: no card around it. */
 .panel {
   min-width: 0;
 }
@@ -104,25 +99,23 @@
   justify-content: space-between;
   gap: 12px;
   min-height: var(--control-h);
-  padding: 0 0 8px;
+  padding: 0 0 12px;
 }
-.panel-header h2,
-.usage-trend h3 {
+.panel-header h2 {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
-  font-weight: 600;
+  font: var(--type-heading);
 }
 .panel-header p {
   margin-top: 2px;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .panel-note {
   padding: 10px 16px;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: 0.9375rem;
   line-height: 1.6;
 }
 .panel-header + .panel-note,
@@ -139,18 +132,17 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: 0.9375rem;
   font-variant-numeric: tabular-nums;
 }
-/* Header: a tinted band with small quiet labels; rows apart by one hairline. */
+/* Quiet names over the columns; rows apart by one hairline that starts with the text. */
 .table th {
   text-align: left;
-  font-weight: 500;
-  font-size: 13px;
-  line-height: 16px;
+  font-weight: 400;
+  font-size: 0.8125rem;
+  line-height: 1rem;
   color: var(--text-3);
-  padding: 10px 12px;
-  background: var(--bg-sunken);
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -158,8 +150,8 @@
 .table td {
   --cell-border-h: 1px;
   color: var(--text-2);
-  line-height: 20px;
-  padding: calc((var(--row-h) - 20px - var(--cell-border-h)) / 2) 12px;
+  line-height: 1.375rem;
+  padding: calc((var(--row-h) - 1.375rem - var(--cell-border-h)) / 2) 12px;
   border-bottom: var(--cell-border-h) solid var(--border);
   vertical-align: middle;
   white-space: nowrap;
@@ -169,11 +161,11 @@
 }
 .table th:first-child,
 .table td:first-child {
-  padding-left: 16px;
+  padding-left: 12px;
 }
 .table th:last-child,
 .table td:last-child {
-  padding-right: 16px;
+  padding-right: 12px;
 }
 .table tbody tr:last-child td {
   /* Keep the same collapsed hairline width in Chromium and WebKit. */
@@ -208,12 +200,12 @@
 }
 .table tr.note-row td {
   padding-top: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .sub {
   display: block;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: 0.8125rem;
   margin-top: 1px;
 }
 .table td > strong {
@@ -221,17 +213,20 @@
 }
 .status {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
-  font-size: 14px;
+  font-size: 0.9375rem;
   white-space: nowrap;
   color: var(--text-2);
+}
+.status > i {
+  align-self: center;
 }
 .status i,
 .dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--text-4);
   flex-shrink: 0;
@@ -318,6 +313,6 @@
 }
 
 .table :where(tr:has(.sub)) td {
-  /* Two 20px lines and the existing .sub margin; content can always grow. */
-  padding-block: calc((var(--row-two-h) - 41px - var(--cell-border-h)) / 2);
+  /* Two lines and the existing .sub margin; content can always grow. */
+  padding-block: calc((var(--row-two-h) - 2.75rem - 1px - var(--cell-border-h)) / 2);
 }

@@ -47,16 +47,6 @@ export function typicalWait(...request: Request) {
     : null;
 }
 
-/**
- * How many similar finished jobs there are when they are too few for a range; null when
- * that is not known either (no usable accounting, or a request it cannot be matched to).
- */
-export function waitSamples(...[history, qos, partition, gpus]: Request) {
-  if (history?.status !== 'available' || history.unknown_gpu_samples) return null;
-  if (qos == null || gpus == null) return null;
-  return Math.max(0, ...similar(history, qos, partition, gpus).map((item) => item.samples));
-}
-
 /** The 25th–75th percentile range alone, when a matching bucket has enough samples. */
 export function waitRange(...request: Request) {
   return typicalWait(...request)?.range ?? null;

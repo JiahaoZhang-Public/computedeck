@@ -1,0 +1,289 @@
+/* Connections: what needs the reader, what mends itself, then every other login. */
+.connections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container-type: inline-size;
+}
+.connections-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.connections .panel > p + .button {
+  margin-top: 12px;
+}
+.problems li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 12px;
+  min-height: var(--row-two-h);
+  padding-block: 8px;
+}
+.problems i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-warn-shape);
+}
+.problems i.red {
+  background: var(--status-error-shape);
+}
+.problems p {
+  overflow-wrap: anywhere;
+}
+.problems p > * {
+  display: block;
+}
+.logins li + li.first {
+  border-top: 1px solid var(--border-muted);
+}
+.logins :is(button, a),
+.logins-head {
+  display: grid;
+  /* Proportional, so a panel beside the page does not squeeze the middle to nothing. */
+  /* A long state wraps before a login's name is broken. */
+  grid-template-columns: minmax(0, min(14rem, 36%)) minmax(0, 1fr) fit-content(45%);
+  align-items: center;
+  gap: 0 12px;
+  width: calc(100% + 24px);
+  margin-inline: -12px;
+  padding: 4px 12px;
+}
+/* One rule under the column names, as wide as the rules between rows. */
+.logins {
+  border-top: 1px solid var(--border-muted);
+}
+.logins-head > :last-child {
+  text-align: end;
+}
+.logins :is(button, a) {
+  min-height: var(--row-h);
+  border-radius: var(--r-control);
+  color: inherit;
+  text-align: start;
+  text-decoration: none;
+}
+.logins :is(button, a):hover {
+  background: var(--bg-hover);
+}
+.logins .selected > :is(button, a) {
+  background: var(--bg-selected);
+}
+.logins :is(strong, span, small) {
+  overflow-wrap: anywhere;
+}
+.logins small {
+  grid-column: 3;
+  color: var(--fg-muted);
+  font: var(--type-meta);
+  text-align: end;
+}
+/* The platform keeps its column when a further login leaves it unsaid. */
+.logins :is(button, a) > span {
+  grid-column: 2;
+}
+/* A phone, or large text: the login goes under the name, the state stays at the end. */
+@container (max-width: 34rem) {
+  .logins-head {
+    display: none;
+  }
+  .read-state {
+    display: block;
+  }
+  .read-dot {
+    display: none;
+  }
+  /* Without its column names there is nothing for a rule to be under. */
+  .logins {
+    border: 0;
+  }
+  .logins :is(button, a) {
+    /* The state wraps before the name is broken mid-word. */
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  }
+  .logins :is(button, a) > :is(strong, span) {
+    grid-column: 1;
+  }
+  .logins small {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+.routes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  min-height: var(--row-two-h);
+}
+.routes li > span:first-child {
+  flex: 1 1 11rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.routes li > span:first-child > * {
+  display: block;
+}
+.route-kinds .route-kind {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: var(--row-h);
+}
+/* The whole label is the target: the dot keeps its size on touch. */
+.route-kinds .route-kind input {
+  min-width: 0 !important;
+  min-height: 0 !important;
+}
+.route-kind small {
+  display: block;
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+.route-fault {
+  display: grid;
+  gap: 8px;
+}
+
+/* The panel: what to do and the folded facts. */
+.connection-next {
+  display: grid;
+  gap: 8px;
+}
+.observed-jobs {
+  display: grid;
+  gap: 4px;
+}
+.observed-jobs a {
+  margin-inline-end: 12px;
+}
+.meta.raw-error {
+  font-family: var(--mono);
+}
+.folds details {
+  border-top: 1px solid var(--border-muted);
+}
+.folds summary {
+  min-height: var(--row-h);
+  padding-block: 11px;
+  cursor: pointer;
+}
+.folds ul {
+  display: grid;
+  gap: 8px;
+}
+.folds li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+}
+.folds li small {
+  flex-basis: 100%;
+}
+.folds details[open] {
+  padding-bottom: 12px;
+}
+.connection-panel .checklist {
+  padding: 0;
+}
+/* Behind the header's age: short lines, then the way to Connections. */
+.health-panel {
+  display: grid;
+  gap: 12px;
+  width: 400px;
+  max-width: 100%;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.health-panel h2 {
+  padding-inline-end: 40px;
+  font: var(--type-heading);
+}
+.health-panel li,
+.health-fault {
+  padding-block: 8px;
+  border-top: 1px solid var(--border-muted);
+}
+.health-panel li > * {
+  display: block;
+}
+.health-panel footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* The dialogs: one column of labelled fields. */
+.form-grid label small[role='alert'] {
+  color: var(--status-error-fg);
+}
+.more-fields summary {
+  min-height: var(--control-h);
+  cursor: pointer;
+}
+.more-fields > div {
+  display: grid;
+  gap: 16px;
+  padding-top: 12px;
+}
+/* Tight between the kinds: all of them, and the button for a jump host, fit a laptop's screen. */
+.choices {
+  display: grid;
+  /* The heading above it stays put; the ring of the first row keeps clear of it. */
+  padding: 4px 24px 12px;
+}
+.choices section {
+  padding-top: 8px;
+}
+.choices section > .button,
+.choices section > .button + p {
+  margin: 4px 0;
+}
+.choices > .link {
+  justify-self: start;
+}
+.choice {
+  display: grid;
+  grid-template-columns: minmax(12.5rem, auto) minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 12px;
+  width: calc(100% + 24px);
+  min-height: var(--row-h);
+  margin-inline: -12px;
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  text-align: start;
+}
+/* As a row of any list: its ground answers the pointer, not its words. */
+.choice:hover {
+  background: var(--bg-hover);
+}
+.choice .tag {
+  margin-inline-start: 6px;
+  background: var(--bg-segment);
+}
+.choice > svg {
+  align-self: center;
+  color: var(--fg-muted);
+}
+.choice > span {
+  color: var(--fg-muted);
+  font: var(--type-meta);
+}
+@media (max-width: 37.49em) {
+  .choice {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .choice > span {
+    grid-area: 2 / 1;
+  }
+  .choice > svg {
+    grid-area: 1 / 2 / 3;
+  }
+}

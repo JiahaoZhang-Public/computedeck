@@ -1,0 +1,11 @@
+/* What a node's panel and the list of nodes share. */
+.node-reason {
+  display: grid;
+  gap: 4px;
+}
+/* In a line of text, a name that opens looks like its line, underlined. */
+.link.node-name {
+  display: inline;
+  color: inherit;
+  font: inherit;
+}

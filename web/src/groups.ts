@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { Dashboard, Instance, Kind, Source } from './types';
 
 /** A cluster (all logins with one cluster_id) or a cloud platform, derived from the data. */
@@ -65,10 +66,12 @@ export function groupLabel(groups: Group[], key: string) {
 export function sourceLabel(groups: Group[], source: Source) {
   const group = groupLabel(groups, source.cluster_id);
   const login = source.username || source.name;
+  // An account named after its platform already says both: "RunPod secondary".
+  if (!source.username && login.startsWith(`${group} `)) return login;
   return login && login !== group ? `${group} · ${login}` : group;
 }
 
 /** Several logins, named as `sourceLabel` names them. */
 export function sourceList(groups: Group[], sources: Source[]) {
-  return sources.map((source) => sourceLabel(groups, source)).join(', ');
+  return sources.map((source) => sourceLabel(groups, source)).join(t('common.listSeparator'));
 }

@@ -117,14 +117,12 @@ def test_historical_window_is_not_so_far() -> None:
     assert not any(b["so_far"] for s in result["series"] for b in s["buckets"])
 
 
-def test_demo_contains_gap_unknown_partial_and_current_states(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_demo_contains_gap_partial_and_current_states(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COMPUTEDECK_DEMO_NOW", END.isoformat())
     result = chart(demo_chart_history(24, END))
     buckets = result["series"][1]["buckets"]
-    assert any(b["gap_reason"] == {"code": "chart_unknown"} for b in buckets)
-    assert any(b["gap_reason"] == {"code": "chart_not_collecting"} for b in buckets)
+    # The costs of the same example miss the same hours and no others.
+    assert {b["gap_reason"]["code"] for b in buckets if b["gap_reason"]} == {"chart_not_collecting"}
     assert any(b["lower_bound"] for b in buckets)
     assert buckets[-1]["so_far"]
     assert result == chart(demo_chart_history(24, END))
@@ -288,6 +286,18 @@ def test_summary_rounds_utilization_and_marks_allocation_bounds() -> None:
     assert allocation["summary"]["max"] == 55.5
 
 
+def test_the_example_chart_and_costs_miss_the_same_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+    from computedeck.demo import demo_history
+
+    monkeypatch.setenv("COMPUTEDECK_DEMO_NOW", END.isoformat())
+    read = [demo_chart_history(48, END), demo_history(48)]
+    for start in (10, 26):
+        middle = END - timedelta(hours=start + 1)
+        for points in read:
+            away = [abs(datetime.fromisoformat(p["at"]) - middle) for p in points]
+            assert min(away) >= timedelta(hours=1)
+
+
 def test_demo_chart_starts_with_recorded_rollups(monkeypatch: pytest.MonkeyPatch) -> None:
     from computedeck.demo import demo_history
 
@@ -296,7 +306,7 @@ def test_demo_chart_starts_with_recorded_rollups(monkeypatch: pytest.MonkeyPatch
     points = demo_chart_history(720, END)
     assert points[0]["at"] == first_recorded
     assert all(p["at"] >= first_recorded for p in points)
-    assert demo_chart_history(24, END - timedelta(days=11)) == []
+    assert demo_chart_history(24, END - timedelta(days=21)) == []
 
 
 def test_utilization_coverage_excludes_idle_cpu_and_same_node_sources() -> None:
@@ -361,8 +371,9 @@ def test_utilization_coverage_excludes_idle_cpu_and_same_node_sources() -> None:
     bucket = chart([sample])["series"][0]["buckets"][-1]
     assert (bucket["known_sources"], bucket["total_sources"]) == (1, 3)
     assert bucket["partial"] is True
+    # A cluster says nothing of how busy its jobs keep their GPUs: it is not missing here.
     data["jobs"].append({**job, "id": "unmeasured", "source_id": "idle", "gpu_utilization": None})
-    assert chart_observation(data, current=END)["utilization"] == {"known": 1, "total": 4}
+    assert chart_observation(data, current=END)["utilization"] == {"known": 1, "total": 3}
 
 
 def test_summary_counts_contiguous_gap_runs_and_their_duration() -> None:
@@ -371,6 +382,18 @@ def test_summary_counts_contiguous_gap_runs_and_their_duration() -> None:
         # Gaps: window start at 14:02 to 12:00 next day, then 12:35 to 14:00.
         assert series["summary"]["gaps"] == 2
         assert series["summary"]["minutes"] == 1318 + 85
+
+
+def test_an_hour_without_a_reading_is_a_gap_in_a_week_too() -> None:
+    # Read every 15 minutes until 10:58 and again from 13:02.
+    result = chart(
+        [point(minutes) for minutes in range(0, 2880, 15) if not 60 < minutes < 184], 168
+    )
+    for series in result["series"]:
+        hours = {b["start"][11:16]: b for b in series["buckets"][-4:]}
+        assert hours["11:00"]["value"] is None and hours["12:00"]["value"] is None
+        assert hours["13:00"]["value"] == hours["14:00"]["value"] == 8
+        assert all(b["held_from"] is None for b in hours.values())
 
 
 def test_demo_coverage_uses_dashboard_subjects_and_cadence(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,7 +412,8 @@ def test_demo_coverage_uses_dashboard_subjects_and_cadence(monkeypatch: pytest.M
         datetime.fromisoformat(points[-1]["at"]) - datetime.fromisoformat(points[-2]["at"])
     ).total_seconds() == min(coverage["intervals"])
     utilization = chart(points)["series"][0]["buckets"]
-    assert any(b["value"] is not None and not b["partial"] for b in utilization)
+    # Two machines report how busy they are, and the note beside the chart names the others.
+    assert {b["known_sources"] for b in utilization if b["value"] is not None} == {2}
     assert any(b["value"] is not None and b["partial"] for b in utilization)
 
 

@@ -60,8 +60,14 @@ def test_nvidia_reading_counts_gpus_with_processes_and_scope_is_explicit() -> No
     assert result["probe_warnings"] == []
     # A probe measures a host; it never claims a provider lifecycle state.
     assert "state" not in result
-    # Process ids and their users are not kept.
-    assert "gpus" not in result
+    # Which GPUs are taken is kept, but not by whom: no process ids and no users.
+    assert [(gpu["index"], gpu["in_use"], gpu["processes"]) for gpu in result["gpus"]] == [
+        (0, True, None),
+        (1, False, None),
+    ]
+    assert "4242" not in json.dumps(result)
+    assert "alice" not in json.dumps(result)
+    assert result["gpus_observed_at"] == result["observed_at"]
 
 
 def test_idle_gpus_are_zero_in_use_but_unreadable_processes_stay_unknown() -> None:
@@ -104,6 +110,7 @@ def test_no_gpu_tool_leaves_everything_unknown() -> None:
         )
     )
     assert missing["gpu_count"] is None
+    assert missing["gpus"] is None
     assert missing["gpu_allocated"] is None
     assert missing["gpu_type"] is None
     assert missing["gpu_utilization"] is None
@@ -164,6 +171,28 @@ async def test_endpoint_probe_passes_port_user_and_identity(
     assert options == ["-p", "2222", "-l", "alice", "-i", f"{tmp_path}/.ssh/id_ed25519"]
     # The SSH machine driver's read-only probe, run the same way.
     assert shlex.split(command) == ["python3", "-I", "-c", ssh_host._PROBE]
+
+
+@pytest.mark.parametrize(("login", "options"), [("alice", ["-l", "alice"]), ("", [])])
+async def test_a_machine_of_a_connection_is_probed_as_its_login(
+    monkeypatch: pytest.MonkeyPatch, login: str, options: list[str]
+) -> None:
+    recorder = RecordingSSH(probe_output())
+    monkeypatch.setattr(ssh, "run", recorder)
+    await hardware.probe_instance(
+        {"host": "gpu.example.org", "existing_alias": True, "username": "bob", "login": login}
+    )
+    assert recorder.calls[0][2] == options
+
+
+async def test_a_probe_without_a_user_name_leaves_it_to_your_ssh_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = RecordingSSH(probe_output())
+    monkeypatch.setattr(ssh, "run", recorder)
+    await hardware.probe_instance({"host": "192.0.2.10", "port": 22, "username": ""})
+    [(_, _, options)] = recorder.calls
+    assert options == ["-p", "22"]
 
 
 async def test_existing_alias_probe_uses_alias_without_port_or_user(

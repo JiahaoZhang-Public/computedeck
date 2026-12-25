@@ -2,7 +2,7 @@ import { test, expect, ready, deferred } from './fixtures';
 
 const script = (name: string) => new RegExp(`/assets/${name}-[^/]+\\.js$`);
 
-test('Overview loads only its active locale and defers routes, forms and gallery CSS', async ({
+test('Overview loads only its active locale and defers routes, forms and the gallery', async ({
   page,
   locale,
 }) => {
@@ -31,7 +31,6 @@ test('Overview loads only its active locale and defers routes, forms and gallery
       `${name} must stay lazy`,
     ).toBe(false);
   }
-  expect(assets.some((url) => /\/Gallery-[^/]+\.css$/.test(url))).toBe(false);
   expect(
     await page.evaluate(() => ({
       api: window.ComputeDeck?.api,
@@ -53,7 +52,6 @@ test('Overview loads only its active locale and defers routes, forms and gallery
   await ready(page);
   await expect(page.locator('[data-token]')).toHaveCount(21);
   expect(assets.some((url) => script('Gallery').test(url))).toBe(true);
-  expect(assets.some((url) => /\/Gallery-[^/]+\.css$/.test(url))).toBe(true);
 });
 
 test('startup keeps the loaded language if storage changes during the request', async ({
@@ -72,7 +70,7 @@ test('startup keeps the loaded language if storage changes during the request', 
     await page.goto('/?demo=true#/overview', { waitUntil: 'domcontentloaded' });
     await arrived.promise;
     const status = page.getByRole('status');
-    await expect(status).toHaveText(language === 'en' ? 'Loading…' : '正在载入…');
+    await expect(status).toHaveText(language === 'en' ? 'Loading…' : '正在加载…');
     expect((await status.boundingBox())!.x).toBeGreaterThanOrEqual(16);
     await page.evaluate(
       (next) => localStorage.setItem('computedeck.locale', next),
@@ -137,7 +135,7 @@ test('a delayed lazy route keeps the frame usable and cannot replace a newer rou
     await expect(page.locator('main.page-overview')).toBeVisible();
     await page.goForward();
     await ready(page);
-    await expect(page.locator('main.page-plan input[type="number"]').first()).toHaveValue('4');
+    await expect(page.locator('main.page-plan .plan-form input').first()).toHaveValue('4');
   } finally {
     release.resolve();
   }
@@ -157,7 +155,7 @@ test('a failed lazy route offers reload and leaves navigation working', async ({
     location.hash = '#/jobs?state=pending';
   });
   await ready(page);
-  await expect(page.locator('main.page-jobs .jobs-table')).toBeVisible();
+  await expect(page.locator('main.page-jobs .job-rows')).toBeVisible();
   await page.goBack();
   await ready(page);
   await page.unroute(script('Plan'));
@@ -166,7 +164,7 @@ test('a failed lazy route offers reload and leaves navigation working', async ({
     .getByRole('button', { name: locale === 'zh-CN' ? '重试' : 'Retry', exact: true })
     .click();
   await ready(page);
-  await expect(page.locator('main.page-plan input[type="number"]').first()).toHaveValue('4');
+  await expect(page.locator('main.page-plan .plan-form input').first()).toHaveValue('4');
 });
 
 test('language switching waits for the inactive dictionary and keeps the current URL', async ({
@@ -215,10 +213,7 @@ test('a failed form uses only its title as the dialog name', async ({ page, loca
   await page.route(script('forms'), (route) => route.fulfill({ status: 503, body: 'Unavailable' }));
   await page.goto('/#/sources');
   await ready(page);
-  const add = page.locator('.topbar').getByRole('button', {
-    name: locale === 'zh-CN' ? '添加来源' : 'Add source',
-    exact: true,
-  });
+  const add = page.locator('.first-start .button.primary');
   await add.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toHaveAccessibleName(
@@ -249,14 +244,12 @@ test('a cold form keeps its focus shell and can close before the chunk arrives',
   try {
     await page.goto('/#/sources');
     await ready(page);
-    const add = page
-      .locator('.topbar')
-      .getByRole('button', { name: locale === 'zh-CN' ? '添加来源' : 'Add source', exact: true });
+    const add = page.locator('.first-start .button.primary');
     await add.click();
     await arrived.promise;
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('[aria-busy="true"]')).toBeVisible();
-    await expect(dialog).toHaveAccessibleName(locale === 'zh-CN' ? '正在载入…' : 'Loading…');
+    await expect(dialog).toHaveAccessibleName(locale === 'zh-CN' ? '正在加载…' : 'Loading…');
     expect(await dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
@@ -268,7 +261,7 @@ test('a cold form keeps its focus shell and can close before the chunk arrives',
     await add.click();
     await expect(
       dialog.getByRole('heading', {
-        name: locale === 'zh-CN' ? '添加来源' : 'Add source',
+        name: locale === 'zh-CN' ? '添加集群' : 'Add cluster',
         exact: true,
       }),
     ).toBeVisible();
@@ -295,15 +288,7 @@ for (const form of ['source', 'instance'] as const) {
     try {
       await page.goto(form === 'source' ? '/#/sources' : '/#/cloud');
       await ready(page);
-      const name =
-        form === 'source'
-          ? locale === 'zh-CN'
-            ? '添加来源'
-            : 'Add source'
-          : locale === 'zh-CN'
-            ? '添加实例'
-            : 'Add instance';
-      const add = page.locator('.topbar').getByRole('button', { name, exact: true });
+      const add = page.locator('.first-start .button.primary');
       await add.click();
       await arrived.promise;
       const dialog = page.getByRole('dialog');
@@ -315,8 +300,11 @@ for (const form of ['source', 'instance'] as const) {
       await expect(close).toBeFocused();
       release.resolve();
       if (form === 'source') {
-        // Add source first asks for a type; the details step owns the autoFocus field.
-        await dialog.getByRole('button', { name: /Slurm/ }).click();
+        // Add connection first asks for a type; the details step owns the autoFocus field.
+        const slurm = dialog.getByRole('button', { name: /Slurm/ });
+        await expect(slurm).toBeVisible();
+        await dialog.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+        await slurm.evaluate((element: HTMLElement) => element.click());
       }
       const field = dialog.getByLabel(
         form === 'source'
@@ -329,6 +317,8 @@ for (const form of ['source', 'instance'] as const) {
         { exact: true },
       );
       await expect(field).toBeFocused();
+      // However far the list of types was scrolled, the form starts at its top, label in sight.
+      expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
       await page.keyboard.press('Tab');
       expect(await dialog.evaluate((element) => element.contains(document.activeElement))).toBe(
         true,

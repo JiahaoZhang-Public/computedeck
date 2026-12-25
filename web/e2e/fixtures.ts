@@ -8,6 +8,19 @@ export function deferred() {
   return { promise, resolve };
 }
 
+/**
+ * A size given at the default text size, as computed here: touch screens scale all text up. The
+ * browser says it itself, as each writes the decimals its own way.
+ */
+export const textSize = (page: Page, px: number) =>
+  page.evaluate((size) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.fontSize = `${size / 16}rem`;
+    const computed = getComputedStyle(probe).fontSize;
+    probe.remove();
+    return computed;
+  }, px);
+
 export const wcagTags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 const configuredDemoNow = process.env.COMPUTEDECK_DEMO_NOW;
@@ -132,19 +145,19 @@ export const test = base.extend<{ freshPage: Page }>({
 });
 export { expect };
 
-// Only explicitly marked static samples inside the gallery are exempt from readiness.
-export const busyRegions =
-  '[aria-busy="true"]:not(main.page-__gallery .gallery [data-static-sample] *)';
 export async function ready(page: Page) {
   await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false');
   // Page-specific reads (history, events, tool settings) start after the dashboard.
   await page.waitForLoadState('networkidle');
-  await expect(
-    page.locator('[data-static-sample]:not(main.page-__gallery .gallery *)'),
-  ).toHaveCount(0);
-  await expect(page.locator(busyRegions)).toHaveCount(0);
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   await expect(page.locator('main')).not.toBeEmpty();
+}
+
+/** Opens the menu beside the job list's search and chooses from it. */
+export async function jobsMenu(page: Page, name: string) {
+  await page.locator('.jobs-find button[aria-haspopup]').click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
 }
 
 export async function fontGuard(page: Page, locale = 'en') {
@@ -168,10 +181,11 @@ export async function fontGuard(page: Page, locale = 'en') {
     });
     const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId });
     const used = fonts.filter((font) => font.glyphCount > 0).map((font) => font.familyName);
+    // A Mac set to Chinese gives PingFang SC by its Chinese name.
     const expected =
       process.platform === 'linux'
         ? /Noto Sans CJK SC/
-        : /PingFang SC|Hiragino Sans GB|Microsoft YaHei|Noto Sans CJK SC/;
+        : /PingFang SC|[苹蘋]方-[简簡]|Hiragino Sans GB|Microsoft YaHei|Noto Sans CJK SC/;
     expect(used.length, 'No CJK glyphs rendered').toBeGreaterThan(0);
     expect(
       used.every((font) => expected.test(font)),

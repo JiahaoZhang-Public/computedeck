@@ -8,10 +8,12 @@ import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CopyContext } from './copy';
+import { dateTime } from './format';
 import { computeHealth } from './health';
 import { HealthPanel } from './HealthPanel';
 import { hasKey, setLocale, t } from './i18n';
-import { NEXT_STEPS, sourceFailure } from './sourceHelp';
+import { groupsOf } from './groups';
+import { causeText, connectionName, NEXT_STEPS, removalMore, sourceFailure } from './sourceHelp';
 import { SourceDiagnosis } from './SourceDiagnosis';
 import { serverDemo } from './test-server';
 import type { CollectionNode, Source } from './types';
@@ -111,19 +113,46 @@ describe.each(['en', 'zh-CN'] as const)('next steps in %s', (locale) => {
   beforeEach(() => setLocale(locale));
   afterEach(() => setLocale('en'));
 
-  it('offers the login to repeat in a terminal, by the route the collector takes', () => {
-    const error = { code: 'ssh_failed', detail: 'Permission denied (publickey).' };
-    expect(failed(error)).toEqual({
+  it('gives a refused key to the other side, by the route the collector takes', () => {
+    const detail = 'Permission denied (publickey,password).';
+    const error = { code: 'ssh_failed', detail };
+    const unknown = { last_success: null };
+    expect(failed(error, unknown)).toEqual({
       line: t('msg.ssh_failed'),
-      detail: 'Permission denied (publickey).',
-      step: { text: t('help.ssh'), command: 'ssh cluster-c' },
+      detail,
+      step: { text: t('help.copyKey'), command: 'ssh-copy-id alice@cluster-c' },
     });
-    const routed = { node: 'example:lab-gateway' };
+    const routed = { ...unknown, node: 'example:lab-gateway' };
     expect(failed(error, routed, [node('jump')])?.step?.command).toBe(
-      'ssh -J lab-gateway cluster-c',
+      'ssh-copy-id -o ProxyJump=lab-gateway alice@cluster-c',
     );
     expect(failed(error, routed, [node('collect')])?.step?.command).toBe(
-      'ssh -t lab-gateway ssh cluster-c',
+      'ssh -t lab-gateway ssh-copy-id alice@cluster-c',
+    );
+  });
+
+  it('knows a server that takes only keys, and a key that worked before', () => {
+    const error = { code: 'ssh_failed', detail: 'Permission denied (publickey,gssapi-with-mic).' };
+    // ssh-copy-id would be refused as well: there is no password to come in with.
+    expect(failed(error, { last_success: null })?.step).toEqual({
+      text: t('help.sendKey'),
+      command: 'cat ~/.ssh/*.pub',
+    });
+    expect(failed(error, { last_success: '2026-01-15T12:00:00Z' })?.step).toEqual({
+      text: t('help.keyStopped'),
+      command: 'ssh alice@cluster-c',
+    });
+  });
+
+  it('offers the login to repeat in a terminal, by the route the collector takes', () => {
+    const error = { code: 'ssh_host_key' };
+    expect(failed(error)?.step).toEqual({ text: t('help.ssh'), command: 'ssh alice@cluster-c' });
+    const routed = { node: 'example:lab-gateway' };
+    expect(failed(error, routed, [node('jump')])?.step?.command).toBe(
+      'ssh -J lab-gateway alice@cluster-c',
+    );
+    expect(failed(error, routed, [node('collect')])?.step?.command).toBe(
+      'ssh -t lab-gateway ssh alice@cluster-c',
     );
     // A route that is not known here, or an alias that is not one word: no command to get wrong.
     expect(failed(error, routed)?.step).toBeNull();
@@ -156,6 +185,19 @@ describe.each(['en', 'zh-CN'] as const)('next steps in %s', (locale) => {
     });
     // A plugin's scheme: only its tool knows where the key lives.
     expect(unreadable('vault:team/example')).toBeNull();
+  });
+
+  it('says of a key ComputeDeck keeps itself to replace it, with no name of its own', () => {
+    const credential = 'keychain:computedeck/runpod-1a2b3c';
+    const replace = { text: t('help.replaceKey'), link: 'edit' };
+    const unreadable = failed(
+      { code: 'credential_unavailable', reference: credential },
+      { credential },
+    );
+    expect(unreadable?.line).toBe(t('msg.secret_lost'));
+    expect(unreadable?.step).toEqual(replace);
+    expect(failed({ code: 'credential_malformed' }, { credential })?.step).toEqual(replace);
+    expect(failed({ code: 'http_status', status: 401 }, { credential })?.step).toEqual(replace);
   });
 
   it('reads an HTTP status as a refused key, a rate limit or an outage', () => {
@@ -210,7 +252,7 @@ describe.each(['en', 'zh-CN'] as const)('next steps in %s', (locale) => {
     }
     expect(failed({ code: 'example_plugin_fault', detail: 'remote text' })).toEqual({
       line: '',
-      detail: 'example_plugin_fault: remote text',
+      detail: t('msg.detail', { text: 'example_plugin_fault', detail: 'remote text' }),
       step: null,
     });
     expect(failed('legacy text')).toEqual({ line: '', detail: 'legacy text', step: null });
@@ -246,60 +288,44 @@ describe('a failing source on the page', () => {
   });
 
   it.each(['en', 'zh-CN'] as const)(
-    'leads a health row with the error and one next step in %s',
+    'names each connection that is out of date with its cause, and links to it, in %s',
     async (locale) => {
       setLocale(locale);
       const data = serverDemo();
-      const configure = vi.fn();
-      const refresh = vi.fn(async () => {});
       data.sources = [
         { ...source, error: { code: 'ssh_failed', detail: 'Permission denied (publickey).' } },
-        { ...source, id: 'example:b', error: { code: 'http_status', status: 429 } },
-        { ...source, id: 'example:c', error: { code: 'credential_required' } },
-        { ...source, id: 'example:d', error: { code: 'example_plugin_fault' } },
+        {
+          ...source,
+          id: 'example:b',
+          username: 'bob',
+          error: { code: 'http_status', status: 429 },
+        },
       ];
       await show(
         <HealthPanel
           state={computeHealth(data, null, null, false, false)}
           data={data}
           busy={false}
-          refresh={refresh}
+          refresh={async () => {}}
           close={vi.fn()}
-          configure={configure}
         />,
       );
-      const [ssh, limited, unset, unknown] = [...document.querySelectorAll('.health-row')];
-      // The translated line is the disclosure itself; only the remote's words are folded.
-      expect(ssh.querySelector('summary')!.textContent).toBe(t('msg.ssh_failed'));
-      expect(ssh.querySelector('details p')!.textContent).toBe('Permission denied (publickey).');
-      expect(ssh.querySelector('details')!.open).toBe(false);
-      expect(ssh.children[1].tagName).toBe('DETAILS');
-      expect(ssh.children[2].textContent).toContain(t('help.ssh'));
-      expect(ssh.querySelector('.copyable code')!.textContent).toBe('ssh cluster-c');
-      await act(async () => ssh.querySelector<HTMLButtonElement>('.copyable button')!.click());
-      expect(copy).toHaveBeenCalledWith('ssh cluster-c', { kind: 'command' });
-      // Nothing to fold when the service sent no remote text.
-      expect(limited.querySelector('details')).toBeNull();
-      expect(limited.children[1].textContent).toBe(t('msg.http_status', { status: 429 }));
-      expect(limited.children[2].textContent).toBe(t('help.rateLimited'));
-      // A fix on another surface is a link to it.
-      const edit = [...unset.querySelectorAll('button')].find(
-        (button) => button.textContent === t('common.configure'),
-      )!;
-      await act(async () => edit.click());
-      expect(configure).toHaveBeenCalledWith(data.sources[2]);
-      // An unknown code keeps the fold and gets no advice; every row keeps Retry.
-      expect(unknown.querySelector('summary')!.textContent).toBe(t('health.details'));
-      expect(unknown.querySelector('.copyable, a')).toBeNull();
-      for (const row of [ssh, limited, unset, unknown]) {
-        expect(row.querySelectorAll('.lead').length).toBeLessThanOrEqual(2);
-        expect([...row.querySelectorAll('button')].at(-1)!.textContent).toBe(t('common.retry'));
-      }
+      const links = [...document.querySelectorAll('.health-panel li a')];
+      expect(links.map((link) => link.getAttribute('href'))).toEqual(
+        data.sources.map((item) => `#/sources?source=${encodeURIComponent(item.id)}`),
+      );
+      const groups = groupsOf(data);
+      expect(links.map((link) => link.textContent)).toEqual(
+        data.sources.map((item) => causeText(item, connectionName(item, groups))),
+      );
+      expect(links[0].textContent).not.toBe(t('msg.ssh_failed'));
+      // What to do about it is on the connection's own panel, and is not said twice.
+      expect(document.querySelector('.health-panel code, .health-panel details')).toBeNull();
     },
   );
 
   it.each(['en', 'zh-CN'] as const)(
-    'replaces the general hint in the source details with the next step in %s',
+    'answers with the cause, then what the remote said and one next step, in %s',
     async (locale) => {
       setLocale(locale);
       const configure = vi.fn();
@@ -307,20 +333,69 @@ describe('a failing source on the page', () => {
         <SourceDiagnosis source={{ ...source, error }} demo drivers={[]} configure={configure} />
       );
       await show(view({ code: 'ssh_failed', detail: 'Permission denied (publickey).' }));
-      const callout = () => host.querySelector('.callout.red')!;
-      expect(callout().children).toHaveLength(2);
-      expect(callout().querySelector('.lead')!.textContent).toBe(
-        `${t('msg.ssh_failed')}: Permission denied (publickey).`,
+      const next = () => host.querySelector('.connection-next')!;
+      // The heading says whose login it is; the answer under it names the cluster alone.
+      expect(host.querySelector('#modal-title')!.textContent).toBe(
+        `${source.name} · ${source.username}`,
       );
-      expect(callout().children[1].textContent).toContain(t('help.ssh'));
-      expect(callout().querySelector('code')!.textContent).toBe('ssh cluster-c');
+      expect(host.querySelector('.connection-answer .figure')!.textContent).toBe(
+        t('source.cause.key', { name: source.name }),
+      );
+      expect(next().children[0].textContent).toBe('Permission denied (publickey).');
+      expect(next().children[1].textContent).toContain(t('help.keyStopped'));
+      expect(next().querySelector('code')!.textContent).toBe('ssh alice@cluster-c');
+      await act(async () => next().querySelector<HTMLButtonElement>('.command button')!.click());
+      expect(copy).toHaveBeenCalledWith('ssh alice@cluster-c', { kind: 'command' });
       expect(host.textContent).not.toContain(t('sources.errorNext'));
+      // The note for someone else speaks to them: what the panel tells the reader to do is not in it.
+      const ask = () =>
+        [...host.querySelectorAll('button')].find(
+          (button) => button.textContent === t('connection.askSomeone'),
+        )!;
+      await act(async () => ask().click());
+      expect(copy).toHaveBeenLastCalledWith(
+        [
+          t('ask.unread', { name: `${source.name} · ${source.username} (cluster-c)` }),
+          t('ask.error', { error: 'Permission denied (publickey).' }),
+          t('ask.read', { time: dateTime(source.last_success) }),
+          t('ask.command', { command: 'ssh alice@cluster-c' }),
+          t('ask.key'),
+        ].join('\n'),
+      );
+      // A cause without words of its own keeps the service's line, and may open the form.
       await show(view({ code: 'credential_required' }));
-      await act(async () => callout().querySelector<HTMLButtonElement>('button.link')!.click());
+      expect(next().textContent).toContain(t('msg.credential_required'));
+      await act(async () => next().querySelector<HTMLButtonElement>('button.link')!.click());
       expect(configure).toHaveBeenCalledOnce();
       // No decision for this failure: Test connection is still the way to find out.
       await show(view({ code: 'unexpected_output', command: 'squeue' }));
-      expect(callout().children[1].textContent).toBe(t('sources.errorNext'));
+      expect(next().textContent).toContain(t('sources.errorNext'));
     },
   );
+});
+
+it('says of each kind of connection what removing it leaves, the stored key included', () => {
+  const of = (patch: Partial<Source>, others: Source[] = [], nodes: CollectionNode[] = []) => {
+    const source = { id: 'one', kind: 'cloud', driver: 'runpod', credential: '', ...patch };
+    return removalMore(source as Source, [source as Source, ...others], nodes, () => {});
+  };
+  expect(of({ kind: 'cluster', driver: 'slurm' }).detail).toBe(t('source.deleteDetail'));
+  expect(of({ driver: 'ssh' }).detail).toBe(t('source.deleteDetail.machine'));
+  expect(of({ credential: 'env:RUNPOD_API_KEY' })).toEqual({
+    detail: t('source.deleteDetail.account'),
+  });
+  // A key that stays is named, so that it can be found in the keychain.
+  const credential = 'keychain:computedeck/runpod-1a2b3c';
+  const named = t('source.deleteDetail.key', { service: 'computedeck', account: 'runpod-1a2b3c' });
+  expect(named).toContain('runpod-1a2b3c');
+  expect(of({ credential })).toMatchObject({
+    detail: named,
+    option: { label: t('source.deleteKey') },
+  });
+  // Not offered for a key someone else stored, another connection uses or another machine keeps.
+  expect(of({ credential: 'keychain:other-app/alice' }).option).toBeUndefined();
+  expect(of({ credential }, [{ id: 'two', credential } as Source]).option).toBeUndefined();
+  const route = node('collect');
+  expect(of({ credential, node: route.id }, [], [route]).option).toBeUndefined();
+  expect(of({ credential, node: route.id }, [], [node('jump')]).option).toBeDefined();
 });

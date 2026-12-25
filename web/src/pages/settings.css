@@ -1,0 +1,102 @@
+/* Settings: a card a topic. Where there is room its name stands beside its rows, which stay
+   narrow enough for the eye to follow from a label to its control. */
+.settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container-type: inline-size;
+}
+@container (min-width: 56rem) {
+  .settings > .panel {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr);
+    column-gap: 32px;
+  }
+  .settings > .panel > :not(.panel-header) {
+    grid-column: 2;
+  }
+  .settings > .panel > .panel-header {
+    grid-row: 1 / span 9;
+    flex-direction: column;
+    align-items: start;
+  }
+  /* The first line beside a card's name stands on the name's own line. */
+  .settings > .panel > .panel-header,
+  .settings > .panel > .panel-header + * {
+    align-self: first baseline;
+  }
+}
+.setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  min-height: var(--row-h);
+  padding-block: 6px;
+}
+.setting-row + .setting-row {
+  border-top: 1px solid var(--border-muted);
+}
+.setting-row > :first-child {
+  flex: 1 1 6rem;
+}
+.setting-row > small {
+  flex-basis: 100%;
+  color: var(--fg-muted);
+  font: var(--type-meta);
+}
+.setting-row > .command {
+  flex: 1 1 100%;
+}
+/* A tall control stands beside both lines rather than push them apart. */
+@container (min-width: 30rem) {
+  .setting-row:has(> small) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: center;
+    row-gap: 0;
+  }
+  .setting-row > small {
+    grid-area: 2 / 1;
+  }
+  .setting-row > small ~ *,
+  .setting-row > :nth-child(2):not(small) {
+    grid-area: 1 / 2 / span 2;
+  }
+  .setting-row > small ~ .command {
+    grid-area: 3 / 1 / auto / 3;
+    margin-top: 6px;
+  }
+}
+/* The unit stands in the box, so that the boxes end where the other controls do. */
+.setting-number {
+  display: grid;
+  align-items: center;
+}
+.setting-number > * {
+  grid-area: 1 / 1;
+}
+.setting-number span {
+  margin-inline: auto 12px;
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+.help-links {
+  column-gap: 16px;
+}
+.setting-number input {
+  width: 6.5em;
+  padding-inline-end: 3.25em;
+  text-align: end;
+}
+.settings .kv {
+  margin-bottom: 12px;
+}
+.settings .kv dd {
+  margin-left: auto;
+}
+.settings dd code {
+  display: block;
+  text-align: start;
+}

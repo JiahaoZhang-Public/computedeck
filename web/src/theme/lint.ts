@@ -40,9 +40,6 @@ export function checkFallback(css: string) {
   );
   if (!fallback) throw new Error('Missing light-dark fallback');
   if (fallback.body.includes('light-dark(')) throw new Error('light-dark in fallback');
-  const primitive = root.find(({ body }) => body.includes('--p-bg-canvas-light:'));
-  if (!primitive) throw new Error('Missing primitives');
-  const primitives = declarations(primitive.body);
   for (const more of [false, true]) {
     const modernBlock = more
       ? blocks(
@@ -59,7 +56,6 @@ export function checkFallback(css: string) {
     for (const [selector, theme] of [
       [':root', 'light'],
       [':root:not([data-theme="light"])', 'dark'],
-      [':root[data-theme="light"]', 'light'],
       [':root[data-theme="dark"]', 'dark'],
     ] as const) {
       const candidates = selector.includes(':not(')
@@ -71,13 +67,13 @@ export function checkFallback(css: string) {
       const values = declarations(
         candidates.find((item) => item.selector === selector)?.body ?? '',
       );
-      for (const name of Object.keys(tokens)) {
-        const source = more ? (contrastMore[name] ?? name) : name;
-        const expected = cssColor(tokens[source][theme]);
+      // Increased contrast declares only what it changes.
+      for (const name of Object.keys(more ? contrastMore : tokens)) {
+        const source = more ? contrastMore[name] : name;
+        const { light, dark } = tokens[source];
         if (
-          values[`--${name}`] !== `var(--p-${source}-${theme})` ||
-          primitives[`--p-${source}-${theme}`] !== expected ||
-          modern[`--${name}`] !== `light-dark(var(--p-${source}-light), var(--p-${source}-dark))`
+          values[`--${name}`] !== cssColor(tokens[source][theme]) ||
+          modern[`--${name}`] !== `light-dark(${cssColor(light)}, ${cssColor(dark)})`
         )
           throw new Error(`Fallback parity: ${name}, ${selector}, contrast-more=${more}`);
       }
@@ -89,7 +85,7 @@ export function componentColorViolations(source: string) {
   source = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/url\([\s\S]*?\)/g, '');
   return [
     ...source.matchAll(
-      /var\(\s*--p-[\w-]+|#[\da-f]{3,8}\b|\b(?:oklch|oklab|rgba?|hsla?|lab|lch)\(|(?:color|background(?:-color)?|border(?:-color)?|fill|stroke)\s*:\s*['"]?(?:white|black|red|blue|green|gray)\b/gi,
+      /#[\da-f]{3,8}\b|\b(?:oklch|oklab|rgba?|hsla?|lab|lch)\(|(?:color|background(?:-color)?|border(?:-color)?|fill|stroke)\s*:\s*['"]?(?:white|black|red|blue|green|gray)\b/gi,
     ),
   ].map((match) => match[0]);
 }

@@ -15,19 +15,16 @@ const out = path.resolve(args[1] ?? '../docs/assets/screens');
 const desktop = { width: 1440, height: 900 };
 const phone = { width: 390, height: 844 };
 const plan = '#/plan?gpus=4&model=H100&hours=24';
+const failed = '#/jobs?array=example:cluster-b:48200';
 
-/** Open the first queued job whose reason is a per-user limit: the README's example. */
-async function openQueuedJob(page) {
-  const row = page.locator('[data-detail-key="job"]', { hasText: 'llm-sft / ablation' }).first();
-  await row.click();
-  await page.locator('[role="dialog"], .drawer').first().waitFor();
+/** A failed job, its panel led by the error once the log is read: the README's example. */
+async function failedJob(page) {
+  await page.locator('.drawer .job-log mark').first().waitFor();
 }
 
 /** Routes follow the sources table: bring the panel to the top of the view. */
 async function showRoutes(page) {
-  await page
-    .locator('.routes-panel')
-    .evaluate((panel) => panel.scrollIntoView({ block: 'center' }));
+  await page.locator('.routes').evaluate((panel) => panel.scrollIntoView({ block: 'center' }));
 }
 
 const readme = [
@@ -39,7 +36,12 @@ const readme = [
     prepare: showRoutes,
   },
   { name: 'where-to-run', hash: plan, viewport: desktop },
-  { name: 'job-detail', hash: '#/jobs', viewport: desktop, prepare: openQueuedJob },
+  {
+    name: 'job-detail',
+    hash: failed,
+    viewport: desktop,
+    prepare: failedJob,
+  },
   { name: 'phone-overview', hash: '#/overview', viewport: phone, scale: 3 },
 ];
 const pages = [
@@ -53,6 +55,7 @@ const pages = [
   'sources',
   'toolbox',
   'settings',
+  'help',
 ];
 const all = [
   ...pages.flatMap((name) => [
@@ -60,15 +63,15 @@ const all = [
     { name: `${name}-dark`, hash: `#/${name}`, viewport: desktop, dark: true, full: true },
     { name: `${name}-phone`, hash: `#/${name}`, viewport: phone, full: true },
   ]),
-  { name: 'job-detail-light', hash: '#/jobs', viewport: desktop, prepare: openQueuedJob },
+  { name: 'job-detail-light', hash: failed, viewport: desktop, prepare: failedJob },
   {
     name: 'job-detail-dark',
-    hash: '#/jobs',
+    hash: failed,
     viewport: desktop,
     dark: true,
-    prepare: openQueuedJob,
+    prepare: failedJob,
   },
-  { name: 'job-detail-phone', hash: '#/jobs', viewport: phone, prepare: openQueuedJob },
+  { name: 'job-detail-phone', hash: failed, viewport: phone, prepare: failedJob },
   { name: 'plan-request-light', hash: plan, viewport: desktop, full: true },
   { name: 'first-run-light', hash: '#/overview', viewport: desktop, live: true },
   { name: 'add-source-light', hash: '#/sources?add=source', viewport: desktop, live: true },
@@ -84,6 +87,9 @@ const browser = await chromium
 for (const shot of review ? all : readme) {
   const context = await browser.newContext({
     viewport: shot.viewport,
+    // A phone is held: touch brings its larger text and controls.
+    hasTouch: shot.viewport === phone,
+    isMobile: shot.viewport === phone,
     deviceScaleFactor: shot.scale ?? 2,
     colorScheme: shot.dark ? 'dark' : 'light',
     locale: 'en-US',

@@ -2,11 +2,7 @@ import { useEffect, useRef } from 'react';
 import { readOnlyView } from './routes';
 
 /** Poll immediately and on return to the page, pausing while the page is hidden. */
-export function useVisibleInterval(
-  callback: () => void | Promise<void>,
-  ms: number,
-  refreshKey?: string,
-) {
+export function useVisibleInterval(callback: () => unknown, ms: number, refreshKey?: string) {
   const lastReturn = useRef(-Infinity);
   useEffect(() => {
     const tick = () => {

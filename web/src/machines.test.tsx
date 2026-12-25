@@ -3,16 +3,19 @@ import { execFileSync } from 'node:child_process';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { freeGpuIndexes } from './domain';
 import { groupsOf } from './groups';
-import { setLocale, t } from './i18n';
+import { listText, setLocale, t } from './i18n';
+import { allMachines, freeOnMachines } from './machines';
 import { gpuModels, lowUseInstances, machineOptions, machineSamples } from './plan';
 import { PlanPage } from './pages/Plan';
 import { InstanceDetail } from './pages/Details';
-import { UnmeasuredLinks } from './pages/UnmeasuredLinks';
+import { PartialNote } from './pages/PartialNote';
+import { notCounted } from './notCounted';
 import type { Ctx } from './pages/shared';
 import type { GpuRow } from './types';
+import { stateName } from './standing';
 import { serverDemo } from './test-server';
 
 const request = { gpus: 2, gpuType: '', hours: null };
@@ -62,7 +65,7 @@ describe('SSH machine planning', () => {
       free: 1,
       total: 4,
       unknown: 1,
-      command: `ssh -t 'lab-server' 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0; exec "\${SHELL:-sh}" -l'`,
+      command: `ssh -t lab-server 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0; exec "\${SHELL:-sh}" -l'`,
     });
     item.gpus![0].in_use = undefined;
     expect(freeGpuIndexes(item, '')).toEqual([]);
@@ -70,6 +73,10 @@ describe('SSH machine planning', () => {
   });
   it('passes GPU settings and shell expansion to SSH as one remote command', () => {
     const { data, item } = fixture();
+    // By the short name of its model too, as in an address someone typed.
+    item.gpus![0].name = 'NVIDIA L4';
+    for (const gpuType of ['L4', 'NVIDIA L4', 'nvidia l4'])
+      expect(machineOptions(data, { ...request, gpuType })[0].free, gpuType).toBe(1);
     item.gpus = [{ ...item.gpus![0], index: 3 }];
     const command = machineOptions(data, request)[0].command!;
     expect(command).not.toContain('\n');
@@ -160,7 +167,7 @@ describe('SSH machine planning', () => {
         ),
       ).toEqual([]);
       const view = parse(renderToStaticMarkup(<PlanPage ctx={context(data)} />));
-      expect(view.querySelector('.machine-options')).toBeNull();
+      expect(view.querySelector('.plan-place')).toBeNull();
       expect(
         [...view.querySelectorAll('select option')].map((option) => option.textContent),
       ).not.toContain('NVIDIA L4');
@@ -177,7 +184,7 @@ describe('SSH machine planning', () => {
     ] as const) {
       expect(machineOptions(data, { ...request, gpus })[0]).toMatchObject({
         free: 3,
-        command: `ssh -t 'lab-server' 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${indexes}; exec "\${SHELL:-sh}" -l'`,
+        command: `ssh -t lab-server 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${indexes}; exec "\${SHELL:-sh}" -l'`,
       });
     }
   });
@@ -237,47 +244,124 @@ describe('SSH machine planning', () => {
 });
 
 describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
-  it('hides nonmatching machines with one count note and preserves unknown models', async () => {
+  it('names each machine and why it takes no job where none can', () => {
+    setLocale(locale);
+    const { data, source, item } = fixture();
+    const page = () => parse(renderToStaticMarkup(<PlanPage ctx={context(data)} />));
+    // A check that failed leaves no machine to offer, and nothing to type a request into. What
+    // its GPUs do is not known: it is not said that they are taken.
+    item.ssh_status = 'error';
+    item.state = 'unknown';
+    source.status = 'error';
+    expect(page().querySelector('h2')!.textContent).toBe(t('plan.row.freeUnknown'));
+    expect(page().querySelector('.item')!.textContent).toContain(item.name);
+    expect(page().querySelector('.item-what')!.textContent).toBe(stateName('failing'));
+    expect(page().querySelector('input')).toBeNull();
+    expect(page().querySelector('a.button')!.getAttribute('href')).toBe('#/cloud');
+  });
+
+  it('offers the free GPUs of a machine entered by hand, with the command that gets there', () => {
+    setLocale(locale);
+    const { data, item } = fixture();
+    data.sources = [];
+    const own = {
+      ...item,
+      source_id: 'manual',
+      manual: true,
+      existing_alias: false,
+      host: '192.0.2.20',
+      port: 22,
+      username: '',
+      identity_file: '~/.ssh/lab key',
+    };
+    data.instances = [own];
+    const page = () => parse(renderToStaticMarkup(<PlanPage ctx={context(data)} />));
+    expect(page().querySelector('.plan-answer h2')!.textContent).toBe(
+      t('plan.head.machine', { place: item.name }),
+    );
+    expect(machineOptions(data, request)[0].command).toBe(
+      `ssh -t -i ~/'.ssh/lab key' -p 22 -- 192.0.2.20 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0; exec "\${SHELL:-sh}" -l'`,
+    );
+    expect(freeOnMachines(data, allMachines(data))).toMatchObject({ free: 1, offered: true });
+    // Read before ComputeDeck kept each GPU's reading: nothing is claimed to be free.
+    own.gpus = undefined;
+    own.gpus_observed_at = undefined;
+    expect(freeOnMachines(data, allMachines(data))).toMatchObject({ free: 0, known: false });
+    expect(page().querySelector('.plan-answer')).toBeNull();
+    // Just added: that it takes no job is not known either.
+    Object.assign(own, {
+      state: 'unknown',
+      ssh_status: 'unverified',
+      monitoring: true,
+      observed_at: null,
+      last_probe_attempt: null,
+    });
+    expect(page().querySelector('h2')!.textContent).toBe(t('plan.none.unread'));
+  });
+
+  it('says how many GPUs a machine has free where that is fewer than asked for', async () => {
+    setLocale(locale);
+    const { data, item } = fixture();
+    window.history.replaceState(null, '', '#/plan?gpus=2');
+    const view = document.createElement('div');
+    const root = createRoot(view);
+    onTestFinished(() => act(async () => root.unmount()));
+    item.gpus = item.gpus!.map((gpu, index) => ({ ...gpu, in_use: index > 0 }));
+    await act(async () => root.render(<PlanPage ctx={context(data)} />));
+    const amount = t('plan.amount', { count: 1, model: 'L4' });
+    expect(view.querySelector('.plan-answer')!.textContent).toContain(
+      t('plan.at', { place: item.name, why: t('plan.row.free', { amount }) }),
+    );
+  });
+
+  it('names a running machine of yours that has no price, and not one that costs nothing', () => {
+    setLocale(locale);
+    const { data, item } = fixture();
+    const own = { ...item, source_id: 'manual', manual: true, state: 'running' };
+    const machines = [
+      { ...own, id: 'a', name: 'lab-box', hourly_cost: null },
+      { ...own, id: 'b', name: 'free-box', hourly_cost: 0 },
+      { ...own, id: 'c', name: 'off-box', hourly_cost: null, state: 'stopped' },
+    ];
+    expect(notCounted(data, machines)).toBe(t('usage.notCounted', { names: 'lab-box' }));
+    // Whether one that was never read runs is not known: it may cost something too.
+    const unread = { ...own, id: 'd', name: 'new-box', hourly_cost: null, state: 'unknown' };
+    expect(notCounted(data, [...machines, unread])).toBe(
+      t('usage.notCounted', { names: listText(['lab-box', 'new-box']) }),
+    );
+  });
+
+  it('says why a machine cannot take the request and never counts an unknown model', async () => {
     setLocale(locale);
     const { data, item } = fixture();
     window.history.replaceState(null, '', '#/plan?model=H100');
     const view = document.createElement('div');
     const root = createRoot(view);
+    const rows = () => [...view.querySelectorAll('.plan-place')];
+    const words = () => rows().map((row) => row.querySelector('.item-what')!.textContent);
+    const lacks = t('plan.row.noModel', { model: 'H100', has: 'L4' });
     try {
       await act(async () => root.render(<PlanPage ctx={context(data)} />));
-      // With no machine left to show, the Machines panel goes away with its notes.
-      expect(view.querySelector('.machine-options')).toBeNull();
-      expect(view.textContent).not.toContain(t('plan.machinesNoMatch', { count: 1 }));
-      expect(view.textContent).not.toContain(t('plan.machinesEmpty'));
+      expect(words()).toEqual([lacks]);
+      expect(rows()[0].classList.contains('quiet')).toBe(true);
       expect(
         [...view.querySelectorAll('select option')].map((option) => option.textContent),
-      ).toContain('NVIDIA L4');
+      ).toContain('L4');
       const named = item.gpus!;
       data.instances.push({ ...item, id: 'other', name: 'other', gpus: named });
-      // An unknown model may still match: that machine stays listed, never counted as free.
+      // An unknown model may still match: its GPUs are never counted as free.
       item.gpus = [{ ...named[0], name: null }];
       await act(async () => root.render(<PlanPage ctx={context(data)} />));
-      expect(view.querySelectorAll('.machine-options li')).toHaveLength(1);
-      expect(view.textContent).toContain(t('plan.machineUnknown', { count: 1 }));
-      expect(view.querySelector('.machine-command')).toBeNull();
-      expect(view.textContent).toContain(
-        locale === 'en'
-          ? '1 machine has no matching GPU; hidden.'
-          : '1 台机器没有匹配的 GPU，已隐藏。',
-      );
-      data.instances.push({ ...item, id: 'third', name: 'third', gpus: named });
-      await act(async () => root.render(<PlanPage ctx={context(data)} />));
-      expect(view.querySelectorAll('.machine-options li')).toHaveLength(1);
-      expect(view.textContent).toContain(
-        locale === 'en'
-          ? '2 machines have no matching GPU; hidden.'
-          : '2 台机器没有匹配的 GPU，已隐藏。',
-      );
+      expect(words()).toEqual([`${t('plan.row.freeUnknown')} · ${t('plan.row.noQueue')}`, lacks]);
+      expect(rows()[0].textContent).toContain(t('plan.machineUnknown', { count: 1 }));
+      expect(rows()[0].querySelector('.plan-command-text')).toBeNull();
+      // Without a model in the request, the GPU is free whatever it is called.
       window.history.replaceState(null, '', '#/plan');
       await act(async () => root.render(<PlanPage ctx={context(data)} />));
-      expect(view.querySelectorAll('.machine-options li')).toHaveLength(3);
-      expect(view.textContent).not.toContain(t('plan.machinesNoMatch', { count: 1 }));
-      expect(view.textContent).not.toContain(t('plan.machinesNoMatch', { count: 2 }));
+      expect(view.querySelector('.plan-answer h2')!.textContent).toBe(
+        t('plan.head.machine', { place: rows().length ? item.name : '' }),
+      );
+      expect(rows()).toHaveLength(1);
     } finally {
       await act(async () => root.unmount());
     }
@@ -289,7 +373,6 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
       { ...item, id: 'old', gpus_observed_at: new Date(Date.now() - 1200001).toISOString() },
       { ...item, id: 'missing', gpus: null, gpus_observed_at: null },
       { ...item, id: 'stopped', state: 'stopped', gpus: null },
-      // One machine matches, so the Machines panel shows and carries the hidden counts.
       {
         ...item,
         id: 'match',
@@ -302,12 +385,14 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     const root = createRoot(view);
     try {
       await act(async () => root.render(<PlanPage ctx={context(data)} />));
-      expect(view.querySelectorAll('.machine-options li')).toHaveLength(1);
-      expect(view.textContent).toContain(t('plan.machinesNoMatch', { count: 1 }));
+      expect(view.querySelector('.plan-answer h2')!.textContent).toBe(
+        t('plan.head.machine', { place: 'match' }),
+      );
+      expect(view.querySelectorAll('.plan-place')).toHaveLength(1);
       expect(view.textContent).toContain(
         locale === 'en'
-          ? '2 machines hidden: GPU sample missing or too old.'
-          : '2 台机器已隐藏：GPU 采样缺失或过旧。',
+          ? '2 machines have no recent GPU reading.'
+          : t('plan.machinesStale', { count: 2 }),
       );
     } finally {
       await act(async () => root.unmount());
@@ -320,11 +405,11 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     for (const gpus of [[], null]) {
       item.gpus = gpus;
       const view = parse(renderToStaticMarkup(<PlanPage ctx={context(data)} />));
-      expect(view.querySelector('.machine-options')).toBeNull();
+      expect(view.querySelector('.plan-place')).toBeNull();
       expect(view.textContent).not.toContain(t('plan.machinesStale', { count: 1 }));
     }
   });
-  it('uses dashes for unknown memory and orders equal-memory owners by process count', () => {
+  it('says unknown memory is unknown and orders equal-memory owners by process count', () => {
     setLocale(locale);
     const { data, item } = fixture();
     item.gpus = [
@@ -338,12 +423,13 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
       },
     ];
     let view = parse(renderToStaticMarkup(drawer(context(data)))).querySelector('.gpu-details')!;
-    expect(view.textContent).toContain(t('gpu.memory', { used: '—', total: '24 GiB' }));
+    const unknown = t('status.unknown');
+    expect(view.textContent).toContain(t('gpu.memory', { used: unknown, total: '24 GiB' }));
     expect(view.textContent!.indexOf('bob')).toBeLessThan(view.textContent!.indexOf('alice'));
     item.gpus[0].processes = [{ pid: 1, user: null, memory_mb: null }];
     view = parse(renderToStaticMarkup(drawer(context(data)))).querySelector('.gpu-details')!;
     expect(view.textContent).toContain(
-      t('gpu.owner', { user: t('gpu.unknownUser'), count: 1, memory: '—' }),
+      t('gpu.owner', { user: t('gpu.unknownUser'), count: 1, memory: unknown }),
     );
   });
   it('labels legacy GPU samples without a timestamp explicitly', () => {
@@ -353,7 +439,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     item.gpus!.forEach((gpu) => delete gpu.in_use);
     const view = parse(renderToStaticMarkup(drawer(context(data)))).querySelector('.gpu-details')!;
     expect(view.querySelector('.panel-note')?.textContent).toBe(
-      locale === 'en' ? 'Sample time unknown' : '采样时间未知',
+      locale === 'en' ? 'Update time unknown' : '更新时间未知',
     );
     expect([...view.querySelectorAll('.tag')].map((tag) => tag.textContent)).toEqual(
       item.gpus!.map(() => t('status.unknown')),
@@ -363,50 +449,33 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     setLocale(locale);
     const data = serverDemo();
     const view = parse(renderToStaticMarkup(<PlanPage ctx={context(data)} />));
-    const machines = view.querySelector('.machine-options')!;
-    expect(machines.textContent).toContain('Lab server');
+    const machines = [...view.querySelectorAll('.plan-place')].find(
+      (row) => row.querySelector('.item-name')!.textContent === 'lab-server',
+    )!;
     expect(machines.textContent).toContain(
       locale === 'en'
         ? '1 GPU has unknown availability or model; not counted as free.'
-        : '1 张 GPU 的可用状态或型号未知，不计为空闲。',
+        : '1\u00a0张 GPU 的可用状态或型号未知，不计为空闲。',
     );
     expect(machines.textContent).not.toContain('1 GPUs');
   });
-  it('explains unknown memory without falsely reporting unreadable processes', async () => {
+  it('explains unknown memory without falsely reporting unreadable processes', () => {
     setLocale(locale);
     const { data, item } = fixture();
     expect(item.gpus![3]).toMatchObject({ processes: [], memory_used_mb: null, in_use: null });
     const missing = data.summary.unmeasured.filter((row) => row.subject.id === item.id);
     expect(missing).toHaveLength(1);
     expect(missing[0].reason.code).toBe('summary_gpu_processes_unavailable');
-    const view = document.createElement('div');
-    document.body.append(view);
-    const root = createRoot(view);
-    await act(async () => root.render(<UnmeasuredLinks items={missing} ctx={context(data)} />));
-    // Without a figure the trigger is an unknown mark; its name says what is not counted.
-    const trigger = view.querySelector('button')!;
-    expect(trigger.getAttribute('aria-label')).toBe(t('unmeasured.count', { count: 1 }));
-    expect(trigger.title).toBe(t('unmeasured.count', { count: 1 }));
-    expect(view.textContent).toBe('');
-    await act(async () => trigger.click());
-    await act(async () => {
-      await vi.dynamicImportSettled();
-    });
-    expect(view.textContent).toContain(
-      locale === 'en'
-        ? 'GPU use not readable on every GPU (processes or memory)'
-        : '部分 GPU 的使用情况无法读取（进程或显存）',
-    );
+    const view = parse(renderToStaticMarkup(<PartialNote ctx={context(data)} items={missing} />));
+    expect(view.textContent).toContain(t('partial.machines', { count: 1 }));
     expect(view.textContent).not.toContain(
       locale === 'en' ? 'GPU processes not available' : '无法读取 GPU 进程',
     );
-    await act(async () => root.unmount());
-    view.remove();
   });
   it('labels measured use without implying visible processes', () => {
     setLocale(locale);
     const { data, item } = fixture();
-    const label = locale === 'en' ? 'GPUs in use' : '使用中的 GPU';
+    const label = locale === 'en' ? 'GPUs a program holds' : '被程序占用的 GPU';
     const oldLabel = locale === 'en' ? 'GPUs with processes' : '有进程的 GPU';
     // A GPU can be busy even with an empty visible process list.
     item.gpus = [item.gpus![2]];
@@ -414,7 +483,9 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     for (const count of [1, null]) {
       item.gpu_allocated = count;
       const html = renderToStaticMarkup(drawer(context(data)));
-      expect(html).toContain(`${label}</dt><dd>${count ?? '—'}`);
+      // A count nobody has is left out, never written as 0.
+      if (count == null) expect(html).not.toContain(label);
+      else expect(html).toContain(`${label}</dt><dd>${count}</dd>`);
       expect(html).not.toContain(oldLabel);
     }
     item.metrics_scope = undefined;
@@ -435,7 +506,13 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     expect([...view.querySelectorAll('.sub')].every((line) => line.textContent?.trim())).toBe(true);
     expect(
       [...view.querySelectorAll('li')].map((row) => row.querySelectorAll('.sub').length),
-    ).toEqual([1, 2, 1, 1]);
+    ).toEqual([0, 1, 0, 0]);
+    // Every GPU has its use and its memory as a bar with the number beside it.
+    for (const row of view.querySelectorAll('li'))
+      expect([...row.querySelectorAll('.gpu-bars dt')].map((term) => term.textContent)).toEqual([
+        t('gpu.utilization'),
+        t('gpu.memoryLabel'),
+      ]);
     expect(view.textContent).not.toContain('4242');
     expect(view.textContent).toContain(t('time.minutesAgo', { count: 3 }));
   });
@@ -458,7 +535,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     expect(view.textContent).toContain(
       t('gpu.owner', { user: 'alice', count: 2, memory: '3 GiB' }),
     );
-    expect(view.textContent).toContain(locale === 'en' ? '+1 owner' : '另有 1 位用户');
+    expect(view.textContent).toContain(locale === 'en' ? '+1 owner' : '另有 1\u00a0位用户');
     expect(view.textContent).not.toContain('+1 owners');
     expect(view.textContent).toContain(t('gpu.omitted', { count: 4 }));
     expect(view.textContent).not.toContain(t('gpu.unknownUser'));
@@ -468,7 +545,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     expect(singular).toContain(
       locale === 'en'
         ? '1 more process not shown; owner totals cover shown processes only'
-        : '另有 1 个进程未显示；用户合计仅包含已显示的进程',
+        : '另有 1\u00a0个进程未显示；用户合计仅包含已显示的进程',
     );
     expect(singular).not.toContain('1 more processes');
     item.gpus = null;
@@ -480,31 +557,34 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
     window.history.replaceState(null, '', '#/plan?gpus=2');
     const ctx = context(data);
     const view = parse(renderToStaticMarkup(<PlanPage ctx={ctx} />));
-    expect(view.textContent).toContain(t('plan.machineFree', { free: '≥ 1', total: 4 }));
-    // The machine name is the one way to its detail; no extra Open button per row.
-    expect(view.querySelector('.machine-options .grow > button.link')?.textContent).toContain(
-      item.name,
+    // One of its GPUs was not read: the answer says in words that there may be more free.
+    const amount = t('plan.amount', { count: 1, model: 'L4' });
+    expect(view.textContent).toContain(t('plan.free.part', { amount }));
+    expect(view.textContent).not.toContain('1+');
+    // The way into the machine's own view stands with the answer.
+    expect(view.querySelector('.plan-answer button.link')!.textContent).toBe(
+      t('plan.machineOpen', { name: item.name }),
     );
-    expect(view.textContent).not.toContain(t('plan.empty'));
+    expect(view.textContent).not.toContain(t('setup.none'));
     expect(
       [...view.querySelectorAll('select option')].map((option) => option.textContent),
-    ).toContain('NVIDIA L4');
-    // A current machine keeps the Machines panel, which explains the one hidden as stale.
+    ).toContain('L4');
+    // A current machine stays; the note explains the one left out as stale.
     data.instances.push({ ...item, id: 'current', name: 'current' });
     item.gpus_observed_at = null;
     const stale = parse(renderToStaticMarkup(<PlanPage ctx={ctx} />));
-    expect(stale.querySelectorAll('.machine-options li')).toHaveLength(1);
-    expect(stale.querySelector('.machine-options .grow > button.link')!.textContent).toContain(
-      'current',
+    expect(stale.querySelector('.plan-answer h2')!.textContent).toBe(
+      t('plan.head.machine', { place: 'current' }),
     );
+    expect(stale.querySelector('.plan-place')).toBeNull();
     expect(stale.textContent).toContain(t('plan.machinesStale', { count: 1 }));
   });
   it.each([
-    { requested: 1, indexes: [3, 1, 2], selected: '1', muted: false },
-    { requested: 2, indexes: [0], selected: '0', muted: true },
+    { requested: 1, indexes: [3, 1, 2], selected: '1', quiet: false },
+    { requested: 2, indexes: [0], selected: '0', quiet: true },
   ])(
     'copies the requested setup with $requested requested and $indexes free',
-    async ({ requested, indexes, selected, muted }) => {
+    async ({ requested, indexes, selected, quiet }) => {
       setLocale(locale);
       const { data, item } = fixture();
       item.gpus = indexes.map((index) => ({ ...item.gpus![0], index }));
@@ -514,22 +594,24 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
       const root = createRoot(container);
       try {
         await act(async () => root.render(<PlanPage ctx={ctx} />));
-        expect(container.querySelector('.machine-options li')?.classList.contains('muted')).toBe(
-          muted,
-        );
-        const command = `ssh -t 'lab-server' 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${selected}; exec "\${SHELL:-sh}" -l'`;
-        expect(container.querySelector('.machine-command')!.textContent).toBe(command);
-        // One action per machine: copy. The name opens the machine instead of a second button.
-        const actions = container.querySelectorAll<HTMLButtonElement>('.machine-actions button');
-        expect(actions).toHaveLength(1);
-        const [copy] = actions;
-        const open = container.querySelector<HTMLButtonElement>('.machine-options .grow > button')!;
+        // With room it is the answer; with too few it is a quiet row, its command inside.
+        const where = container.querySelector(quiet ? '.plan-place.quiet' : '.plan-answer')!;
+        const command = `ssh -t lab-server 'export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${selected}; exec "\${SHELL:-sh}" -l'`;
+        expect(where.querySelector('.plan-command-text')!.textContent).toBe(command);
+        // The program goes there first, and runs on once its reader has logged out.
+        if (!quiet)
+          expect(
+            [...where.querySelectorAll('.command :is(code, pre)')].map((line) => line.textContent),
+          ).toEqual([
+            'scp train.py lab-server:',
+            command,
+            'nohup python train.py >> train.log 2>&1 &',
+          ]);
+        // No job list has it, so it says there how to follow and stop it.
+        if (!quiet) expect(where.textContent).toContain(t('plan.step.running'));
+        const copy = where.querySelector<HTMLButtonElement>('.plan-submit button')!;
         expect(copy.textContent).toBe(
-          muted
-            ? locale === 'en'
-              ? 'Copy setup for 1 of 2 GPUs'
-              : '复制 1 张 GPU 的设置（请求 2 张）'
-            : t('plan.machineCopy'),
+          quiet ? t('plan.machineCopyPartial', { count: 1, requested: 2 }) : t('plan.machineCopy'),
         );
         await act(async () => copy.click());
         // Copy-only is said once, when it matters: in the confirmation after copying.
@@ -540,7 +622,7 @@ describe.each(['en', 'zh-CN'] as const)('machine UI in %s', (locale) => {
               ? 'Copied. Nothing ran and no GPU is reserved.'
               : '已复制。没有运行任何命令，也未预留 GPU。',
         });
-        await act(async () => open.click());
+        await act(async () => container.querySelector<HTMLButtonElement>('button.link')!.click());
         expect(ctx.openInstance).toHaveBeenCalledWith(data.instances[0]);
       } finally {
         await act(async () => root.unmount());

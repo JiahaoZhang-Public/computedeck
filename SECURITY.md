@@ -57,12 +57,16 @@ run commands as the user who runs ComputeDeck; and denial of service from the lo
 - **Origin checks.** Changes are accepted only from ComputeDeck's own page (its Origin and
   an `X-ComputeDeck` header), which keeps other websites out.
 - **Optional access token.** Loopback does not keep out other users of the same machine.
-  With `COMPUTEDECK_AUTH=token`, every API request needs the token from
-  `<data dir>/api-token` (mode 600). It never appears in a URL or on a command line, and
+  With **Require a token** on in Settings (or `COMPUTEDECK_AUTH=token`), every API request
+  needs the token from `<data dir>/api-token` (mode 600). It never appears in a URL or on a command line, and
   cookies are not used.
 - **Credentials by reference.** Sources store `env:`, `keychain:` or `file:` references.
   Secrets are resolved when needed and are not stored in the database, backups or exports;
   diagnostics redact them. The data directory is mode 700 and its logs mode 600.
+- **Pasted secrets go to the system keychain.** A key or webhook address pasted into a form
+  is sent once, over loopback, to `POST /api/credentials`. The service writes it to the
+  keychain under a new name and returns only the reference; no API reads a secret back, and
+  neither errors nor logs quote it. Without a keychain it is refused, not stored elsewhere.
 - **Plugins are trusted code.** A plugin runs inside the service with the permissions of
   the user who runs ComputeDeck. Install only plugins you trust; an administrator can
   limit marketplaces and block plugins with `policy.toml`.

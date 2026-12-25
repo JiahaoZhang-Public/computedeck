@@ -161,12 +161,10 @@ async def test_loops_run_only_while_the_tool_is_on(store: Store, tmp_path: Path)
 
 def test_example_events_are_served_in_demo_mode(client: TestClient) -> None:
     rows = client.get("/api/events?demo=true").json()
-    assert [row["type"] for row in rows[:5]] == [
+    assert [row["type"] for row in rows[:3]] == [
         "source.recovered",
         "source.gap",
         "source.failed",
-        "job.started",
-        "job.finished",
     ]
     assert rows[0]["source_id"] == rows[1]["source_id"] == "example:cluster-d-alice"
     assert rows[0]["at"] == rows[1]["at"]

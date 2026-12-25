@@ -25,7 +25,7 @@ export function LayerGallery({ names, notify }: { names: string[]; notify: Ctx['
     notify(t('layer.failure'), 'error');
   };
   const actions = (
-    <div className="gallery-row">
+    <div className="toolbar">
       <button className="button" onClick={() => openLayer({ section: 'form', step: '1' })}>
         {t('layer.focus')}
       </button>
@@ -62,7 +62,7 @@ export function LayerGallery({ names, notify }: { names: string[]; notify: Ctx['
   );
   return (
     <Panel title={t('layer.gallery')}>
-      <div className="gallery-row">
+      <div className="toolbar">
         <button className="button" onClick={() => openLayer({ section: 'panel' })}>
           {t('layer.panel')}
         </button>
@@ -93,7 +93,7 @@ export function LayerGallery({ names, notify }: { names: string[]; notify: Ctx['
             <h2 id="gallery-form-title">{t('layer.focus')}</h2>
             <p>{t('layer.step', { step })}</p>
           </header>
-          <div className="gallery-row">
+          <div className="toolbar">
             <label>
               {t('layer.name')}
               <input defaultValue={names[0]} />

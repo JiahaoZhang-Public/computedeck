@@ -22,6 +22,8 @@ from .base import (
     integer,
     job_time,
     message,
+    node_health,
+    node_reason,
     now,
     number,
     ssh_alias_field,
@@ -234,7 +236,30 @@ def _key_values(text: str) -> dict[str, str]:
     return result
 
 
-def parse_nodes(output: str, source: dict[str, Any]) -> list[dict[str, Any]]:
+# The fields Slurm can print after "Reason=", and the "[who@when]" it adds to the text.
+_AFTER_REASON = re.compile(
+    r"\s(?:Comment|KV|Extra|InstanceId|InstanceType|ReservationName|TLSCert\w+|Topology|"
+    r"Parameters)="
+)
+_SET_BY = re.compile(r"\[[^\[\]]*@([^\[\]@]*)\]")
+
+
+def _why_out(line: str, zone: timezone | None) -> dict[str, str]:
+    """Why a node is out, and since when. Who said so is a colleague's login: never kept."""
+    parts = re.split(r"\sReason=", line, maxsplit=1)
+    text = _AFTER_REASON.split(parts[1], maxsplit=1)[0] if len(parts) == 2 else ""
+    # A reason of several lines has the name after its first, so it is cut out wherever it is.
+    reason = node_reason(_SET_BY.sub("", text))
+    if reason is None:
+        return {}
+    stamp = _SET_BY.search(text)
+    at = job_time(stamp[1], default_zone=zone) if stamp else None
+    return {"reason": reason, **({"reason_at": at} if at else {})}
+
+
+def parse_nodes(
+    output: str, source: dict[str, Any], *, zone: timezone | None = None
+) -> list[dict[str, Any]]:
     nodes: dict[str, dict[str, Any]] = {}
     observed_at = now()
     for line in output.splitlines():
@@ -259,6 +284,9 @@ def parse_nodes(output: str, source: dict[str, Any]) -> list[dict[str, Any]]:
         elif "gpu" in row.get("Gres", ""):
             # Untracked GPUs: only the GRES usage (scontrol -d) says how many are taken.
             allocated = gpu_count(row.get("GresUsed"))
+        # RealMemory is 1 where nobody set it: the node's memory is then not known.
+        memory = integer(row.get("RealMemory"))
+        memory = memory if memory and memory > 1 else None
         node_id = f"{source['cluster_id']}:{name}"
         nodes[node_id] = {
             "id": node_id,
@@ -273,9 +301,14 @@ def parse_nodes(output: str, source: dict[str, Any]) -> list[dict[str, Any]]:
             "gpu_type": gpu_type(",".join((row.get("Gres", ""), row.get("CfgTRES", "")))),
             "cpu_count": integer(row.get("CPUTot")),
             "cpu_allocated": integer(row.get("CPUAlloc")),
+            "memory_mb": memory,
+            "memory_allocated_mb": integer(row.get("AllocMem")) if memory else None,
             "partitions": [p for p in row.get("Partitions", "").split(",") if p not in EMPTY],
             "observed_at": observed_at,
         }
+        node = nodes[node_id]
+        if node_health(node["state"], partitions=node["partitions"]) != "usable":
+            node.update(_why_out(line, zone))
     return list(nodes.values())
 
 
@@ -342,6 +375,23 @@ def parse_qos(output: str, username: str = "") -> list[dict[str, Any]]:
             }
         )
     return result
+
+
+def partition_wall(output: str, qos: str, used: set[str]) -> str | None:
+    """How long a QoS without a time limit of its own lets a job run: what its partitions allow.
+
+    `used` are the partitions this login's jobs in it use. Known only where all of them, or
+    else all that accept the QoS, allow the same.
+    """
+    walls = {}
+    for line in output.splitlines():
+        fields = _key_values(line)
+        accepts = fields.get("AllowQos", "ALL").split(",")
+        denies = fields.get("DenyQos", "").split(",")
+        if fields.get("MaxTime") and qos not in denies and {"ALL", qos} & set(accepts):
+            walls[fields.get("PartitionName", "")] = fields["MaxTime"]
+    limits = {walls[name] for name in used & walls.keys() or walls}
+    return limits.pop() if len(limits) == 1 else None
 
 
 def association_qos(output: str, username: str) -> set[str] | None:
@@ -625,19 +675,19 @@ class SlurmDriver:
         label={"en": "Slurm cluster", "zh-CN": "Slurm 集群"},
         description={
             "en": "Your jobs, nodes and QoS limits.",
-            "zh-CN": "你的作业、节点和 QoS 上限。",
+            "zh-CN": "你的任务、节点和 QoS 上限。",
         },
         details={
             "en": "Read-only Slurm queries through an SSH host alias on {where}. "
             "ProxyJump and keys come from that SSH config.",
-            "zh-CN": "通过{where}的 SSH Host 别名只读查询 Slurm。ProxyJump 和密钥沿用该 SSH 配置。",
+            "zh-CN": "通过{where}的 SSH 别名只读查询 Slurm。ProxyJump 和密钥沿用该 SSH 配置。",
         },
         fields=[username_field(), ssh_alias_field()],
         checks=[
             DriverCheck(
                 capability="jobs",
                 command="squeue",
-                label={"en": "Your jobs (squeue)", "zh-CN": "你的作业（squeue）"},
+                label={"en": "Your jobs (squeue)", "zh-CN": "你的任务（squeue）"},
             ),
             DriverCheck(
                 capability="nodes",
@@ -656,15 +706,15 @@ class SlurmDriver:
             ),
             DriverCheck(
                 capability="qos_access",
-                command="association QOS",
-                label={"en": "QoS association permissions", "zh-CN": "QoS 关联权限"},
+                command="sacctmgr",
+                label={"en": "QoS association permissions", "zh-CN": "可用 QoS"},
             ),
             DriverCheck(
                 capability="history",
                 command="sacct",
                 label={
                     "en": "Failures in the last 24 h (sacct)",
-                    "zh-CN": "24 小时内的失败（sacct）",
+                    "zh-CN": "24 小时内失败的任务（sacct）",
                 },
                 warning="history_unavailable",
             ),
@@ -705,7 +755,7 @@ class SlurmDriver:
         try:
             job_output = await ssh.run(alias, command, options)
         except ssh.SSHError as error:
-            raise SourceError("ssh_failed", str(error)) from None
+            raise ssh.source_error(error) from None
         except TimeoutError:
             raise SourceError("ssh_timeout") from None
         zone, job_output = split_squeue(job_output)
@@ -714,7 +764,7 @@ class SlurmDriver:
         try:
             # -d adds GresUsed, the only GPU usage of clusters that do not account GPUs.
             node_output = await ssh.run(alias, "scontrol -d show nodes -o", options)
-            batch.nodes = parse_nodes(node_output, source)
+            batch.nodes = parse_nodes(node_output, source, zone=zone)
             batch.capabilities.append("nodes")
         except (RuntimeError, TimeoutError, SourceError) as error:
             batch.warnings.append(_unavailable("nodes_unavailable", error))
@@ -730,6 +780,7 @@ class SlurmDriver:
             for job in jobs
             if job["qos"] not in EMPTY
         }
+        partitions = ""
         try:
             partitions = await ssh.run(alias, "scontrol show partition -o", options)
             for line in partitions.splitlines():
@@ -751,6 +802,11 @@ class SlurmDriver:
             limits = parse_qos(
                 await ssh.run(alias, "scontrol show assoc_mgr flags=qos", options), username
             )
+            for item in limits:
+                if not item["limits"].get("MaxWallPJ"):
+                    used = {job["partition"] for job in jobs if job["qos"] == item["name"]}
+                    if wall := partition_wall(partitions, item["name"], used):
+                        item["limits"]["MaxWallPJ"] = wall
             if limits:
                 qos.update({item["name"]: item for item in limits})
                 batch.capabilities.append("qos_limits")

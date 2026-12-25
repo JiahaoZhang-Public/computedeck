@@ -13,7 +13,7 @@ for (const theme of ['light', 'dark'])
       'fg-default',
       'fg-muted',
       'fg-subtle',
-      ...['ok', 'wait', 'warn', 'error', 'unknown', 'off'].map((state) => `status-${state}-fg`),
+      ...['ok', 'warn', 'error'].map((state) => `status-${state}-fg`),
     ]) {
       const bgs = name.startsWith('status-')
         ? [...backgrounds, name.replace(/-fg$/, '-bg')]

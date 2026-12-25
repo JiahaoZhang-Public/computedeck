@@ -1,10 +1,8 @@
-import { serverDashboard, serverDemo, serverNodeHealth } from './test-server';
-type Dashboard = Omit<ServerDashboard, 'summary'>;
+import { serverDemo } from './test-server';
 import { describe, expect, it } from 'vitest';
 import { groupLabel, groupsOf, initials, instanceGroupKey } from './groups';
-import { groupSummary, instanceCount } from './pages/summary';
-import { nodeTone, sourceState } from './labels';
-import type { Dashboard as ServerDashboard, Instance, Source } from './types';
+import { sourceState } from './labels';
+import type { Instance, Source } from './types';
 
 const source = (extra: Partial<Source>): Source => ({
   id: 'cluster-a-alice',
@@ -84,18 +82,7 @@ it('ignores a disabled stale login when reporting a healthy cluster', () => {
     source({ last_success: '2026-10-12T12:00:00Z', capabilities: ['jobs'] }),
     source({ id: 'disabled', enabled: false, stale: true }),
   ];
-  const data: Dashboard = {
-    mode: 'live',
-    sources,
-    jobs: [],
-    nodes: [],
-    instances: [],
-    history: [],
-    updated_at: null,
-    refreshing: false,
-  };
   expect(sourceState(sources[1])).toBe('disabled');
-  expect(groupSummary(serverDashboard(data), groupsOf(data)[0]).state).toBe('ready');
 });
 it('shows a login disabled under an older version as disabled, not stale', () => {
   // Older versions kept the last success of a disabled login, so the service marks it stale.
@@ -109,62 +96,7 @@ it('shows a login disabled under an older version as disabled, not stale', () =>
   expect(sourceState({ ...old, status: 'error', error: 'ssh_failed' })).toBe('disabled');
   // A login that was never set up still reads as not connected.
   expect(sourceState(source({ enabled: false, status: 'unconfigured' }))).toBe('unconfigured');
-  const data: Dashboard = {
-    mode: 'live',
-    sources: [old],
-    jobs: [],
-    nodes: [],
-    instances: [],
-    history: [],
-    updated_at: null,
-    refreshing: false,
-  };
-  expect(groupSummary(serverDashboard(data), groupsOf(data)[0]).state).toBe('disabled');
 });
-it('distinguishes power-saving nodes from unavailable or reserved nodes', () => {
-  expect(
-    nodeTone({
-      state: 'idle+cloud+powered_down',
-      health: serverNodeHealth('idle+cloud+powered_down'),
-    }),
-  ).toBe('gray');
-  expect(
-    nodeTone({ state: 'down+powered_down', health: serverNodeHealth('down+powered_down') }),
-  ).toBe('red');
-  expect(nodeTone({ state: 'idle+reserved', health: serverNodeHealth('idle+reserved') })).toBe(
-    'red',
-  );
-});
-it.each(['idle+power_down', 'idle+cloud+powering_down', 'idle+power_up', 'idle+powering_up'])(
-  'keeps the Slurm power-saving transition %s gray',
-  (state) => {
-    expect(nodeTone({ state: state, health: serverNodeHealth(state) })).toBe('gray');
-  },
-);
-it('marks a Slurm INVAL node as abnormal', () => {
-  expect(nodeTone({ state: 'inval', health: serverNodeHealth('inval') })).toBe('red');
-  expect(nodeTone({ state: 'idle+inval', health: serverNodeHealth('idle+inval') })).toBe('red');
-  expect(
-    nodeTone({ state: 'down+powering_up', health: serverNodeHealth('down+powering_up') }),
-  ).toBe('red');
-});
-
-describe('instance counts', () => {
-  const cloud = (extra: Partial<Source>) =>
-    source({
-      kind: 'cloud',
-      last_success: new Date().toISOString(),
-      capabilities: ['instances'],
-      ...extra,
-    });
-  it('never shows an unread instance list as zero', () => {
-    expect(instanceCount([cloud({})], 0)).toBe('0 instances');
-    expect(instanceCount([cloud({ capabilities: ['account'] })], 0)).toBe('instances unknown');
-    expect(instanceCount([cloud({ status: 'error' })], 2)).toBe('at least 2 instances');
-    expect(instanceCount([cloud({ status: 'error' })], 1)).toBe('at least 1 instance');
-  });
-});
-
 it('uses the server identity map without changing any group or route key', () => {
   const sources = [
     source({}),

@@ -1,16 +1,23 @@
 import { ClockText } from '../data/ClockText';
 import { ContextPanel } from '../layers/Surface';
 import { openLayer, closeLayer } from '../layers/routes';
-import { useEffect, useState } from 'react';
 import { useRouteParam } from '../useRouteParam';
-import { Copy, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { MarketPlugin, Marketplaces } from '../types';
-import { api } from '../api';
-import { errorText, localized, t } from '../i18n';
+import { localized, t } from '../i18n';
 import { relativeTime } from '../domain';
 import { TIER_LABELS, TIER_TONES } from '../tiers';
 import { Empty, Panel } from '../ui';
+import { Item, List } from '../ui/board';
+import { Command } from '../ui/Command';
 import type { Ctx } from './shared';
+import './toolbox.css';
+
+const ADD = 'computedeck plugin marketplace add';
+const OFFICIAL = `${ADD} JiahaoZhang-Public/computedeck-plugins`;
+
+/** Where the command is typed: a host name helps only when it is another computer. */
+const whereIsIt = (ctx: Ctx) => (ctx.remote ? ctx.serverName : t('where.local'));
 
 function TierTag({ tier }: { tier: string }) {
   return (
@@ -20,20 +27,13 @@ function TierTag({ tier }: { tier: string }) {
   );
 }
 
-function Command({ text, ctx }: { text: string; ctx: Ctx }) {
-  return (
-    <div className="command">
-      <code tabIndex={0}>{text}</code>
-      <button
-        className="icon-button"
-        aria-label={t('common.copy')}
-        onClick={() => void ctx.copy(text, { kind: 'command' })}
-      >
-        <Copy size={13} />
-      </button>
-    </div>
-  );
-}
+const CopyCommand = ({ text, ctx }: { text: string; ctx: Ctx }) => (
+  <Command
+    text={text}
+    label={t('common.copy')}
+    copy={() => void ctx.copy(text, { kind: 'command' })}
+  />
+);
 
 function state(plugin: MarketPlugin): { text: string; tone: string } {
   if (plugin.blocked) return { text: t('market.blocked'), tone: 'red-text' };
@@ -73,7 +73,7 @@ function PluginDrawer({
         <div className="tool-drawer-title">
           <div>
             <h2 id="plugin-title">{localized(plugin.display_name ?? {}) || plugin.name}</h2>
-            <span className="tool-meta">
+            <span className="meta">
               <TierTag tier={plugin.tier} />{' '}
               {[
                 `${plugin.name}@${plugin.marketplace}`,
@@ -95,7 +95,7 @@ function PluginDrawer({
         {plugin.description && <p>{localized(plugin.description)}</p>}
         {plugin.permissions.length > 0 && (
           <section className="tool-permissions">
-            <h3>{t('toolbox.permissions')}</h3>
+            <h3 className="meta">{t('toolbox.permissions')}</h3>
             <ul>
               {plugin.permissions.map((item) => (
                 <li key={localized(item)}>{localized(item)}</li>
@@ -105,12 +105,12 @@ function PluginDrawer({
         )}
         {installable && (
           <section className="tool-permissions">
-            <h3>{t('market.howToInstall')}</h3>
-            <p className="muted">{t('market.installNote', { where: ctx.serverName })}</p>
-            <Command text={plugin.command} ctx={ctx} />
+            <h3 className="meta">{t('market.howToInstall')}</h3>
+            <p className="muted">{t('market.installNote', { where: whereIsIt(ctx) })}</p>
+            <CopyCommand text={plugin.command} ctx={ctx} />
           </section>
         )}
-        <p className="tool-meta">
+        <p className="meta">
           {t('market.source', { kind: plugin.source_type })}
           {plugin.requires && ` · ComputeDeck ${plugin.requires}`}
         </p>
@@ -124,35 +124,50 @@ function PluginDrawer({
   );
 }
 
+/** Where more add-ons come from; the command is for who asks how. */
+export function AddMarketplace({ ctx }: { ctx: Ctx }) {
+  return (
+    <Panel title={t('market.more')} className="addons">
+      <p className="setting-row meta">{t('market.about')}</p>
+      <details>
+        <summary>{t('market.how')}</summary>
+        <p className="meta">{t('market.run', { where: whereIsIt(ctx) })}</p>
+        <CopyCommand text={OFFICIAL} ctx={ctx} />
+      </details>
+    </Panel>
+  );
+}
+
 /** What the added marketplaces offer; installing is done on the service machine. */
-export function MarketplaceTab({ ctx }: { ctx: Ctx }) {
-  const [data, setData] = useState<Marketplaces | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function MarketplaceTab({
+  ctx,
+  data,
+  error,
+}: {
+  ctx: Ctx;
+  data: Marketplaces | null;
+  error: string | null;
+}) {
   const [query, setQuery] = useRouteParam('market-q');
   const [openId] = useRouteParam('plugin');
   const open = data?.plugins.find((plugin) => `${plugin.name}@${plugin.marketplace}` === openId);
   const setOpen = (plugin: MarketPlugin | null) =>
     plugin ? openLayer({ plugin: `${plugin.name}@${plugin.marketplace}` }) : closeLayer(['plugin']);
-  useEffect(() => {
-    api<Marketplaces>('/marketplace')
-      .then(setData)
-      .catch((reason) => setError(errorText(reason, 'error.service')));
-  }, []);
   if (error) return <p className="page-note red-text">{error}</p>;
   if (!data) return <p className="page-note">{t('chart.loading')}</p>;
-  const add = 'computedeck plugin marketplace add <owner/repo | URL | folder>';
   if (!data.marketplaces.length)
     return (
-      <Panel>
+      <Panel className="addons">
         <Empty
           title={t('market.none')}
-          text={t('market.noneHint', { where: ctx.serverName })}
-          action={
-            <Command
-              text="computedeck plugin marketplace add JiahaoZhang-Public/computedeck-plugins"
-              ctx={ctx}
-            />
+          text={
+            <>
+              {t('market.about')}
+              <br />
+              {t('market.run', { where: whereIsIt(ctx) })}
+            </>
           }
+          action={<CopyCommand text={OFFICIAL} ctx={ctx} />}
         />
       </Panel>
     );
@@ -181,63 +196,53 @@ export function MarketplaceTab({ ctx }: { ctx: Ctx }) {
             </p>
           ),
       )}
-      <Panel title={t('market.official')}>
-        <Command
-          text="computedeck plugin marketplace add JiahaoZhang-Public/computedeck-plugins"
-          ctx={ctx}
-        />
+      <Panel className="addons market">
+        {data.plugins.length > 3 && (
+          <label className="search">
+            <input
+              value={query}
+              placeholder={t('market.search')}
+              aria-label={t('market.search')}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+        )}
+        <List label={t('toolbox.market')}>
+          {plugins.map((plugin) => {
+            const status = state(plugin);
+            return (
+              <Item
+                key={`${plugin.name}@${plugin.marketplace}`}
+                name={localized(plugin.display_name ?? {}) || plugin.name}
+                sub={<TierTag tier={plugin.tier} />}
+                what={localized(plugin.description ?? {})}
+                end={<span className={`meta ${status.tone}`}>{status.text}</span>}
+                endSub={`v${plugin.version}`}
+                onOpen={() => setOpen(plugin)}
+                detail={{ 'data-detail-key': 'plugin', 'data-detail-id': plugin.name }}
+              />
+            );
+          })}
+        </List>
+        {!plugins.length && <p className="meta">{t('market.noMatch')}</p>}
+        <p className="meta">{t('market.installNote', { where: whereIsIt(ctx) })}</p>
       </Panel>
-      <div className="market-sources">
-        {data.marketplaces.map((market) => (
-          <span key={market.name} className="market-source" title={market.source}>
-            <strong>{market.name}</strong> <TierTag tier={market.tier} />
-            <small>
+      <Panel className="addons">
+        <ul className="market-sources">
+          {data.marketplaces.map((market) => (
+            <li key={market.name} className="meta" title={market.source}>
+              <strong>{market.name}</strong> <TierTag tier={market.tier} />{' '}
               {t('market.count', { count: market.plugins })} ·{' '}
               <ClockText>{() => relativeTime(market.updated_at)}</ClockText>
-            </small>
-          </span>
-        ))}
-        <details className="market-add">
+            </li>
+          ))}
+        </ul>
+        <details>
           <summary>{t('market.addAnother')}</summary>
-          <Command text={add} ctx={ctx} />
+          <CopyCommand text={OFFICIAL} ctx={ctx} />
+          <CopyCommand text={`${ADD} <owner/repo | URL | folder>`} ctx={ctx} />
         </details>
-      </div>
-      {data.plugins.length > 3 && (
-        <label className="search market-search">
-          <input
-            value={query}
-            placeholder={t('market.search')}
-            aria-label={t('market.search')}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
-      )}
-      <div className="tool-tiles">
-        {plugins.map((plugin) => {
-          const status = state(plugin);
-          return (
-            <article key={`${plugin.name}@${plugin.marketplace}`} className="tool-tile">
-              <button className="tool-tile-main" onClick={() => setOpen(plugin)}>
-                <span className="tool-tile-text">
-                  <strong>
-                    {localized(plugin.display_name ?? {}) || plugin.name}{' '}
-                    <TierTag tier={plugin.tier} />
-                  </strong>
-                  <span className="tool-tile-description">
-                    {localized(plugin.description ?? {})}
-                  </span>
-                </span>
-              </button>
-              <footer>
-                <span className={`tool-status ${status.tone}`}>{status.text}</span>
-                <span className="muted">v{plugin.version}</span>
-              </footer>
-            </article>
-          );
-        })}
-      </div>
-      {!plugins.length && <p className="page-note">{t('market.noMatch')}</p>}
-      <p className="page-note">{t('market.installNote', { where: ctx.serverName })}</p>
+      </Panel>
       {openId && !open && (
         <ContextPanel labelledBy="plugin-title" close={() => setOpen(null)}>
           <h2 id="plugin-title">{t('drawer.unavailable')}</h2>

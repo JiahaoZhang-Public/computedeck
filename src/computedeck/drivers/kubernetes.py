@@ -11,6 +11,7 @@ https://kubernetes.io/docs/reference/kubernetes-api/policy-resources/resource-qu
 
 import asyncio
 import json
+import math
 import re
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -121,6 +122,13 @@ def cores(value: Decimal | None) -> int | float | None:
     if value is None or value < 0:
         return None
     return int(value) if value == value.to_integral_value() else round(float(value), 3)
+
+
+def megabytes(value: Decimal | None, *, up: bool = False) -> int | None:
+    """Memory in MB from bytes; what is taken rounds up, so free is never overstated."""
+    if value is None or value < 0:
+        return None
+    return (math.ceil if up else math.floor)(value / 1024**2)
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -538,6 +546,7 @@ def parse_nodes(
     """GPU nodes with allocatable GPUs and what pods of every namespace request on them."""
     gpus: dict[str, int | None] = {}
     cpus: dict[str, Decimal | None] = {}
+    memory: dict[str, Decimal | None] = {}
     for pod in pods:
         spec = _dict(pod.get("spec"))
         name = _text(spec.get("nodeName"))
@@ -547,6 +556,8 @@ def parse_nodes(
         previous_gpu, previous_cpu = gpus.get(name, 0), cpus.get(name, Decimal(0))
         gpus[name] = None if gpu is None or previous_gpu is None else previous_gpu + gpu
         cpus[name] = None if cpu is None or previous_cpu is None else previous_cpu + cpu
+        size, previous = pod_request(spec, "memory"), memory.get(name, Decimal(0))
+        memory[name] = None if size is None or previous is None else previous + size
     result: dict[str, dict[str, Any]] = {}
     observed_at = now()
     for node in nodes:
@@ -591,6 +602,8 @@ def parse_nodes(
             "gpu_type": _gpu_type(labels),
             "cpu_count": cores(quantity(_dict(allocatable).get("cpu"))),
             "cpu_allocated": cores(cpus.get(name, Decimal(0))),
+            "memory_mb": megabytes(quantity(_dict(allocatable).get("memory"))),
+            "memory_allocated_mb": megabytes(memory.get(name, Decimal(0)), up=True),
             "partitions": [pool] if (pool := _pool(labels)) else [],
             "observed_at": observed_at,
         }
@@ -790,9 +803,10 @@ class KubernetesDriver:
             "en": "Read-only kubectl get … -o json with the kubeconfig on {where}, or on an "
             "SSH host when an alias is set. Needs list access to pods and resourcequotas in "
             "the namespace; listing nodes and pods in all namespaces is optional.",
-            "zh-CN": "使用{where}上的 kubeconfig（填写 SSH 别名时为该主机上的）只读执行 "
-            "kubectl get … -o json。需要该命名空间内 pods 和 resourcequotas 的 list 权限；"
-            "列出 nodes 和全部命名空间的 pods 是可选的。",
+            "zh-CN": "只执行读取命令 kubectl get … -o json，使用{where}的 kubeconfig；"
+            "填了 SSH 别名时，用那台主机上的 kubeconfig。"
+            "需要该命名空间内 pods 和 resourcequotas 的 list 权限；"
+            "如有权限，还会读取节点和全部命名空间的 pods。",
         },
         fields=[
             username_field(
@@ -800,17 +814,17 @@ class KubernetesDriver:
                 placeholder="ml-team",
                 hint={
                     "en": "The Kubernetes namespace to read. Two namespaces of one cluster "
-                    "are two sources.",
-                    "zh-CN": "要读取的 Kubernetes 命名空间。同一集群的两个命名空间是两个数据源。",
+                    "are two connections.",
+                    "zh-CN": "要读取的 Kubernetes 命名空间。同一集群的两个命名空间是两个连接。",
                 },
                 pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?",
             ),
             ssh_alias_field(
                 required=False,
                 hint={
-                    "en": "Optional. A Host in ~/.ssh/config on {where} that has kubectl and "
+                    "en": "A Host in ~/.ssh/config on {where} that has kubectl and "
                     "a kubeconfig. Leave empty to run kubectl on {where}.",
-                    "zh-CN": "可选。{where} ~/.ssh/config 里的 Host，该主机需有 kubectl 和 "
+                    "zh-CN": "{where}的 ~/.ssh/config 里的 Host，该主机需有 kubectl 和 "
                     "kubeconfig。留空则在{where}上运行 kubectl。",
                 },
             ),
@@ -818,8 +832,8 @@ class KubernetesDriver:
                 key="context",
                 label={"en": "Kube context", "zh-CN": "Kube 上下文"},
                 hint={
-                    "en": "Optional. A context of that kubeconfig; empty uses its current context.",
-                    "zh-CN": "可选。该 kubeconfig 中的上下文；留空使用当前上下文。",
+                    "en": "A context of that kubeconfig. Empty uses its current context.",
+                    "zh-CN": "该 kubeconfig 中的上下文；留空使用当前上下文。",
                 },
                 placeholder="cluster-a",
                 pattern="[A-Za-z0-9][A-Za-z0-9._:@\\/\\-]*",

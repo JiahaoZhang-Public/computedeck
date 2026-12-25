@@ -1,0 +1,315 @@
+/* The jobs list: one toolbar line, then a card each for what failed, runs, waits and is paused. */
+.jobs-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.jobs-bar {
+  container-type: inline-size;
+}
+/* A label over each group of a card. */
+:is(.home-jobs, .job-rows) h3 {
+  padding-top: 12px;
+  font: var(--type-meta);
+  font-weight: 600;
+}
+/* With no room for a search of its own width, it takes the next line. */
+.jobs-find {
+  display: flex;
+  flex: 1 1 20rem;
+  align-items: center;
+  gap: 8px;
+}
+.jobs-find select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 14rem;
+}
+.jobs-find .search {
+  flex: 1 1 0%;
+  width: 0;
+  min-width: min(7rem, 100%);
+}
+/* Before anything wraps, the segments draw closer. */
+@container (max-width: 52rem) {
+  .jobs-bar .chips button {
+    gap: 4px;
+    padding-inline: 6px;
+    font-size: 0.875rem;
+  }
+  .jobs-find select {
+    flex-basis: 8rem;
+  }
+}
+/* A phone: the segments have the first line and share it. */
+@container (max-width: 30rem) {
+  .jobs-bar .chips {
+    display: flex;
+    width: 100%;
+  }
+  /* Where the line is short all shrink together, and each figure falls under its word. */
+  .jobs-bar .chips button {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 0 4px;
+    padding: 2px 4px;
+    font-size: 0.8125rem;
+    line-height: 1.25;
+  }
+  .jobs-find {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+  /* A chosen cluster is read in full: the search leaves it the line. */
+  .jobs-find:has(select) .search {
+    flex-basis: 100%;
+  }
+  .jobs-find select {
+    flex: 1 1 8rem;
+    max-width: none;
+  }
+}
+/* A narrow note never ends on a lone letter. */
+.jobs-page .partial-note {
+  text-wrap: balance;
+}
+
+.job-rows {
+  container-type: inline-size;
+}
+/* A heading too long for its line wraps between its words and its figure first. */
+.job-rows .panel-header h2 {
+  flex-wrap: wrap;
+}
+/* Each row is its own grid, so the first column is set: what happens starts on one line,
+   however long the time at the end is. */
+.job-rows .item-open {
+  grid-template-columns: calc((100% - 13rem) * 0.57) minmax(0, 1fr) minmax(11rem, max-content);
+  column-gap: 16px;
+}
+/* The pointer's tint stays well below the opened row's. */
+.job-rows .item:not(.selected) > .item-open:is(a, button):hover {
+  background: color-mix(in srgb, var(--bg-selected) 40%, transparent);
+}
+.job-note {
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+.job-cause {
+  color: var(--status-error-fg);
+}
+.job-old {
+  color: var(--status-warn-fg);
+}
+.job-progress {
+  display: grid;
+  gap: 4px;
+  font: var(--type-meta);
+}
+.job-progress i {
+  width: 100%;
+  max-width: 10rem;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--bg-control);
+}
+.job-progress b {
+  display: block;
+  height: 100%;
+  background: var(--border-strong);
+}
+.job-progress.near b {
+  background: var(--status-warn-shape);
+}
+/* Where a job runs and whose it is stay on a phone too. */
+.job-rows .item-name small {
+  display: block;
+}
+/* The time keeps the last column, with or without something in the middle. */
+.job-rows .item-end {
+  grid-column: -2;
+}
+/* Too narrow for three columns, as beside an open panel: the name and the time head each row;
+   what happens and where have a line each. */
+@container (max-width: 45rem) {
+  .job-rows .item-open {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0;
+    align-content: center;
+    align-items: baseline;
+  }
+  .job-rows .item-name {
+    display: contents;
+  }
+  .job-rows .item-name strong {
+    grid-area: 1 / 1;
+  }
+  .job-rows .item-name small {
+    grid-area: 3 / 1 / 4 / 3;
+    white-space: normal;
+  }
+  .job-rows .item-end {
+    grid-area: 1 / 2;
+    padding-inline-start: 12px;
+  }
+  .job-rows .item-what {
+    grid-area: 2 / 1 / 3 / 3;
+    color: var(--fg-muted);
+  }
+  /* A running job says where it is, and at the end how much of its limit it has used. */
+  .job-rows .item-open:has(.job-progress) {
+    .item-name small {
+      grid-area: 2 / 1;
+    }
+    .item-what {
+      grid-area: 2 / 2;
+      padding-inline-start: 12px;
+      text-align: end;
+    }
+    .job-progress i {
+      display: none;
+    }
+  }
+}
+/* A panel's own list, and a phone. */
+@container (max-width: 28rem) {
+  /* When a run's first task ends takes more words than a time: a line of its own. */
+  .job-rows .item-open:has(.first-end) {
+    .item-name strong {
+      grid-column: 1 / 3;
+    }
+    .item-end {
+      grid-area: 2 / 1 / 3 / 3;
+      max-width: none;
+      padding: 0;
+      text-align: start;
+    }
+    .item-what {
+      grid-row: 3;
+    }
+    .item-name small {
+      grid-row: 4;
+    }
+  }
+}
+/* A phone, where the panel covers the list: a line each, and nothing cut. */
+@container (max-width: 24rem) {
+  .job-rows .item-end {
+    max-width: 9.5rem;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .job-rows .item-name :is(strong, small) {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    /* A name over two lines never leaves a figure alone on the second. */
+    text-wrap: balance;
+  }
+  /* A count follows the name's last word: no line ends with the dot between them. */
+  .job-rows .item-name strong:has(.job-note) {
+    text-wrap: wrap;
+  }
+  .job-rows .item-name .job-note,
+  .job-rows .item-name .job-note .nowrap {
+    display: inline;
+    white-space: nowrap;
+  }
+  .job-rows .item-open:has(.job-progress) {
+    .item-name small {
+      grid-area: 2 / 1 / 3 / 3;
+    }
+    .item-what {
+      grid-area: 3 / 1 / 4 / 3;
+      padding: 0;
+    }
+    .job-progress {
+      grid-template-columns: minmax(0, 6rem) max-content;
+      justify-content: start;
+      align-items: center;
+      gap: 8px;
+    }
+    .job-progress i {
+      display: block;
+      order: -1;
+    }
+  }
+}
+/* Beside a panel on a small screen, the time steps down a size to leave the name its line. */
+@container (max-width: 18rem) {
+  .job-rows .item-end {
+    padding-inline-start: 8px;
+    font-size: 0.8125rem;
+  }
+}
+/* At twice the text size every part stands under the last, so no name loses its end. */
+@container (max-width: 16rem) {
+  .job-rows .item-open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .job-rows .item-end {
+    padding: 0;
+    text-align: start;
+    white-space: normal;
+  }
+  .job-rows .item-open:has(.job-progress) .job-progress {
+    grid-template-columns: minmax(0, 1fr);
+    margin-block: 4px 0;
+  }
+}
+/* Compact, at a desk: a row on one line, or two beside a panel. No name, number or count is cut;
+   the middle column, mostly empty, gives way first. */
+@media (min-width: 64em) and (pointer: fine) {
+  [data-density='compact'] .job-rows {
+    --card-pad: 16px;
+    .item {
+      --row-h: 2rem;
+      --row-two-h: 2rem;
+    }
+    .item-name :is(strong, small) {
+      white-space: normal;
+    }
+    @container (min-width: 45.01rem) {
+      .item-open {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(9rem, max-content);
+      }
+      .item-name {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 12px;
+      }
+    }
+    @container (min-width: 24.01rem) and (max-width: 45rem) {
+      .item-open {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+      }
+      .item-open .item-name strong {
+        grid-area: 1 / 1 / 2 / 3;
+      }
+      .item-open .item-end {
+        grid-area: 1 / 3;
+      }
+      .item-open .item-what {
+        grid-area: 2 / 1;
+        max-width: 17rem;
+        padding: 0 12px 0 0;
+        text-align: start;
+      }
+      .item-open .item-name small {
+        grid-area: 2 / 2 / 3 / 4;
+      }
+      /* Two causes take a line of their own. */
+      .item-open:has(.job-cause .part) .item-what {
+        grid-area: 2 / 1 / 3 / 4;
+        max-width: none;
+      }
+      .item-open:has(.job-cause .part) .item-name small {
+        grid-area: 3 / 1 / 4 / 4;
+      }
+    }
+  }
+}

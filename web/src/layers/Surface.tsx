@@ -1,7 +1,8 @@
-import { desktopMedia } from '../breakpoints';
+import { besideMedia, phoneMedia } from '../breakpoints';
 import { useLayoutEffect, useState } from 'react';
-import type { ReactNode, Ref } from 'react';
+import type { KeyboardEventHandler, ReactNode, Ref } from 'react';
 import { useLayer, useMedia, fieldKey, captureOpener } from './stack';
+import { useSheetDrag } from './useSheetDrag';
 
 type Props = {
   children: ReactNode;
@@ -23,7 +24,8 @@ export function Sheet({
   returnFocus,
   opener,
   dismissOutside = true,
-}: Props & { dismissOutside?: boolean }) {
+  onKeyDown,
+}: Props & { dismissOutside?: boolean; onKeyDown?: KeyboardEventHandler }) {
   const ref = useLayer({
     modal: true,
     close,
@@ -33,21 +35,31 @@ export function Sheet({
     returnFocus,
     anchor: opener,
   });
+  useSheetDrag(ref, close, dismissOutside);
+  const phone = useMedia(phoneMedia);
   useLayoutEffect(() => {
     const node = ref.current!;
     // Lazy forms and translated, wrapping action bars can change height after opening.
-    const measure = () => {
-      const bars = [...node.querySelectorAll<HTMLElement>('.modal-footer, .drawer-actions')].filter(
-        (bar) => bar.closest('dialog') === node,
+    const stuck = '.modal-header, .modal-footer, .drawer-actions';
+    const tallest = (selector: string) =>
+      Math.max(
+        0,
+        ...[...node.querySelectorAll<HTMLElement>(selector)]
+          .filter((bar) => bar.closest('dialog') === node)
+          .map((bar) => bar.getBoundingClientRect().height),
       );
-      const height = Math.max(0, ...bars.map((bar) => bar.getBoundingClientRect().height));
-      node.style.scrollPaddingBottom = `${height + 8}px`;
+    const measure = () => {
+      node.style.scrollPaddingBottom = `${tallest('.modal-footer, .drawer-actions') + 8}px`;
+      // Where a dialog has a header that stays, a field scrolled to is not left behind it, nor
+      // is the name above the field.
+      const head = tallest('.modal-header');
+      if (head) node.style.scrollPaddingTop = `${head + 40}px`;
     };
     const resize = new ResizeObserver(measure);
     const observe = () => {
       resize.disconnect();
       resize.observe(node);
-      node.querySelectorAll('.modal-footer, .drawer-actions').forEach((bar) => resize.observe(bar));
+      node.querySelectorAll(stuck).forEach((bar) => resize.observe(bar));
       measure();
     };
     const content = new MutationObserver(observe);
@@ -66,7 +78,10 @@ export function Sheet({
       aria-labelledby={labelledBy}
       tabIndex={-1}
       className={`layer-sheet ${className}`}
+      onKeyDown={onKeyDown}
     >
+      {/* What closes on a tap outside is a sheet on a phone, and can be pulled down there. */}
+      {dismissOutside && phone && <div className="sheet-grabber" aria-hidden="true" />}
       {children}
     </dialog>
   );
@@ -83,13 +98,28 @@ export function FocusView(props: Props) {
 export function ContextPanel({
   onStep,
   ...props
-}: Props & { onStep?: (direction: number) => void }) {
-  const wide = useMedia(desktopMedia);
+}: Props & { onStep?: (direction: number, from: Element) => void }) {
+  const wide = useMedia(besideMedia);
   const [opener] = useState(captureOpener);
+  const onKeyDown: KeyboardEventHandler = (event) => {
+    if (!onStep || fieldKey(event.nativeEvent) || event.shiftKey || !['j', 'k'].includes(event.key))
+      return;
+    const target = event.target as Element;
+    // A question asked over the pane keeps its keys.
+    const dialog = target.closest('dialog');
+    if (dialog && dialog !== event.currentTarget) return;
+    event.preventDefault();
+    onStep(event.key === 'j' ? 1 : -1, target);
+  };
   return wide ? (
-    <Beside {...props} opener={opener} onStep={onStep} />
+    <Beside {...props} opener={opener} onKeyDown={onKeyDown} />
   ) : (
-    <Sheet {...props} opener={opener} className={`drawer ${props.className ?? ''}`} />
+    <Sheet
+      {...props}
+      opener={opener}
+      className={`drawer ${props.className ?? ''}`}
+      onKeyDown={onKeyDown}
+    />
   );
 }
 function Beside({
@@ -100,8 +130,8 @@ function Beside({
   returnFocusId,
   returnFocus,
   opener,
-  onStep,
-}: Props & { onStep?: (direction: number) => void }) {
+  onKeyDown,
+}: Props & { onKeyDown: KeyboardEventHandler }) {
   const ref = useLayer({ modal: false, close, returnFocusId, returnFocus, anchor: opener });
   return (
     <aside
@@ -109,17 +139,7 @@ function Beside({
       ref={ref}
       aria-labelledby={labelledBy}
       tabIndex={-1}
-      onKeyDown={(event) => {
-        if (
-          !onStep ||
-          fieldKey(event.nativeEvent) ||
-          event.shiftKey ||
-          !['j', 'k'].includes(event.key)
-        )
-          return;
-        event.preventDefault();
-        onStep(event.key === 'j' ? 1 : -1);
-      }}
+      onKeyDown={onKeyDown}
     >
       {children}
     </aside>

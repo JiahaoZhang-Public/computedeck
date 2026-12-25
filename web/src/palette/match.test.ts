@@ -26,6 +26,13 @@ it('ranks a label that starts with the query above one that only contains it', (
   );
 });
 
+it('takes a single letter for the start of a word, as in "cluster d"', () => {
+  expect(matchText('cluster d', 'Cluster D')).not.toBeNull();
+  expect(matchText('cluster d', 'Cluster A · Nodes')).toBeNull();
+  expect(matchText('cluster d', 'Cluster A', ['node', 'data center'])).not.toBeNull();
+  expect(matchText('cluster d', 'Cluster A', ['node', 'loaded'])).toBeNull();
+});
+
 it('accepts an abbreviation only from the start of a word', () => {
   expect(matchText('wtr', 'Where to run')?.ranges).toEqual([
     [0, 1],
@@ -45,4 +52,10 @@ it('splits a label into plain and matched pieces', () => {
     { text: '-box', hit: false },
   ]);
   expect(highlight('Jobs', [])).toEqual([{ text: 'Jobs', hit: false }]);
+});
+
+it('ranks several words that are one of its own above the same words found apart', () => {
+  const there = matchText('cluster a', 'llm-sft / lr sweep', ['Cluster A'])!;
+  const apart = matchText('cluster a', 'rl-agent / rollout', ['Cluster B'])!;
+  expect(there.score).toBeGreaterThan(apart.score);
 });

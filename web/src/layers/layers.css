@@ -1,4 +1,4 @@
-/* C4 bands: web/src/breakpoints.ts (600 / 1200). */
+/* Widths: web/src/breakpoints.ts. */
 .layer-sheet {
   position: fixed;
   inset: 0;
@@ -11,7 +11,8 @@
   border-radius: 12px;
   box-shadow: var(--shadow-pop);
   overscroll-behavior: contain;
-  scroll-padding: 8px 0 calc(80px + env(safe-area-inset-bottom));
+  /* A phone's sheet keeps its name at the top and its buttons at the foot. */
+  scroll-padding: 112px 0 calc(80px + env(safe-area-inset-bottom));
   animation: fade var(--dur-base) ease-out;
 }
 .layer-sheet::backdrop {
@@ -22,6 +23,7 @@
   height: 100dvh;
   max-height: none;
   width: min(480px, calc(100vw - 48px));
+  padding-right: env(safe-area-inset-right);
   border-radius: 12px 0 0 12px;
 }
 dialog.focus-view {
@@ -37,28 +39,61 @@ dialog.focus-view {
   background: var(--bg-overlay);
   padding-bottom: calc(12px + env(safe-area-inset-bottom));
 }
+/* A long form scrolls under its name and ×, which stay in sight like its buttons. */
+.focus-view .modal-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: -8px;
+  padding-bottom: 8px;
+  background: var(--bg-overlay);
+}
+/* The × takes no room of its own: it stays level with the name. */
+.focus-view .modal-close {
+  position: sticky;
+  z-index: 2;
+  display: grid;
+  margin: calc(33px - var(--control-h) / 2) calc(32px - var(--control-h) / 2)
+    calc(-33px - var(--control-h) / 2) auto;
+}
 dialog.confirm-dialog {
   padding: 20px;
   width: min(480px, calc(100vw - 32px));
 }
 .confirm-dialog h2 {
-  font-size: 17px;
-  line-height: 24px;
+  font-size: 1.25rem;
+  line-height: 1.5rem;
 }
+.confirm-dialog p {
+  margin-top: 8px;
+  color: var(--fg-muted);
+}
+/* A question is short enough never to scroll, and its padded box would push a stuck bar up. */
 .confirm-dialog .modal-footer {
+  position: static;
   margin: 20px -20px -20px;
 }
+.confirm-dialog .button.danger {
+  background: var(--red);
+  color: var(--surface);
+}
 .drawer.context-panel {
-  /* A pane beside the list: below the title bar, a hairline edge, no shadow. */
-  top: var(--topbar-h);
+  /* A pane beside the page, from top to bottom: a hairline edge, no shadow. */
   bottom: max(var(--tabbar-space), var(--hint-h));
   width: var(--panel-w);
   z-index: 20;
   border-radius: 0;
   box-shadow: none;
-  scroll-padding: 8px 0 88px;
+  scroll-padding: 72px 0 88px;
 }
-.app-shell:has(.context-panel) .main > :not(.topbar) {
+/* Its name and × stay in sight while the panel scrolls. */
+.drawer > .drawer-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: inherit;
+}
+.app-shell:has(.context-panel) .main > * {
   margin-right: var(--panel-w);
 }
 .layer-popover {
@@ -78,6 +113,14 @@ dialog.confirm-dialog {
 :is(.layer-popover, .touch-popover) [role='menu'] {
   min-width: 200px;
 }
+:is(.layer-popover, .touch-popover) [role='group']:not(:first-child) {
+  border-top: 1px solid var(--border-muted);
+}
+:is(.layer-popover, .touch-popover) [role='group'] > p {
+  padding: 8px 12px 0;
+  color: var(--fg-muted);
+  font: var(--type-meta);
+}
 :is(.layer-popover, .touch-popover) [role^='menuitem'] {
   display: block;
   width: 100%;
@@ -95,17 +138,28 @@ dialog.confirm-dialog {
   color: var(--fg-subtle);
 }
 .touch-popover {
-  padding: 16px;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
 }
 .toasts {
   position: fixed;
   z-index: 80;
-  right: 12px;
-  bottom: max(var(--chrome-bottom, 8px), env(safe-area-inset-bottom));
+  /* At the foot, beside a panel: the toolbar at the top and the panel's buttons stay in reach. */
+  bottom: 16px;
+  right: 16px;
   display: grid;
+  justify-items: end;
   gap: 8px;
-  width: min(400px, calc(100vw - 24px));
+  width: min(25rem, calc(100vw - 32px));
   pointer-events: none;
+}
+.app-shell:has(.context-panel) .toasts {
+  right: calc(var(--panel-w) + 16px);
+}
+/* Beside a dialog, or over it where there is no room, but on the side without its buttons. */
+.layer-sheet .toasts {
+  right: auto;
+  left: 16px;
+  width: clamp(15rem, 50vw - 392px, 25rem);
 }
 .toast {
   display: flex;
@@ -137,21 +191,39 @@ dialog.confirm-dialog {
   background: transparent;
   flex: none;
 }
+/* An action goes under its sentence, which so keeps the toast's width. */
+.toast:has(> .button) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.toast > .button {
+  grid-area: 2 / 1 / auto / -1;
+  justify-self: end;
+}
+/* Words alone do not look pressable; the colour of a link does. */
+.toast:not(.error) > .button {
+  color: var(--accent-text);
+}
+.toast:has(> .button) > .icon-button {
+  grid-area: 1 / 3;
+}
 .toast.error {
   background: var(--status-error-bg);
   color: var(--fg-default);
   border-color: var(--status-error-fg);
 }
-.layer-errors > div {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px;
-  border-bottom: 1px solid var(--border-default);
-}
-@media (max-width: 599px) {
+@media (max-width: 37.49em) {
+  /* A thumb's page: above the tab bar, and above the buttons of a sheet. */
+  .toasts {
+    bottom: max(var(--chrome-bottom, 8px), env(safe-area-inset-bottom));
+    right: 12px;
+    width: calc(100vw - 24px);
+  }
+  .layer-sheet .toasts {
+    left: 12px;
+    bottom: 5rem;
+    width: calc(100vw - 24px);
+  }
   .layer-sheet.drawer,
   .touch-popover {
     inset: auto 0 0;
@@ -159,9 +231,39 @@ dialog.confirm-dialog {
     width: 100vw;
     height: calc(100dvh - 32px);
     border-radius: 16px 16px 0 0;
+    animation: rise var(--dur-slow) cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .touch-popover {
+  .touch-popover,
+  .layer-sheet.more-sheet {
     height: auto;
+  }
+  .more-sheet .sidebar-footer {
+    padding-top: 2px;
+  }
+  /* The bar and the name stay while the sheet scrolls: they say what it is and pull it down. */
+  .sheet-grabber,
+  .layer-sheet .drawer-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg-overlay);
+  }
+  .sheet-grabber {
+    flex: none;
+    height: 16px;
+    background: linear-gradient(var(--fg-subtle) 0 0) center / 36px 4px no-repeat var(--bg-overlay);
+  }
+  .layer-sheet .drawer-header {
+    top: 16px;
+  }
+  .touch-popover .sheet-grabber {
+    margin: -16px 0 8px;
+    height: 28px;
+  }
+  .sheet-grabber,
+  .layer-sheet .drawer-header,
+  :is(.touch-popover, .more-sheet) h2 {
+    touch-action: none;
   }
   .focus-view:not(.confirm-dialog) {
     width: 100vw;
@@ -170,6 +272,18 @@ dialog.confirm-dialog {
     margin: 0;
     border: 0;
     border-radius: 0;
+  }
+  /* Its buttons are at the foot of the screen, however short the form. */
+  .focus-view:not(.confirm-dialog)[open],
+  .focus-view > form {
+    display: flex;
+    flex-direction: column;
+  }
+  .focus-view > form {
+    flex: 1 0 auto;
+  }
+  .focus-view .modal-footer:not(.confirm-dialog *) {
+    margin-top: auto;
   }
 }
 
@@ -191,15 +305,26 @@ html:has(dialog[open]) {
     transform: translateY(16px);
   }
 }
-@media (max-width: 599px) {
-  .layer-sheet.drawer,
-  .touch-popover {
-    animation: rise var(--dur-slow) cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-}
 
 .focus-view .modal-header h2,
 .drawer .drawer-header h2 {
-  font-size: 17px;
-  line-height: 24px;
+  font-size: 1.25rem;
+  line-height: 1.5rem;
+}
+/* So little height is a page enlarged four times: nothing but its text keeps a place there. */
+@media (max-height: 25em) {
+  :is(
+    .topbar,
+    .drawer > :is(.drawer-actions, .drawer-header),
+    .focus-view :is(.modal-header, .modal-close)
+  ) {
+    position: static;
+  }
+}
+@media (forced-colors: active) {
+  .nav-count {
+    outline: 1px solid;
+    background: Canvas;
+    color: CanvasText;
+  }
 }

@@ -19,6 +19,7 @@ from .store import PROBE_INTERVAL, Store, manual_state, now
 logger = logging.getLogger("computedeck")
 # Settings whose change means an in-flight result belongs to an old connection.
 CONNECTION_KEYS = ("ssh_alias", "enabled", "credential", "username", "options", "node")
+LONGEST_BACKOFF = 1800
 PERCENTAGES = ("gpu_utilization", "gpu_utilization_max", "cpu_utilization", "memory_utilization")
 # What a check may change on an instance a source lists. The source stays the authority for
 # its inventory, its GPUs in use and when it was listed.
@@ -61,40 +62,55 @@ class Collector:
         self.probes: set[str] = set()
         self.probe_semaphore = asyncio.Semaphore(2)
         self.tasks: set[asyncio.Task[Any]] = set()
+        self._faults: dict[str, Any] | None = None
 
     @property
     def store(self) -> Store:
         return self.runtime.store
 
-    def attention_items(self, dashboard: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        state = self.store.attention_state()
-        return attention.derive(
-            self.store.dashboard() if dashboard is None else dashboard,
-            [drivers.describe(name) for name in drivers.names()],
-            now=datetime.fromisoformat(now()),
-            state=state,
-            loop_errors=self.runtime.loop_errors,
-            unreadable_rows=self.store.unreadable_rows(),
-            plugin_status={
+    def service_state(self) -> dict[str, Any]:
+        """What attention needs from the running service rather than from the database."""
+        return {
+            "loop_errors": dict(self.runtime.loop_errors),
+            "plugin_status": {
                 context.id: {**context.status(), "enabled": context.enabled}
                 for context in self.contexts
             },
+        }
+
+    def attention_items(
+        self,
+        dashboard: dict[str, Any] | None = None,
+        *,
+        store: Store | None = None,
+        service: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """``store`` and ``service`` let a threaded read pass its own snapshot of both."""
+        store = store or self.store
+        state = store.attention_state()
+        return attention.derive(
+            store.dashboard() if dashboard is None else dashboard,
+            [drivers.describe(name) for name in drivers.names()],
+            now=datetime.fromisoformat(now()),
+            state=state,
+            unreadable_rows=store.unreadable_rows(),
+            **(service or self.service_state()),
         )
 
-    def clear_resolved_attention(self) -> None:
+    def clear_resolved_attention(self, dashboard: dict[str, Any] | None = None) -> None:
         state = self.store.attention_state()
         # Invalid acknowledgement rows are disposable, unlike collected records.
         self.store.delete_attention_state(list(self.store.unreadable.get("attention_state", ())))
         if not state:
             return
-        current = {item["key"]: item["fingerprint"] for item in self.attention_items()}
+        current = {item["key"]: item["fingerprint"] for item in self.attention_items(dashboard)}
         self.store.delete_attention_state(
             [key for key, saved in state.items() if current.get(key) != saved["fingerprint"]]
         )
 
-    def try_clear_resolved_attention(self) -> None:
+    def try_clear_resolved_attention(self, dashboard: dict[str, Any] | None = None) -> None:
         try:
-            self.clear_resolved_attention()
+            self.clear_resolved_attention(dashboard)
         except Exception:
             logger.exception("Attention cleanup failed")
 
@@ -125,7 +141,9 @@ class Collector:
             if not source or not source["enabled"]:
                 self.clear_inactive_commit_errors()
                 return
-            async with self.runtime.semaphore, self.runtime.cluster_lock(source["cluster_id"]):
+            # The cluster first: logins waiting for one slow cluster must not take the
+            # slots that the other clusters could use.
+            async with self.runtime.cluster_lock(source["cluster_id"]), self.runtime.semaphore:
                 await self._collect(source_id)
                 self.runtime.loop_errors.pop(f"collector:commit:{source_id}", None)
         except Exception as error:
@@ -144,6 +162,7 @@ class Collector:
         source.update(status="syncing", last_attempt=now())
         self.store.save_source(source)
         changes: list[dict[str, Any]] = []
+        batch = None
         try:
             old = self.store.snapshot(source_id)
             # An upgrade needs a full history baseline even with a recent 0.5 success.
@@ -168,15 +187,11 @@ class Collector:
                 first=not source.get("last_success"),
                 service_gap=self.store.service_gap(),
             )
-            # Write only a successful collection. Failures preserve last good snapshots.
-            self.store.save_snapshot(source_id, batch.snapshot())
-            if batch.finished is not None and "history" in batch.capabilities:
-                try:
-                    self.store.record_job_waits(source, batch.finished)
-                except Exception as error:
-                    # Ancillary history must not discard collected job events. Do not
-                    # log the exception text: a storage error can contain row data.
-                    logger.warning("Could not record wait history (%s)", type(error).__name__)
+            # See backups._silence: these endings and starts may have been announced already.
+            if source.pop("restored", False):
+                for event in changes:
+                    if event["type"].startswith("job."):
+                        event["silent"] = True
             source.update(
                 status="ready",
                 last_success=now(),
@@ -205,14 +220,12 @@ class Collector:
                 self.store.save_source(current)
             return
         except Exception as error:
+            batch = None
             source.update(
                 status="error", error=_error(error), failures=source.get("failures", 0) + 1
             )
             changes = events.failed({**source, "status_before": status_before}, source["error"])
-        delay = source["interval_minutes"] * 60
-        if source.get("failures", 0):
-            delay = max(delay, min(1800, 60 * 2 ** min(source["failures"], 5)))
-        source["next_due_at"] = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
+        source["next_due_at"] = _next_due(source)
         current = self.store.source(source_id)
         if not current or any(current.get(key) != source.get(key) for key in CONNECTION_KEYS):
             # Deleted, or reconnected while this attempt ran: the edit already reset the
@@ -222,12 +235,47 @@ class Collector:
         if any(current.get(key) != source.get(key) for key in ("interval_minutes", "name")):
             source.update(interval_minutes=current["interval_minutes"], name=current["name"])
             source["next_due_at"] = now()
-        self.store.save_source(source)
-        if changes:
-            self.store.add_events(changes)
+        # Together or not at all: after a lost write the next collection sees the same
+        # change again, so no start or ending is missed.
+        try:
+            with self.store.transaction():
+                # Only a successful collection replaces the last good snapshot.
+                if batch is not None:
+                    self.store.save_snapshot(source_id, batch.snapshot())
+                self.store.save_source(source)
+                if changes:
+                    self.store.add_events(changes)
+        except Exception as error:
+            self._record_unsaved(source_id, status_before, error)
+            return
+        if batch is not None and batch.finished is not None and "history" in batch.capabilities:
+            try:
+                self.store.record_job_waits(source, batch.finished)
+            except Exception as error:
+                # Do not log the exception text: a storage error can contain row data.
+                logger.warning("Could not record wait history (%s)", type(error).__name__)
+        dashboard = None
         if source["status"] == "ready":
-            self.store.record_history()
-            write_config(self.store.dashboard()["instances"], self.runtime.data_dir)
+            dashboard = self.store.record_history()
+            write_config(dashboard["instances"], self.runtime.data_dir)
+        self.try_clear_resolved_attention(dashboard)
+
+    def _record_unsaved(self, source_id: str, status_before: Any, error: Exception) -> None:
+        """A result that could not be stored is a failed collection, with the same backoff."""
+        # The type only: a storage error can contain row data.
+        kind = type(error).__name__
+        logger.warning("Could not save the collection of %s (%s)", source_id, kind)
+        source = self.store.source(source_id)
+        if not source:
+            return
+        failure = message("collection_failed", detail=f"could not be saved ({kind})")
+        source.update(status="error", error=failure, failures=source.get("failures", 0) + 1)
+        source["next_due_at"] = _next_due(source)
+        with self.store.transaction():
+            self.store.save_source(source)
+            self.store.add_events(
+                events.failed({**source, "status_before": status_before}, failure)
+            )
         self.try_clear_resolved_attention()
 
     async def _batch(self, source: dict[str, Any]) -> drivers.Batch:
@@ -356,7 +404,7 @@ class Collector:
                             raise ProbeConflict("endpoint_changed") from None
             current = persist({**result, "ssh_error": None})
             self.store.record_instance_sample(current, result, result.get("observed_at") or attempt)
-            self.store.record_history()
+            dashboard = self.store.record_history()
         except ProbeConflict:
             raise
         except Exception as error:
@@ -364,7 +412,7 @@ class Collector:
             self.try_clear_resolved_attention()
             raise
         else:
-            self.try_clear_resolved_attention()
+            self.try_clear_resolved_attention(dashboard)
             return current
         finally:
             self.probes.discard(instance_id)
@@ -374,6 +422,8 @@ class Collector:
         source = self.store.source(instance.get("source_id") or "")
         node = self.store.node(source.get("node") or "") if source else None
         jump = routes.jump_alias(node)
+        if source and source["driver"] == "ssh":
+            instance = {**instance, "login": source["username"]}
         if node is None or jump is None:
             return await probe_instance(instance)
         try:
@@ -396,6 +446,21 @@ class Collector:
                 source.update(status="error", error=error, next_due_at=now())
                 self.store.save_source(source)
 
+    def _record_faults(self) -> None:
+        """Keep what only this process knows where the terminal commands can read it."""
+        plugins: dict[str, dict[str, Any]] = {}
+        for context in self.contexts:
+            status = context.status()
+            plugins[context.id] = {
+                "enabled": context.enabled,
+                **{key: status[key] for key in ("error", "delivery_failures") if key in status},
+            }
+        faults = {"loop_errors": dict(self.runtime.loop_errors), "plugins": plugins}
+        # The first pass also writes "none", which clears what an earlier run left.
+        if faults != self._faults:
+            self.store.record_faults(faults)
+            self._faults = faults
+
     async def run(self) -> None:
         while True:
             try:
@@ -405,23 +470,37 @@ class Collector:
                 self.runtime.report("collector:schedule", error)
                 # One bad row must not stop collection for every other source.
                 logger.exception("Scheduling pass failed")
+            try:
+                self._record_faults()
+            except Exception:
+                logger.exception("Could not record the service's faults")
             await asyncio.sleep(15)
 
     def _schedule(self) -> None:
         self._heartbeat()
         for source in self.store.sources():
-            if source["enabled"]:
-                due = source.get("next_due_at")
-                if not due or datetime.fromisoformat(due) <= datetime.now(UTC):
-                    self.enqueue(source["id"])
+            if source["enabled"] and _due(source):
+                self.enqueue(source["id"])
+        self.probe_monitored()
+
+    def probe_monitored(self, *, due: bool = True) -> bool:
+        """Start a check of each machine with automatic reading that is due one, or of every
+        one when the reader asks. True if any was started."""
+        started = False
         for instance in self.store.manual_instances():
-            if instance.get("monitoring") and instance["id"] not in self.probes:
-                attempted = instance.get("last_probe_attempt")
-                if (
-                    not attempted
-                    or datetime.now(UTC) - datetime.fromisoformat(attempted) >= PROBE_INTERVAL
-                ):
-                    self.spawn(self._auto_probe(instance["id"]))
+            if not instance.get("monitoring") or instance["id"] in self.probes:
+                continue
+            attempted = instance.get("last_probe_attempt")
+            # An attempt in the future was made before the clock was set back.
+            if (
+                due
+                and attempted
+                and abs(datetime.now(UTC) - datetime.fromisoformat(attempted)) < PROBE_INTERVAL
+            ):
+                continue
+            self.spawn(self._auto_probe(instance["id"]))
+            started = True
+        return started
 
     def _heartbeat(self) -> None:
         self.store.record_heartbeat(now())
@@ -436,6 +515,22 @@ class Collector:
             task.cancel()
         if self.tasks:
             await asyncio.wait(list(self.tasks), timeout=seconds)
+
+
+def _next_due(source: dict[str, Any]) -> str:
+    delay = source["interval_minutes"] * 60
+    if source.get("failures", 0):
+        delay = max(delay, min(LONGEST_BACKOFF, 60 * 2 ** min(source["failures"], 5)))
+    return (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
+
+
+def _due(source: dict[str, Any]) -> bool:
+    due = source.get("next_due_at")
+    if not due:
+        return True
+    ahead = (datetime.fromisoformat(due) - datetime.now(UTC)).total_seconds()
+    # Further ahead than any delay this service sets: the clock was set back meanwhile.
+    return ahead <= 0 or ahead > max(LONGEST_BACKOFF, source["interval_minutes"] * 60)
 
 
 def _error(error: BaseException) -> dict[str, Any]:

@@ -1,0 +1,66 @@
+/* History: a card a day, one line an event. */
+.history-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+/* The two filters keep their words, and take the next line with search before it is squeezed. */
+.history-bar .jobs-find {
+  min-width: min(29rem, 100%);
+}
+.history-bar .jobs-find select {
+  flex: 0 0 auto;
+}
+@container (max-width: 30rem) {
+  .history-bar .jobs-find select {
+    flex: 1 1 8rem;
+  }
+}
+.history,
+.history > [data-detail-list] {
+  display: grid;
+  gap: 16px;
+}
+.history .activity-feed-action {
+  justify-self: center;
+}
+.activity .item-what {
+  text-wrap: balance;
+}
+/* A name keeps its count, or its sentence, on a second line if need be. */
+.history .item-name strong {
+  white-space: normal;
+}
+/* The chevron stands in this room and takes none of the line: it never wraps alone. */
+.history summary strong {
+  padding-inline-end: 16px;
+}
+.history summary strong::after {
+  margin-inline-end: -15px;
+}
+.activity-group > details {
+  flex: 1;
+  min-width: 0;
+}
+.activity-group summary {
+  cursor: pointer;
+}
+/* What a group holds is set in by its names alone, so the other columns stay in line. */
+.activity-group ul .item-name :is(strong, small) {
+  padding-inline-start: 16px;
+}
+@container (max-width: 45rem) {
+  .history .activity-group ul .item-what {
+    padding-inline-start: 16px;
+  }
+}
+.history-rest {
+  padding-block: 8px;
+}
+.activity-details {
+  display: grid;
+  max-width: 40rem;
+  gap: 8px;
+  padding-block: 4px 12px;
+  overflow-wrap: anywhere;
+}

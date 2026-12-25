@@ -33,7 +33,11 @@ afterEach(async () => {
 
 it('keeps an edited credential reference pending until a new collection finishes', async () => {
   const data = serverDemo();
-  const source = { ...data.sources[0], last_attempt: '2026-01-05T10:00:00Z' };
+  const source = {
+    ...data.sources[0],
+    credential: 'env:EXAMPLE_KEY',
+    last_attempt: '2026-01-05T10:00:00Z',
+  };
   const saved = vi.fn(async () => source);
   const close = vi.fn();
   const info = driverInfo([], source.driver);
@@ -66,14 +70,15 @@ it('keeps an edited credential reference pending until a new collection finishes
   );
   await act(async () => root.render(form(source)));
   const credential = container.querySelector<HTMLInputElement>('[name="field:credential"]')!;
-  credential.value = 'keyring:example-new';
+  expect(credential.value).toBe('env:EXAMPLE_KEY');
+  credential.value = 'file:~/example-new';
   await act(async () =>
     container
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
   );
   expect(saved).toHaveBeenCalledWith(
-    expect.objectContaining({ credential: 'keyring:example-new' }),
+    expect.objectContaining({ credential: 'file:~/example-new' }),
     source.id,
   );
   expect(close).not.toHaveBeenCalled();
@@ -97,6 +102,19 @@ it('keeps an edited credential reference pending until a new collection finishes
     ),
   );
   expect(container.textContent).toContain(t('source.check.done'));
+  // After one that failed, the same step asks again and begins at its heading.
+  await act(async () =>
+    root.render(form({ ...source, last_attempt: '2026-01-05T10:10:00Z', status: 'error' })),
+  );
+  const again = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === t('find.again'),
+  )!;
+  again.focus();
+  await act(async () => again.click());
+  expect(api).toHaveBeenCalledWith('/refresh', { source_id: source.id });
+  expect(container.textContent).toContain(t('source.check.running'));
+  expect(container.contains(again)).toBe(false);
+  expect(document.activeElement).toBe(container.querySelector('#modal-title'));
 });
 
 it('cancels a diagnostic request when its view closes', async () => {
@@ -116,11 +134,12 @@ it('does not label normal queued and starting jobs as warnings', () => {
 });
 
 it.each(['en', 'zh-CN'] as const)(
-  'a cold saved-source step 3 in %s checks only after Run check',
+  'a cold saved-source step 3 in %s checks again by itself',
   async (locale) => {
     setLocale(locale);
     const data = serverDemo();
     const source = data.sources[0];
+    vi.mocked(api).mockImplementation(() => new Promise(() => {}));
     history.replaceState(null, '', `#/sources?edit=${encodeURIComponent(source.id)}&step=3`);
     await act(async () =>
       root.render(
@@ -138,20 +157,17 @@ it.each(['en', 'zh-CN'] as const)(
         />,
       ),
     );
-    expect(api).not.toHaveBeenCalled();
-    expect(container.textContent).not.toContain(t('source.check.savedPending'));
-    expect(container.textContent).not.toContain(t('source.check.running'));
-    const run = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === t('source.check.run'),
-    )!;
-    expect(run).toBeDefined();
-    await act(async () => run.click());
     expect(api).toHaveBeenCalledExactlyOnceWith(
       `/sources/${encodeURIComponent(source.id)}/check`,
       {},
       'POST',
       expect.any(Object),
     );
+    // Nothing was saved just now, and nothing is done while the check runs.
     expect(container.textContent).not.toContain(t('source.check.savedPending'));
+    expect(container.textContent).toContain(t('source.check.running'));
+    const footer = [...container.querySelectorAll('.modal-footer button')];
+    expect(footer.map((button) => button.textContent)).toEqual([t('common.close')]);
+    expect(footer[0].className).toBe('button');
   },
 );

@@ -28,6 +28,13 @@ export function loadSshHosts(demo: boolean): Promise<SshHost[]> {
   return hosts;
 }
 
+/** Whether the SSH configuration, read again, names this host; null when it cannot be read. */
+export async function hasSshHost(alias: string): Promise<boolean | null> {
+  cache.delete(false);
+  const hosts = await loadSshHosts(false);
+  return hosts.length ? hosts.some((host) => host.alias === alias) : null;
+}
+
 export function useSshHosts(demo: boolean): SshHost[] {
   const [hosts, setHosts] = useState<SshHost[]>([]);
   useEffect(() => {

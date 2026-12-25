@@ -72,7 +72,7 @@ beforeEach(() => {
         values: {},
         secrets: [],
       }));
-    else if (path === '/api/plugins/notify')
+    else if (path.startsWith('/api/plugins/notify?'))
       result = {
         channels: [channel],
         rules: [{ ...EMPTY_RULE, id: 'rule-1', name: 'Failures', channels: [channel.id] }],
@@ -135,9 +135,9 @@ function button(text: string) {
   );
 }
 
-/** Example mode's own cross, beside the page title. */
+/** Example mode's own cross, beside its label. */
 function leaveExample() {
-  return container.querySelector(`.demo-banner button[aria-label="${t('banner.demoOff')}"]`);
+  return container.querySelector(`.example-mode button[aria-label="${t('banner.demoOff')}"]`);
 }
 
 function expectOnlyReads() {
@@ -151,11 +151,11 @@ function expectOnlyReads() {
 
 it.each([...corePages, 'example-plugin'])('keeps page actions read-only on %s', async (page) => {
   await open(page);
-  expect(container.querySelector('.demo-banner')).not.toBeNull();
+  expect(container.querySelector('.example-mode')).not.toBeNull();
   // Exercise every initially rendered page/drawer action, including disabled controls.
   // The mode switch itself is exercised separately below.
   const buttons = [...container.querySelectorAll('main button, .topbar button')].filter(
-    (item) => !item.closest('.demo-banner'),
+    (item) => !item.closest('.example-mode'),
   );
   expect(buttons.length).toBeGreaterThan(0);
   for (const item of buttons) {
@@ -169,25 +169,35 @@ it.each(['en', 'zh-CN'] as const)(
   'refuses Notify test, delete and editor saves in %s',
   async (locale) => {
     await open('notify', locale);
-    expect(container.querySelector('.demo-banner')?.textContent).toContain(t('banner.demo'));
-    await click(button(t('notify.test')));
+    // The row menus are their own chunk; until it arrives an inert copy holds their place.
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    // Nothing is grey: each control looks as usual and says why nothing happens.
+    const controls = [
+      ...container.querySelectorAll<HTMLElement>(
+        '.notify button:not([aria-haspopup]), .notify [role="switch"]',
+      ),
+    ];
+    expect(controls.length).toBeGreaterThan(2);
+    for (const control of controls) {
+      expect((control as HTMLButtonElement).disabled).toBe(false);
+      await click(control);
+    }
     expect(container.textContent).toContain(t('toast.demoReadOnly'));
-    for (const remove of container.querySelectorAll(`button[aria-label="${t('common.remove')}"]`)) {
-      await click(remove);
-      await click(container.querySelector('.confirm-dialog .modal-footer button:last-child'));
-      expect(container.textContent).toContain(t('toast.demoReadOnly'));
-    }
-    // Both rule and channel edits use the same real request function as the host.
-    const edits = [...container.querySelectorAll(`button[aria-label="${t('common.configure')}"]`)];
-    for (const edit of edits) {
-      await click(edit);
-      const form = container.querySelector('form.inline-editor')!;
+    // Edit and Remove sit behind each row's menu.
+    for (const change of [t('common.remove'), t('common.edit')]) {
+      await click(container.querySelector('.notify-actions button[aria-haspopup]'));
       await act(async () => {
-        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await vi.dynamicImportSettled();
       });
-      expect(form.textContent).toContain(t('toast.demoReadOnly'));
-      await click(button(t('common.cancel')));
+      await click(
+        [...document.querySelectorAll('[role="menuitem"]')].find(
+          (item) => item.textContent === change,
+        ),
+      );
     }
+    expect(container.querySelector('form.inline-editor, .confirm-dialog')).toBeNull();
     expectOnlyReads();
   },
 );
@@ -196,8 +206,14 @@ it.each(['en', 'zh-CN'] as const)(
   'refuses Chat send, delete and attachment upload in %s',
   async (locale) => {
     await open('chat', locale);
-    await click(container.querySelector(`button[aria-label="${t('common.remove')}"]`));
-    await click(button(t('layer.removeMessage')));
+    // The service's channels name its real connections: example data never asks for them.
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).includes('/plugins/chat'))).toEqual(
+      [],
+    );
+    expect(container.querySelector('.chat-channels')!.textContent).toContain('Cluster A');
+    // Named after whoever wrote the message, so the start of the name is what finds it.
+    const remove = t('chat.removeFrom', { author: '|' }).split('|')[0];
+    await click(container.querySelector(`button[aria-label^="${remove}"]`));
     expect(container.textContent).toContain(t('toast.demoReadOnly'));
     const textarea = container.querySelector('textarea')!;
     await act(async () => {
@@ -229,49 +245,54 @@ it('preserves other query parameters and the route when toggling and reloading',
   await click(leaveExample());
   expect(window.location.search).toBe('?remote=1');
   expect(window.location.hash).toBe('#/jobs');
-  expect(container.querySelector('.demo-banner')).toBeNull();
-  await click(container.querySelector('input[role=switch]'));
+  expect(container.querySelector('.example-mode')).toBeNull();
+  await act(async () => {
+    window.location.hash = '#/settings';
+    await vi.dynamicImportSettled();
+  });
+  await click(container.querySelector('#settings-demo')!);
   expect(window.location.search).toBe('?remote=1&demo=true');
-  expect(window.location.hash).toBe('#/jobs');
+  expect(window.location.hash).toBe('#/settings');
   await act(async () => root.unmount());
   root = createRoot(container);
   await act(async () => root.render(<App />));
   await act(async () => {
     await vi.dynamicImportSettled();
   });
-  expect(container.querySelector('.demo-banner')?.textContent).toContain(t('banner.demo'));
+  expect(container.querySelector('.example-mode')?.textContent).toContain(t('banner.demo'));
   expectOnlyReads();
 });
 
-it.each(['en', 'zh-CN'] as const)(
-  'omits the example source count from Settings in %s',
-  async (locale) => {
-    // The service reports its own configured sources, which differ from the example ones.
-    const configured = data.sources.length + 2;
-    const reads = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (path: string, init?: RequestInit) =>
-      path === '/api/health'
-        ? new Response(JSON.stringify({ polling: true, plugins: {}, source_count: configured }))
-        : reads(path, init),
-    );
-    const sources = () =>
-      [...container.querySelectorAll('.settings dl.kv > div')]
-        .find((row) => row.querySelector('dt')?.textContent === t('settings.service.sources'))
-        ?.querySelector('dd')?.textContent;
-    await open('settings', locale);
-    // Settings has no Data sources panel; the only count is the service's own, never the
-    // example data's.
-    expect(sources()).toBe(String(configured));
-    expect(container.textContent).not.toContain('Managed on the Sources page');
-    expect(container.textContent).not.toContain(`${data.sources.length} configured`);
-    await click(leaveExample());
-    expect(sources()).toBe(String(configured));
-  },
-);
+it('shows the data its address names after Back over the switch', async () => {
+  await open('jobs');
+  await act(async () => {
+    window.location.hash = '#/settings';
+    await vi.dynamicImportSettled();
+  });
+  await click(container.querySelector('#settings-demo'));
+  expect(window.location.search).toBe('?remote=1');
+  const reads = () =>
+    fetchMock.mock.calls
+      .map(([path]) => String(path))
+      .filter((path) => path.startsWith('/api/dashboard'));
+  expect(reads().at(-1)).not.toContain('demo=true');
+  // The entry before was left with example data on.
+  await act(async () => {
+    const back = new Promise((done) => window.addEventListener('popstate', done, { once: true }));
+    window.history.back();
+    await back;
+  });
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(window.location.search).toBe('?remote=1&demo=true');
+  expect(container.querySelector('.example-mode')).not.toBeNull();
+  expect(reads().at(-1)).toContain('demo=true');
+});
 
 it.each([
   ['diagnosis', '#attention button'],
-  ['drawer', '.jobs-table tbody tr'],
+  ['drawer', '.job-rows .item-open'],
   ['health panel', '.health-pill'],
 ])('closes the %s when leaving example mode', async (kind, selector) => {
   await open(kind === 'drawer' ? 'jobs' : 'overview');
@@ -279,7 +300,7 @@ it.each([
   expect(container.querySelector('[role="dialog"]')).not.toBeNull();
   await click(leaveExample());
   expect(container.querySelector('[role="dialog"]')).toBeNull();
-  expect(container.querySelector('.demo-banner')).toBeNull();
+  expect(container.querySelector('.example-mode')).toBeNull();
   expectOnlyReads();
 });
 
@@ -330,14 +351,16 @@ it.each(['en', 'zh-CN'] as const)(
     await act(async () => authenticatedDashboard);
     expect(unlocked).toBe(true);
     expect(container.querySelector('.token-gate')).toBeNull();
-    expect(container.querySelector('.demo-banner')).not.toBeNull();
+    expect(container.querySelector('.example-mode')).not.toBeNull();
     expect(window.location.search).toContain('demo=true');
-    // The pill shows the example data: its open attention count, with its age in the label.
+    // The pill is back to the age of the example's own figures, a minute or more later where
+    // the tests before this one took their time.
     const pill = container.querySelector('.health-pill')!;
-    expect(pill.querySelector('.health-count')?.textContent).toBe(
-      String(data.attention!.filter((item) => !item.muted).length),
+    const ages = [0, 1, 2, 3, 4].map((late) =>
+      t('health.updated', { time: t('health.ages', { from: 3 + late, to: 8 + late }) }),
     );
-    expect(pill.getAttribute('aria-label')).toContain(t('time.hoursAgo', { count: 2 }));
+    expect(ages).toContain(pill.textContent);
+    expect(pill.getAttribute('aria-label')).toContain(pill.textContent!);
     await expect(api('/refresh', {})).rejects.toThrow(t('toast.demoReadOnly'));
     const writes = fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET');
     expect(writes).toHaveLength(1);

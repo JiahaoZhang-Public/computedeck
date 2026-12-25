@@ -20,6 +20,7 @@ const pages = [
   ['notify', 'notify'],
   ['chat', 'chat'],
   ['settings', 'settings'],
+  ['help', 'help'],
   ['gallery', '__gallery'],
   ['gallery-compat', '__gallery?compat'],
 ];
@@ -30,7 +31,6 @@ for (const [name, route] of pages) {
     await ready(page);
     await fontGuard(page, locale);
     if (name === 'activity') {
-      await expect(page.locator('.activity-day').first()).toBeVisible();
       await expect(page.locator('.activity > li').first()).toBeVisible();
     }
     const first = await settledScreenshot(page, testInfo, 'first-run');
@@ -83,7 +83,7 @@ test('jobs reason at 1280 zh with panel open @reason-visible', async ({ page }, 
     page.getByRole('complementary').filter({ has: page.locator('#detail-title') }),
   ).toBeVisible();
   // A queued job's short reason label is visible beside the open pane, never clipped.
-  const reasons = page.locator('.jobs-table tbody td.reason .clamp');
+  const reasons = page.locator('main .job-rows .item-what');
   await expect(reasons.first()).toBeVisible();
   const clipped = await reasons.evaluateAll((nodes) =>
     nodes
@@ -104,7 +104,5 @@ test('jobs reason at 1280 zh with panel open @reason-visible', async ({ page }, 
       })
       .map((node) => node.textContent),
   );
-  // The beside panel now selects the stacked layout, where reasons fit. P2 must
-  // retain this guarantee when it adds table column priorities.
   expect(clipped, `Clipped Jobs reasons: ${clipped.join(' | ')}`).toEqual([]);
 });

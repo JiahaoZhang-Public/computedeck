@@ -1,11 +1,12 @@
-import type { Bucket, ChartSeries } from './types';
+import type { Bucket } from './types';
 
-export const W = 760;
-export const H = 120;
-export const LEFT = 36;
+export const W = 640;
+export const H = 112;
 export const timeX = (at: number, start: number, end: number, width = W) =>
-  LEFT + ((at - start) / (end - start)) * (width - LEFT - 8);
-export const y = (value: number, max: number) => H - 8 - (value / max) * (H - 16);
+  ((at - start) / (end - start)) * width;
+/** Four pixels of air above and below, so a line at 0 or at the top keeps its width. */
+export const y = (value: number, max: number, height = H) =>
+  height - 4 - (value / max) * (height - 8);
 
 /** Break only at gaps; an edge touching a lower bound is dashed. */
 export function segments(buckets: Bucket[]) {
@@ -22,28 +23,14 @@ export function segments(buckets: Bucket[]) {
   return result;
 }
 
-/** Merge neighboring missing bins; hatch edges describe the whole outage. */
+/** Merge neighbouring missing buckets, so one wash covers a whole outage. */
 export function gapBands(buckets: Bucket[]) {
-  const bands: { start: string; end: string; reason: Bucket['gap_reason'] }[] = [];
+  const bands: { start: string; end: string }[] = [];
   for (const bucket of buckets) {
     if (bucket.value !== null) continue;
     const previous = bands.at(-1);
-    if (previous?.end === bucket.start && previous.reason?.code === bucket.gap_reason?.code)
-      previous.end = bucket.end;
-    else bands.push({ start: bucket.start, end: bucket.end, reason: bucket.gap_reason });
+    if (previous?.end === bucket.start) previous.end = bucket.end;
+    else bands.push({ start: bucket.start, end: bucket.end });
   }
   return bands;
-}
-
-/** Identity belongs to groups; a later sharer keeps its direct label and a square marker. */
-export function seriesStyles(series: ChartSeries[]) {
-  const used = new Set<number>();
-  return series.map((item) => {
-    const collision = item.slot !== undefined && used.has(item.slot);
-    if (item.slot !== undefined) used.add(item.slot);
-    return {
-      color: item.slot !== undefined && !collision ? `var(--id-${item.slot})` : 'var(--chart-line)',
-      square: collision,
-    };
-  });
 }

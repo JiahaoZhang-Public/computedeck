@@ -8,7 +8,9 @@ import { setLocale, t } from '../i18n';
 import { relativeTime } from '../format';
 import { money } from '../domain';
 import { SourceDiagnosis } from '../SourceDiagnosis';
-import { FailuresTable, InstanceRunCost } from '../pages/shared';
+import { FailedRow } from '../pages/JobRows';
+import { InstanceRunCost } from '../pages/shared';
+import { List } from '../ui/board';
 import { createLiveStore, share } from './store';
 import { transitions } from './transitions';
 import { sincePath, tokenOf } from './poll';
@@ -290,8 +292,20 @@ it.each(['en', 'zh-CN'] as const)(
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-15T14:00:00Z'));
     const job = { ...data.recent_failures![0], ended_at: '2026-01-15T13:57:00Z' };
-    await act(async () => root.render(<FailuresTable jobs={[job]} groups={[]} />));
-    const cell = container.querySelector('tbody tr td:last-child')!;
+    await act(async () =>
+      root.render(
+        <List>
+          <FailedRow
+            jobs={[job]}
+            lens={{ groups: [], owner: () => null }}
+            selected={false}
+            onOpen={() => {}}
+            onOpenArray={() => {}}
+          />
+        </List>,
+      ),
+    );
+    const cell = container.querySelector('.item-end')!;
     expect(cell.textContent).toBe(t('time.minutesAgo', { count: 3 }));
     await act(async () => vi.advanceTimersByTimeAsync(60000));
     expect(cell.textContent).toBe(t('time.minutesAgo', { count: 4 }));
@@ -328,10 +342,10 @@ it('keeps overdue diagnosis text and running-cost estimates advancing without a 
       </>,
     ),
   );
-  expect(container.textContent).not.toContain(t('health.overdueReason'));
+  expect(container.textContent).not.toContain(t('connection.retry.now'));
   expect(container.textContent).toContain(t('cost.estimate', { cost: money(60, 'USD') }));
   await act(async () => vi.advanceTimersByTimeAsync(180000));
-  expect(container.textContent).toContain(t('health.overdueReason'));
+  expect(container.textContent).toContain(t('connection.retry.now'));
   expect(container.textContent).toContain(t('cost.estimate', { cost: money(63, 'USD') }));
 });
 

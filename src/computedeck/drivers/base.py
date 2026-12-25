@@ -20,6 +20,7 @@ __all__ = [
     "SourceError",
     "integer",
     "message",
+    "node_reason",
     "now",
     "number",
     "credential_field",
@@ -63,6 +64,14 @@ def integer(value: Any) -> int | None:
     return int(result) if result is not None and result.is_integer() and result >= 0 else None
 
 
+def node_reason(value: Any) -> str | None:
+    """A scheduler's free text about a node, on one line and without control characters."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(char if char.isprintable() else " " for char in value)
+    return " ".join(text.split())[:200] or None
+
+
 # Row fields the web app shows as text, across jobs, failures, nodes and instances.
 TEXT_FIELDS = (
     "source_id",
@@ -78,6 +87,7 @@ TEXT_FIELDS = (
     "node",
     "elapsed",
     "reason",
+    "reason_at",
     "exit_code",
     "ended_at",
     "time_limit",
@@ -178,6 +188,8 @@ def validate_row(row: dict[str, Any], *, complete: bool = False, instance: bool 
     for key in (
         "cpu_count",
         "cpu_allocated",
+        "memory_mb",
+        "memory_allocated_mb",
         "gpu_utilization",
         "gpu_utilization_max",
         "cpu_utilization",
@@ -413,12 +425,12 @@ def ssh_alias_field(**changes: Any) -> DriverField:
     """A Host of the user's SSH configuration on the machine that collects."""
     field = DriverField(
         key="ssh_alias",
-        label={"en": "SSH host alias", "zh-CN": "SSH Host 别名"},
+        label={"en": "SSH name or login", "zh-CN": "SSH 别名或登录地址"},
         hint={
-            "en": "A Host in ~/.ssh/config on {where}. Connections are non-interactive; "
-            "accept the host key with a normal ssh login first.",
-            "zh-CN": "{where} ~/.ssh/config 里已有的 Host。采集是非交互的，"
-            "首次使用前请先用 ssh 正常登录一次，确认主机密钥。",
+            "en": "The name you type after ssh on {where}, or your whole login, "
+            "as in alice@login.example.org.",
+            "zh-CN": "在{where}上 ssh 后面输入的名称，或完整的登录地址，"
+            "例如 alice@login.example.org。",
         },
         placeholder="cluster-a",
         required=True,
@@ -431,14 +443,7 @@ def credential_field(default: str, **changes: Any) -> DriverField:
     """A reference to a secret, never the secret itself."""
     field = DriverField(
         key="credential",
-        label={"en": "API key reference", "zh-CN": "API Key 引用"},
-        hint={
-            "en": "Where to read the key, not the key itself: env:NAME for an environment "
-            "variable of the service on {where}, or keychain:service/account for the "
-            "system keychain.",
-            "zh-CN": "填写读取位置，不是 Key 本身：env:变量名 表示{where}服务进程的环境变量，"
-            "keychain:服务/账户 表示系统钥匙串。",
-        },
+        label={"en": "API key", "zh-CN": "API 密钥"},
         default=default,
         required=True,
         pattern="[a-z][a-z0-9-]*:.+",

@@ -7,7 +7,7 @@ The driver class is `computedeck.drivers.vastai.VastAIDriver` (driver name `vast
 ## Requirements
 
 - A Vast.ai API key (https://cloud.vast.ai/manage-keys/). A key that can read instances is enough; the driver never creates, starts, stops or destroys anything.
-- The key must be readable by the ComputeDeck service, for example as the environment variable `VAST_API_KEY` of the service process, or in the system keychain (`keyring set computedeck vastai`, reference `keychain:computedeck/vastai`).
+- Paste it when you add the connection: ComputeDeck keeps it in the system keychain and stores only a reference. A key kept elsewhere must be readable by the ComputeDeck service, for example as the environment variable `VAST_API_KEY` of the service process (reference `env:VAST_API_KEY`).
 - HTTPS access from the service to `console.vast.ai`.
 
 ## What is read
@@ -42,7 +42,7 @@ Not read or not returned: environment variables, on-start scripts, Jupyter token
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `credential` | yes | Where the API key is read, default `env:VAST_API_KEY`. `env:NAME` or `keychain:service/account`; never the key itself. |
+| `credential` | yes | The pasted key, stored as a `keychain:` reference; or where it is read, such as `env:VAST_API_KEY`. |
 
 The driver has no options.
 

@@ -4,10 +4,21 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { t } from '../i18n';
 import { StatusShape } from '../ui/Status';
-import { handleToastKeys, listenForLayers, useModalHost } from './stack';
+import { handleToastKeys, hasLayer, listenForLayers, useModalHost } from './stack';
 
-export type ToastAction = { label: string; run: () => void; undo?: boolean };
-export type Toast = { id: number; text: string; tone: 'ok' | 'error'; action?: ToastAction };
+export type ToastAction = {
+  label: string;
+  run: () => void;
+  undo?: boolean;
+  /** What it undoes: a later message about the same thing takes this one's place. */
+  about?: string;
+};
+export type Toast = {
+  id: number;
+  text: string;
+  tone: 'ok' | 'error' | 'info';
+  action?: ToastAction;
+};
 export function Toasts({
   items,
   dismiss,
@@ -74,8 +85,10 @@ export function Toasts({
       const a = focused.getBoundingClientRect();
       const b = node.getBoundingClientRect();
       if (a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right) {
-        node.style.bottom = 'auto';
-        node.style.top = '12px';
+        // Beside the control, on the side away from the edge this screen keeps them at.
+        const low = b.top > window.innerHeight / 2;
+        node.style.top = low ? 'auto' : `${a.bottom + 8}px`;
+        node.style.bottom = low ? `${window.innerHeight - a.top + 8}px` : 'auto';
       }
     };
     place();
@@ -89,7 +102,8 @@ export function Toasts({
   useEffect(() => {
     const unlisten = listenForLayers();
     handleToastKeys((event) => {
-      if (event.key === 'Escape' && items.length) {
+      // With a pane, dialog or menu open, Escape is its own; a notification has its button.
+      if (event.key === 'Escape' && items.length && !hasLayer()) {
         remove();
         return true;
       }
@@ -169,7 +183,7 @@ function ToastItem({ item, dismiss }: { item: Toast; dismiss: () => void }) {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
     >
-      <StatusShape kind={item.tone === 'error' ? 'error' : 'ok'} />
+      {item.tone !== 'info' && <StatusShape kind={item.tone} />}
       <span>
         {item.tone === 'error' && <span className="sr-only">{t('display.errorPrefix')} </span>}
         {item.text}

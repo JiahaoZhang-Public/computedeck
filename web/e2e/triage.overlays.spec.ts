@@ -13,12 +13,12 @@ test('healthy queue: inspecting a pending job preserves the selected cluster', a
   await expect(row).toBeVisible();
 });
 
-test('partial collection: a stale login opens its diagnosis from Overview', async ({ page }) => {
+test('partial collection: a silent login opens its diagnosis from Overview', async ({ page }) => {
   await page.goto('/?demo=true#/overview');
   await ready(page);
-  const stale = page.locator('.attention-open').filter({ hasText: 'carol' });
-  await expect(stale).toBeInViewport();
-  await stale.click();
+  // One the reader has hidden stays named, and opens as well.
+  await page.locator('.attention-muted summary').click();
+  await page.locator('.attention-muted .attention-open').filter({ hasText: 'carol' }).click();
   await expect(page.locator('#modal-title')).toBeVisible();
   await expect(page).toHaveURL(/source=example%3Acluster-a-carol/);
 });
@@ -46,48 +46,46 @@ test('service interruption leaves the job and query open through retry', async (
 test('crowded queue: a grouped failure leads to the scheduler record', async ({ page }) => {
   await page.goto('/?demo=true#/jobs?state=failed');
   await ready(page);
-  const batch = page.locator('.fold-row').filter({ hasText: 'train-sweep' });
+  const batch = page.locator('main [data-detail-key="array"]').filter({ hasText: 'train-sweep' });
   await expect(batch).toContainText('59');
   await batch.click();
-  const items = page.locator('.fold-member[data-detail-key="failure"]');
-  await expect(items).toHaveCount(59);
-  await items.first().click();
-  await expect(page.locator('#detail-title')).toHaveText('train-sweep');
-  await expect(page.locator('.failure-explanation')).toBeVisible();
+  // The panel leads with the error itself, and with its line in the log.
+  await expect(page.locator('#detail-title')).toContainText('train-sweep');
+  await expect(page.locator('.pane-answer.red')).toContainText('KeyError');
+  await expect(page.locator('.drawer .job-log')).toContainText('KeyError');
+  const tasks = page.locator('.drawer .job-tasks details').filter({ hasText: '59' });
+  await tasks.locator('summary').click();
+  await tasks.locator('.item-open').first().click();
+  // The title tells the tasks of an array apart.
+  await expect(page.locator('#detail-title')).toHaveText(/^train-sweep \[\d+\]$/);
+  await expect(page.locator('.pane-answer.red')).toBeVisible();
 });
 
-test('the first issue names the last observed job and a metric opens its queue', async ({
-  page,
-  locale,
-}) => {
+test('Overview leads with free GPUs, then failures, and opens the queue', async ({ page }) => {
   await page.goto('/?demo=true#/overview');
   await ready(page);
-  const impact = page.locator('.attention .impact');
-  await expect(impact).toContainText('text-encoder / eval');
-  await expect(impact).toContainText(locale === 'zh-CN' ? '当前状态未知' : 'Current state unknown');
-  await expect(impact).toBeInViewport();
-  await page.locator('.stat-link[href="#/jobs?state=pending"]').click();
+  await expect(page.locator('.free-card .answer')).toBeInViewport();
+  const jobs = page.locator('.home-jobs');
+  await expect(jobs.locator('.item-open').first()).toContainText('train-sweep');
+  await jobs.locator('a[href="#/jobs?state=pending"]').click();
   await expect(page).toHaveURL(/#\/jobs\?state=pending/);
   await expect(page.locator('[data-detail-id="example:cluster-a:48214"]')).toBeVisible();
 });
 
-test('pinning a tool changes the sidebar on this device without losing search', async ({
-  page,
-  locale,
-}) => {
-  await page.goto('/?demo=true#/notify');
+test('search reaches the pages that the menu leaves out', async ({ page, locale }) => {
+  await page.goto('/?demo=true#/overview');
   await ready(page);
-  const pin = locale === 'zh-CN' ? '固定到侧栏' : 'Pin to sidebar';
-  const unpin = locale === 'zh-CN' ? '取消固定' : 'Unpin from sidebar';
-  await page.getByRole('button', { name: pin, exact: true }).click();
-  await page.reload();
-  await ready(page);
-  await expect(page.locator('.sidebar a[href="#/notify"]')).toHaveCount(1);
-  await expect(page.locator('.sidebar a[href="#/chat"]')).toHaveCount(0);
-  await page.keyboard.press('Control+k');
-  await page.locator('.palette input').fill(locale === 'zh-CN' ? '团队留言' : 'Team messages');
-  await expect(page.locator('.palette [role=option]').first()).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: unpin, exact: true }).click();
-  await expect(page.locator('.sidebar a[href="#/chat"]')).toHaveCount(1);
+  const zh = locale === 'zh-CN';
+  for (const [name, view] of [
+    [zh ? '提醒' : 'Notifications', 'notify'],
+    [zh ? '留言板' : 'Message board', 'chat'],
+    [zh ? '历史' : 'History', 'activity'],
+  ]) {
+    await page.keyboard.press('Control+k');
+    await page.locator('.palette input').fill(name);
+    await expect(page.locator('.palette [role=option]').first()).toContainText(name);
+    await page.keyboard.press('Enter');
+    await ready(page);
+    await expect(page.locator(`main.page-${view}`)).toBeVisible();
+  }
 });

@@ -24,7 +24,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const data = structuredClone(demo);
-  ctx = { data, groups: groupsOf(data), demo: true } as Ctx;
+  ctx = { data, groups: groupsOf(data), demo: true, tools: [] as Ctx['tools'] } as Ctx;
   job = data.jobs.find((row) => row.name === 'llm-sft / ablation')!;
   window.history.replaceState(null, '', '/?demo=true#/plan');
 });
@@ -56,7 +56,7 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     const planner = markup(<PlanPage ctx={ctx} />);
     expect(drawer.textContent).toContain(expected);
     expect(drawer.textContent).toContain(
-      locale === 'en' ? '38 min – 1 h 33 min' : '38 分钟 – 1 小时 33 分钟',
+      locale === 'en' ? '38 min – 1 h 33 min' : '38\u00a0分钟 – 1\u00a0小时 33\u00a0分钟',
     );
     expect(planner.textContent).toContain(expected);
     for (const text of [drawer.textContent, planner.textContent]) {
@@ -66,33 +66,32 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     expect(drawer.textContent).toContain(t('wait.bucket', { gpus: 1 }));
     expect(drawer.textContent).toContain(t('wait.scope', { qos: 'normal', partition: 'gpu' }));
     expect(drawer.textContent).toContain(t('wait.asOf', { time: dateTime(history().observed_at) }));
-    const options = planner.querySelector('.plan-options')!.closest('.panel')!;
-    expect(options.querySelectorAll('.wait-history-note')).toHaveLength(1);
-    expect(options.querySelector('.wait-history-note')!.textContent).toContain(t('wait.note'));
-    expect(options.querySelector('.wait-history-note time')!.getAttribute('title')).toBe(
-      dateTime(ctx.data.wait_history!['example:cluster-c-alice'].observed_at),
-    );
-    for (const row of planner.querySelectorAll('.plan-options .wait-history')) {
+    // Each table of queues carries the age of its history once; the rows do not repeat it.
+    const tables = planner.querySelectorAll('.plan-options .plan-detail');
+    let notes = 0;
+    for (const detail of tables) {
+      const found = detail.querySelectorAll('.wait-history-note');
+      expect(found.length).toBeLessThanOrEqual(1);
+      notes += found.length;
+      for (const note of found) expect(note.textContent).toContain(t('wait.note'));
+    }
+    expect(notes).toBeGreaterThan(0);
+    for (const row of planner.querySelectorAll('.plan-queues .wait-history')) {
       expect(row.querySelector('time')).toBeNull();
       expect(row.textContent).not.toContain(t('wait.note'));
       expect(row.textContent).not.toContain(t('wait.partition', { partition: 'gpu' }));
     }
-    const best = planner.querySelector('.plan-best')!;
-    expect(best.querySelectorAll('.wait-history-note')).toHaveLength(1);
-    expect(
-      best
-        .querySelector('.plan-comparison')!
-        .compareDocumentPosition(best.querySelector('.wait-history')!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
     expect(drawer.querySelector('time')!.dateTime).toBe(history().observed_at);
-    // The best card is a different login: do not lend alice's range to bob.
-    expect(planner.querySelector('.plan-best .wait-history')!.textContent).toContain(
-      t('wait.unavailable'),
+    // The answer's own queues have no history: alice's range on another cluster is not lent,
+    // and the page says nothing of the history it lacks.
+    const own = planner.querySelector('.plan-answer .plan-queues-all')!;
+    expect(own.querySelector('.wait-history')).toBeNull();
+    expect(own.textContent).not.toContain(expected);
+    expect(planner.querySelector('.plan-how')!.textContent).not.toContain(
+      t('wait.rangeShort', { low: lowUseDuration(38), high: lowUseDuration(93) }),
     );
-    expect(planner.querySelector('.plan-best .wait-history')!.textContent).not.toContain(expected);
   });
-  it('demonstrates insufficient history in the pending drawer and matching planner request', async () => {
+  it('explains insufficient history in the pending drawer and not in the planner', async () => {
     job = ctx.data.jobs.find((row) => row.name === 'rl-agent / rollout')!;
     window.history.replaceState(null, '', '/?demo=true#/plan?gpus=16');
     const expected = t('wait.insufficient', { count: 3 });
@@ -101,8 +100,8 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(<PlanPage ctx={ctx} />));
-      expect(host.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('16');
-      expect(host.textContent).toContain(expected);
+      expect(host.querySelector<HTMLInputElement>('.plan-form input')!.value).toBe('16');
+      expect(host.textContent).not.toContain(expected);
     } finally {
       await act(async () => root.unmount());
     }
@@ -146,17 +145,14 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     );
     expect(drawer.textContent).not.toContain(t('wait.insufficient', { count: 0 }));
   });
-  it('explains missing accounting GPU counts in drawers and planner rows without claiming zero jobs', () => {
+  it('explains missing accounting GPU counts in drawers, not the planner, never as zero jobs', () => {
     history().buckets = [];
     history().unknown_gpu_samples = 9;
     const expected = t('wait.accountingGpus', { count: 9 });
     const drawer = markup(<JobDetail job={job} ctx={ctx} />).querySelector('.wait-history')!;
     const planner = markup(<PlanPage ctx={ctx} />);
-    const row = [...planner.querySelectorAll('.plan-options .wait-history')].find((r) =>
-      r.textContent.includes(expected),
-    )!;
-    expect(row).toBeDefined();
-    for (const text of [drawer.textContent, row.textContent, view().textContent]) {
+    expect(planner.querySelector('.wait-history')).toBeNull();
+    for (const text of [drawer.textContent, view().textContent]) {
       expect(text).toContain(expected);
       expect(text).not.toContain(t('wait.insufficient', { count: 0 }));
     }
@@ -169,15 +165,11 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
     history().buckets[0].samples = 7;
     expect(view().textContent).toContain(t('wait.accountingGpus', { count: 3 }));
   });
-  it('explains an unknown QoS in planner options instead of claiming zero samples', () => {
+  it('explains an unknown QoS in the job panel’s words instead of claiming zero samples', () => {
     for (const source of ctx.data.sources) source.qos = [];
-    const rows = markup(<PlanPage ctx={ctx} />).querySelectorAll('.wait-history');
-    const unknown = [...rows].filter((row) => row.textContent.includes(t('wait.unknownQos')));
-    expect(unknown.length).toBeGreaterThan(0);
-    for (const row of unknown) {
-      expect(row.textContent).not.toContain(t('wait.insufficient', { count: 0 }));
-    }
+    expect(markup(<PlanPage ctx={ctx} />).textContent).not.toContain(t('wait.unknownQos'));
     expect(view(1, null).textContent).toContain(t('wait.unknownQos'));
+    expect(view(1, null).textContent).not.toContain(t('wait.insufficient', { count: 0 }));
   });
   it('shows unsupported history for Kubernetes even without an owner label', () => {
     const source = ctx.data.sources.find((s) => s.id === job.source_id)!;
@@ -215,7 +207,7 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
       expect(text).toContain(
         t(status === 'not_collected' ? 'wait.notCollected' : `wait.${status}`),
       );
-      expect(markup(<PlanPage ctx={ctx} />).textContent).toContain(
+      expect(markup(<PlanPage ctx={ctx} />).textContent).not.toContain(
         t(status === 'not_collected' ? 'wait.notCollected' : `wait.${status}`),
       );
       expect(text).not.toContain(t('wait.bucket', { gpus: 1 }));
@@ -223,7 +215,9 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
   );
   it('keeps old services without the additive field readable', () => {
     delete ctx.data.wait_history;
-    expect(markup(<PlanPage ctx={ctx} />).textContent).toContain(t('wait.notCollected'));
+    const planner = markup(<PlanPage ctx={ctx} />);
+    expect(planner.querySelector('.plan-answer h2')).not.toBeNull();
+    expect(planner.querySelector('.wait-history')).toBeNull();
     expect(markup(<JobDetail job={job} ctx={ctx} />).textContent).toContain(t('wait.notCollected'));
   });
   it('does not borrow history after a login identity changes', () => {
@@ -243,14 +237,16 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
   it('keeps scheduler reasons and queue-position lines before typical waits', () => {
     job = ctx.data.jobs.find((j) => j.reason === 'Resources' && j.queue?.length)!;
     const drawer = markup(<JobDetail job={job} ctx={ctx} />);
-    const callout = drawer.querySelector('.callout')!;
-    // The scheduler's reason leads the callout as a sentence; there is no "Pending reason" heading.
+    const head = drawer.querySelector('.pane-head')!;
+    // The scheduler's reason is said in words above everything; there is no heading for it.
     const driver = ctx.data.sources.find((source) => source.id === job.source_id)!.driver;
-    expect(callout.querySelector('p.lead')!.textContent).toBe(jobReason(job, driver)!.summary);
-    expect(callout.textContent).not.toContain('Pending reason');
-    expect(callout.textContent).toContain(t('job.queue.resources', { partition: 'gpu' }));
+    expect(head.textContent).toContain(jobReason(job, driver)!.label);
+    expect(head.textContent).not.toContain('Pending reason');
+    expect(head.textContent).toContain(
+      t('job.queue.upTo.one', { partition: 'gpu', count: 0, max: 1 }),
+    );
     expect(
-      callout.compareDocumentPosition(drawer.querySelector('.wait-history')!) &
+      head.compareDocumentPosition(drawer.querySelector('.wait-history')!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
@@ -320,49 +316,39 @@ describe.each(['en', 'zh-CN'] as const)('wait history in %s', (locale) => {
       expect(markup(<JobDetail job={job} ctx={ctx} />).querySelector('.wait-history')).toBeNull();
     },
   );
-  /** The figures of the queued job's pane, each as [label, value and note]. */
-  function figures() {
-    const pane = markup(<JobDetail job={job} ctx={ctx} />);
-    return Object.fromEntries(
-      [...pane.querySelectorAll('.figures > div')].map((item) => [
-        item.querySelector('dt')!.textContent,
-        item.querySelector('dd')!,
-      ]),
-    );
-  }
+  /** The queued job's typical wait as its panel states it, where it does. */
+  const typical = () =>
+    [...markup(<JobDetail job={job} ctx={ctx} />).querySelectorAll('.job-facts > div')]
+      .find((item) => item.querySelector('dt')!.textContent === t('wait.label'))
+      ?.querySelector('dd')!.textContent;
   it('rests the typical wait on its evidence and says when the job has waited longer', () => {
     // The example job has waited 2 h; three in four similar jobs started within 1 h 33 min.
+    // Held by the reader's own limit it is told no typical wait, so this one waits for its turn.
+    expect(typical()).toBeUndefined();
+    job.reason = 'Priority';
     const range = t('wait.rangeShort', { low: lowUseDuration(38), high: lowUseDuration(93) });
     const from = t('wait.from', { count: 12 });
-    expect(figures()[t('wait.label')].textContent).toBe(range + from);
-    expect(figures()[t('wait.label')].querySelector('.tag')!.textContent).toBe(from);
-    expect(figures()[t('job.waiting')].querySelector('.tag.amber')!.textContent).toBe(
-      t('wait.late'),
-    );
+    expect(typical()).toBe([range, from, t('wait.late')].join(' · '));
     // Within the range there is nothing to add to the wait so far.
     job.submitted_at = new Date(Date.parse(job.observed_at!) - 3600_000).toISOString();
-    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
-    expect(figures()[t('wait.label')].textContent).toBe(range + from);
+    expect(typical()).toBe([range, from].join(' · '));
   });
-  it('says in a few words why there is no typical wait, never a bare dash', () => {
-    const note = () => figures()[t('wait.label')].textContent;
+  it('claims no typical wait without enough similar jobs, and says why in Details', () => {
+    const why = () =>
+      markup(<JobDetail job={job} ctx={ctx} />).querySelector('.job-details .wait-history')!
+        .textContent;
     history().buckets[0].samples = 3;
-    expect(note()).toBe(t('wait.few', { count: 3 }));
-    history().buckets[0].samples = 1;
-    expect(note()).toBe(t('wait.few', { count: 1 }));
-    if (locale === 'en') expect(note()).toBe('Only 1 similar past job');
-    history().buckets = [];
-    expect(note()).toBe(t('wait.none'));
+    history().buckets[0].p25_seconds = history().buckets[0].p75_seconds = null;
+    expect(typical()).toBeUndefined();
+    expect(why()).toContain(t('wait.insufficient', { count: 3 }));
     // Without usable accounting the number of similar jobs is unknown, not zero.
-    history().unknown_gpu_samples = 9;
-    expect(note()).toBe(t('wait.noHistory'));
-    history().unknown_gpu_samples = 0;
     history().status = 'unavailable';
-    expect(note()).toBe(t('wait.noHistory'));
+    expect(typical()).toBeUndefined();
+    expect(why()).toContain(t('wait.unavailable'));
     history().status = 'available';
     ctx.data.sources.find((s) => s.id === job.source_id)!.username = 'bob';
-    expect(note()).toBe(t('wait.noHistory'));
-    expect(figures()[t('job.waiting')].querySelector('.tag')).toBeNull();
+    expect(typical()).toBeUndefined();
+    expect(why()).toContain(t('wait.ownOnly'));
   });
 });
 

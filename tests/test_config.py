@@ -153,6 +153,7 @@ def test_import_creates_sources_instances_and_settings(store: Store) -> None:
         "server_name": 'Lab "east" server \\ main',
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
 
 
@@ -167,6 +168,14 @@ def test_export_round_trip(store: Store, tmp_path: Path) -> None:
     assert copy.settings() == store.settings()
     assert config.export(copy) == exported
     copy.db.close()
+
+
+def test_a_machine_without_a_user_name_is_exported_without_one(store: Store) -> None:
+    config.apply(store, '[[instance]]\nplatform = "Lab"\nid = "a"\nname = "a"\nhost = "a"\n')
+    exported = config.export(store)
+    assert "username" not in exported
+    assert config.apply(store, exported)["instances"] == 1
+    assert [row["username"] for row in store.manual_instances()] == [""]
 
 
 def test_options_are_imported_and_exported(store: Store) -> None:
@@ -335,14 +344,23 @@ credential = "env:RUNPOD_API_KEY"
         ('language = "xx"', "language"),
         ('cluster = "cluster-a"', "must be a table"),
         ('[[cluster]]\nssh_alias = "cluster-a"', "needs an id or a label"),
-        ('[[cluster]]\nlabel = "Cluster A"\nusername = "alice"', "cluster_connection_required"),
+        (
+            '[[cluster]]\nlabel = "Cluster A"\nusername = "alice"',
+            "needs both username .* and ssh_alias",
+        ),
         (
             '[[cluster]]\nlabel = "Cluster A"\nusername = "alice;id"\nssh_alias = "cluster-a"',
             "Cluster A",
         ),
-        ('[[cluster]]\nlabel = "Cluster A"\ndriver = "no-such-scheduler"', "unknown_driver"),
-        ('[[cloud]]\nlabel = "RunPod"\ncredential = "RUNPOD_API_KEY"', "invalid_credential"),
-        ('[[cloud]]\nlabel = "RunPod"', "credential_required"),
+        (
+            '[[cluster]]\nlabel = "Cluster A"\ndriver = "no-such-scheduler"',
+            "driver 'no-such-scheduler' is not installed; use one of .*slurm",
+        ),
+        (
+            '[[cloud]]\nlabel = "RunPod"\ncredential = "RUNPOD_API_KEY"',
+            "credential must say where the key is.*env:NAME",
+        ),
+        ('[[cloud]]\nlabel = "RunPod"', "credential is missing: env:NAME"),
         ('[[instance]]\nplatform = "Lab"\nid = "a"\nname = "a"\nhost = "-oProxy=x"', "host"),
         ('[[instance]]\nplatform = "Lab"\nid = "a b"\nname = "a"\nhost = "h"', "external_id"),
         # Accepted by the field validators but not by the SSH configuration writer.
@@ -381,6 +399,7 @@ def test_invalid_configuration_is_rejected_before_writing(
         "server_name": None,
         "low_use_threshold": 10,
         "low_use_window_minutes": 60,
+        "cost_limits": {},
     }
 
 
@@ -510,3 +529,32 @@ def test_low_use_settings_round_trip(store: Store) -> None:
     config.apply(store, exported)
     assert store.settings()["low_use_threshold"] == 5
     assert store.settings()["low_use_window_minutes"] == 90
+
+
+def test_cost_limits_round_trip(store: Store) -> None:
+    assert "cost_limits" not in config.export(store)
+    store.save_settings({"cost_limits": {"EUR": 30.5, "USD": 50}})
+    exported = config.export(store)
+    assert "cost_limits = { EUR = 30.5, USD = 50 }" in exported
+    store.save_settings({"cost_limits": {}})
+    config.apply(store, exported)
+    assert store.settings()["cost_limits"] == {"EUR": 30.5, "USD": 50}
+
+
+def test_import_never_overwrites_a_cluster_whose_name_differs_only_in_chinese(store: Store) -> None:
+    def cluster(name: str, more: str = "") -> str:
+        return f'[[cluster]]\nlabel = "{name}"\nusername = "alice"\nssh_alias = "hpc"\n{more}\n'
+
+    with pytest.raises(ConfigError, match="give each cluster an id of its own"):
+        config.apply(store, cluster("超算 A100") + cluster("智算 A100"))
+    assert store.sources() == []
+
+    config.apply(store, cluster("超算 A100"))
+    config.apply(store, cluster("超算 A100"))  # The same file again only updates it.
+    with pytest.raises(ConfigError, match="would share the id a100"):
+        config.apply(store, cluster("智算 A100"))
+    config.apply(store, cluster("智算 A100", 'id = "zhisuan"'))
+    assert {source["name"]: source["cluster_id"] for source in store.sources()} == {
+        "超算 A100": "a100",
+        "智算 A100": "zhisuan",
+    }

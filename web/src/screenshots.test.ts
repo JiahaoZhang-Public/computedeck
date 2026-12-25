@@ -3,10 +3,17 @@ import type { Page, TestInfo } from '@playwright/test';
 import { afterEach, expect, it, vi } from 'vitest';
 import { settledScreenshot, withScreenshotViewport } from '../e2e/screenshots';
 
+// The parts of a locator the helpers use, on the elements of this document.
+const locator = (selector: string) => ({
+  count: async () => 0,
+  evaluateAll: async (change: (items: Element[], value: string) => void, value: string) =>
+    change([...document.querySelectorAll(selector)], value),
+});
+
 function captures(images: string[]) {
   const screenshot = vi.fn();
   for (const image of images) screenshot.mockResolvedValueOnce(Buffer.from(image));
-  const page = { screenshot, locator: vi.fn() } as unknown as Page;
+  const page = { screenshot, locator } as unknown as Page;
   const attach = vi.fn();
   const testInfo = { attach, project: { use: { hasTouch: false } } } as unknown as TestInfo;
   return { page, testInfo, screenshot, attach };
@@ -69,14 +76,14 @@ function setup(touch = true) {
     .spyOn(document.documentElement, 'scrollHeight', 'get')
     .mockImplementation(() => (viewport.height === 800 ? 1000 : 1200));
   vi.spyOn(document.body, 'scrollHeight', 'get').mockReturnValue(0);
-  const mask = { count: async () => 0 };
+  const mask = expect.objectContaining({ evaluateAll: expect.any(Function) });
   const page = {
     viewportSize: () => ({ ...viewport }),
     setViewportSize: vi.fn(async (size: typeof viewport) => {
       viewport = { ...size };
     }),
     evaluate: vi.fn(async (fn: () => unknown) => fn()),
-    locator: vi.fn(() => mask),
+    locator,
     screenshot: vi.fn<Page['screenshot']>().mockResolvedValue(Buffer.from('same image')),
   };
   const info = {
@@ -168,6 +175,28 @@ it('leaves non-touch fullPage options, viewport and scroll untouched', async () 
   expect(page.setViewportSize).not.toHaveBeenCalled();
   expect(window.scrollY).toBe(240);
 });
+
+it.each([true, false])(
+  'hides the masked address in the picture only (touch: %s)',
+  async (touch) => {
+    document.body.innerHTML =
+      '<div class="page-settings"><dl class="kv"><div><dd class="mono">http://127.0.0.1:62530</dd></div></dl></div><p>Text</p>';
+    const address = document.querySelector('dd')!;
+    const { browserPage, testInfo } = setup(touch);
+    await withScreenshotViewport(browserPage, testInfo, async () => {
+      expect(address.style.color).toBe('transparent');
+      expect(document.querySelector('p')!.style.color).toBe('');
+    });
+    expect(address.style.color).toBe('');
+    await expect(
+      withScreenshotViewport(browserPage, testInfo, async () => {
+        throw new Error('comparison failed');
+      }),
+    ).rejects.toThrow('comparison failed');
+    expect(address.style.color).toBe('');
+    document.body.innerHTML = '';
+  },
+);
 
 it('still requires two consecutive byte-identical images', async () => {
   const { browserPage, testInfo, page } = setup();

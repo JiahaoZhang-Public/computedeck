@@ -1,12 +1,14 @@
 """Shared fixtures. Every test runs against fictional data and an isolated home directory."""
 
+import json
 import os
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
 
+import keyring
 import pytest
 from fastapi.testclient import TestClient
 
@@ -39,6 +41,24 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Locks bind to the event loop that first waits on them; each test has its own loop.
     monkeypatch.setattr(ssh, "_LOCKS", {})
     return home
+
+
+@pytest.fixture(autouse=True)
+def keychain(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
+    """A keychain in memory: no test reads or writes the one of this computer."""
+    entries: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(
+        keyring, "get_password", lambda service, account: entries.get((service, account))
+    )
+    monkeypatch.setattr(
+        keyring,
+        "set_password",
+        lambda service, account, secret: entries.update({(service, account): secret}),
+    )
+    monkeypatch.setattr(
+        keyring, "delete_password", lambda service, account: entries.pop((service, account))
+    )
+    return entries
 
 
 @pytest.fixture(autouse=True)
@@ -86,6 +106,13 @@ def make_source(
     result = store.source(source["id"])
     assert result is not None
     return result
+
+
+def settle_clock(store: Store) -> None:
+    """An observation of yesterday under the present clock: from here on, old rows expire."""
+    at = (datetime.now(UTC) - timedelta(hours=30)).isoformat()
+    with store.db:
+        store.db.execute("INSERT INTO history VALUES (?, ?)", (at, json.dumps({"at": at})))
 
 
 AddSource = Callable[..., dict[str, Any]]

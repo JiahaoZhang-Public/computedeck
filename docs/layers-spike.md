@@ -1,7 +1,7 @@
 # F6 native layers decision
 
 Decision: keep native `HTMLDialogElement.showModal()` for sheets, focus views and
-confirmations, and a plain non-modal `aside` at widths of at least 1200 px.
+confirmations, and a plain non-modal `aside` at widths of at least 1024 px (1200 px before 4.0).
 Menus/popovers use manual placement (no Popover API); touch menus use a sheet.
 One stack owns Escape, native cancel, focus return and the active toast host.
 While modals are stacked, it explicitly makes lower modal layers inert (WebKit
@@ -19,15 +19,14 @@ filters changed while it was open and returns focus to the current subject's row
 falling back to the opener if that row is gone. j/k reveals the stepped row.
 Toasts retain their remaining lifetime and pause state across modal-host changes;
 only an overlapping focused control moves them from their bottom position.
-Tool settings close on successful Save. A saved-source step-3 link waits for an
-explicit Run check and never claims a save occurred; only Save in the mounted form
-automatically starts the check. Unsaved-source links explain the prerequisite.
+Tool settings close on successful Save. A saved-source step-3 link checks the
+connection when it opens and never claims a save occurred. Unsaved-source links explain
+the prerequisite.
 
 中文：健康浮层使用指针感知的触发控件。关闭旁侧面板保留期间修改的筛选，焦点回到
 当前对象的行；该行已移除时回到原触发控件。j/k 将下一行滚动到可见范围。通知在模态
 宿主变化后保留剩余时间和暂停状态，仅为重叠的聚焦控件调整底部位置。工具设置保存
-成功后关闭。已保存来源的第 3 步链接等待显式“运行检查”，不声称发生过保存；仅当前
-表单保存成功后自动检查。未保存来源的链接说明缺少的前提。
+成功后关闭。已保存来源的第 3 步链接打开时就检查连接，不声称发生过保存。未保存来源的链接说明缺少的前提。
 
 The decision is native layers, with no Radix dependency. The automated C1 gate is
 `bash scripts/check-ui.sh`, including `layers.overlays.spec.ts` in all six Chromium
@@ -40,7 +39,7 @@ The manual device and VoiceOver checks below are to be run by the owner.
 - `bash scripts/check-ui.sh` runs the real isolated demo service, axe, screenshots,
   focus and history checks. `layers.overlays.spec.ts` runs all six viewport/locale/
   theme combinations in Chromium and Playwright WebKit.
-- Check the ≥1200 beside panel has no backdrop/inert background, and narrower
+- Check the ≥1024 beside panel has no backdrop/inert background, and narrower
   sheets are native modals. Verify resize preserves the panel opener.
 - Verify safe initial focus, nested confirmation, both Tab directions, Escape
   priority, native cancel, Back/Forward and reload/cold links.
@@ -69,7 +68,7 @@ For each environment:
   closes one layer; focus returns to its opener, or the page heading if removed.
 - [ ] Back closes addressed panels/forms without leaving their list. A cold
   deep link closes locally. Test source add/edit/repair and the current step.
-- [ ] Resize across 1200 px and rotate the phone; preserve the subject, opener,
+- [ ] Resize across 1024 px and rotate the phone; preserve the subject, opener,
   safe-area spacing and reachable sticky actions. Focus is never obscured.
 - [ ] Open a menu using touch and keyboard. Hear item names and disabled state;
   arrows, first/last and typeahead work. Escape and outside clicks on blank
@@ -78,8 +77,8 @@ For each environment:
 - [ ] Show three notifications inside a modal. Hear one polite region. Undo is
   available for ten seconds and pauses on hover/focus; Command+Z works outside
   fields. Errors persist and remain available in the local action-error rows.
-- [ ] Escape dismisses notifications without changing focus before closing a
-  layer. Reduced-motion closing never slides or translates the dialog.
+- [ ] Escape closes the open layer; with none open it dismisses notifications
+  without changing focus. Reduced-motion closing never slides or translates the dialog.
 
 macOS 13 assistive-technology testing remains with the 0.9 floor decision, as
 specified by C1. The actual new source wizard, page-specific panel contents,

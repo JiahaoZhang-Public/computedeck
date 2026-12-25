@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   groupArrays,
+  inRun,
   runningPrice,
   runningSince,
   runningHours,
@@ -9,7 +10,6 @@ import {
   partialCount,
   elapsedSeconds,
   sortJobs,
-  historyAllocation,
   jobCount,
   jobGpuResources,
   jobsMissing as readJobsMissing,
@@ -18,14 +18,7 @@ import {
   uniqueJobs,
   uniqueNodes,
 } from './domain';
-import type {
-  ComputeNode,
-  Dashboard as ServerDashboard,
-  HistoryPoint,
-  Instance,
-  Job,
-  Source,
-} from './types';
+import type { ComputeNode, Dashboard as ServerDashboard, Instance, Job, Source } from './types';
 
 import { serverDashboard, serverNodes as summarizeNodes } from './test-server';
 type Dashboard = Omit<ServerDashboard, 'summary'>;
@@ -212,7 +205,7 @@ describe('allocation accounting', () => {
     expect(result.allocated).toBe(14);
   });
   it('preserves unknown allocations and legitimate zero readings', () => {
-    expect(percentage(null)).toBe('—');
+    expect(percentage(null)).toBe('Unknown');
     expect(percentage(0)).toBe('0%');
     expect(summarize(dashboard([])).allocated).toBeNull();
   });
@@ -470,23 +463,6 @@ describe('recorded GPU meaning', () => {
       requested: null,
     });
   });
-  it('uses recorded known subtotals without filling old null history with zero', () => {
-    const point: HistoryPoint = {
-      at: '2026-09-14T10:00:00Z',
-      allocated_gpus: null,
-      gpu_utilization: null,
-      coverage_count: 0,
-    };
-    expect(historyAllocation(point)).toBeNull();
-    expect(historyAllocation({ ...point, allocated_gpus: 4 })).toBe(4);
-    expect(
-      historyAllocation({ ...point, known_allocated_gpus: 6, unknown_allocation_sources: 2 }),
-    ).toBe(6);
-    expect(historyAllocation({ ...point, known_allocated_gpus: 0 })).toBe(0);
-    expect(
-      historyAllocation({ ...point, allocated_gpus: 4, known_allocated_gpus: null }),
-    ).toBeNull();
-  });
 });
 
 describe('job ordering', () => {
@@ -548,15 +524,16 @@ describe('current and partial resource readings', () => {
     expect(jobsMissing(data.sources).map((item) => item.id)).toEqual(['stale']);
     expect(jobsMissing([source({ kind: 'cloud', status: 'error' })])).toEqual([]);
   });
-  it('counts jobs exactly only while no login lacks a current job list', () => {
+  it('counts the jobs it can see, and never says 0 while a login lacks a job list', () => {
     expect(jobCount(3, 0)).toBe(3);
     expect(jobCount(0, 0)).toBe(0);
-    expect(jobCount(3, 1)).toBe('≥ 3');
-    expect(jobCount(0, 1)).toBe('—');
+    // A plain figure: the page says once, in words, that there may be more.
+    expect(jobCount(3, 1)).toBe(3);
+    expect(jobCount(0, 1)).toBe('Unknown');
   });
-  it('shows a known subtotal as a lower bound, not a complete total', () => {
-    expect(partialCount(null, 4)).toBe('≥ 4');
-    expect(partialCount(null, 0)).toBe('—');
+  it('shows a known subtotal as a plain figure, while the total stays unknown', () => {
+    expect(partialCount(null, 4)).toBe(4);
+    expect(partialCount(null, 0)).toBe('Unknown');
     expect(partialCount(0, 0)).toBe(0);
     expect(partialCount(4, 4)).toBe(4);
     const summary = summarize(
@@ -565,7 +542,8 @@ describe('current and partial resource readings', () => {
         job({ id: 'unknown', state: 'PENDING', gpu_count: null }),
       ]),
     );
-    expect(partialCount(summary.requested, summary.known_requested)).toBe('≥ 4');
+    expect(summary.requested).toBeNull();
+    expect(partialCount(summary.requested, summary.known_requested)).toBe(4);
   });
   it('does not revive a failed snapshot merely because a retry is syncing', () => {
     const data = dashboard([job({})]);
@@ -663,7 +641,7 @@ describe('job arrays', () => {
       running: 2,
       pending: 3,
       other: 1,
-      heldGpus: '≥ 2',
+      heldGpus: 2,
       unknownGpus: 1,
       qos: null,
       qosMixed: true,
@@ -710,7 +688,7 @@ describe('job arrays', () => {
   it('distinguishes unknown allocation, known zero, and pending requests', () => {
     expect(
       groupArrays([element(1, { gpu_count: null }), element(2, { gpu_count: null })])[0],
-    ).toMatchObject({ heldGpus: '—' });
+    ).toMatchObject({ heldGpus: 'Unknown' });
     expect(
       groupArrays([element(1, { gpu_count: 0 }), element(2, { gpu_count: 0 })])[0],
     ).toMatchObject({ heldGpus: 0 });
@@ -789,4 +767,13 @@ describe('cost this run', () => {
     expect(costThisRun(item, { ...cloud, last_success: null }, end)).toBeNull();
     expect(costThisRun(item, undefined, end)).toBeNull();
   });
+});
+
+it('names a whole run by its address, or only the tasks of it that are listed', () => {
+  const task = (index: string) =>
+    ({ cluster_id: 'c', array_id: '48200', array_index: index }) as Job;
+  expect(inRun(task('7'), 'c:48200')).toBe(true);
+  const named = ['3', '4', '30', '39', '40'].filter((i) => inRun(task(i), 'c:48200~3,30-39'));
+  expect(named).toEqual(['3', '30', '39']);
+  expect(inRun(task('3'), 'c:48201~3')).toBe(false);
 });

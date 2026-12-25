@@ -2,7 +2,15 @@
 import { act, StrictMode, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { canonicalHash, corePages, readRoute, routeAliases, routeHash, useHash } from './routes';
+import {
+  canonicalHash,
+  corePages,
+  missingPage,
+  readRoute,
+  routeAliases,
+  routeHash,
+  useHash,
+} from './routes';
 import { routeParams, setRouteParams, useRouteParam } from './useRouteParam';
 import { installHost } from './host';
 
@@ -183,4 +191,12 @@ describe.each(['native', 'unavailable'])('URLSearchParams.size %s', (size) => {
     expect(window.location.hash).toBe('#/resources');
     expect(window.location.search).toBe('?demo=true');
   });
+});
+
+it('says a page is missing only for an address that names one and names none known', () => {
+  for (const hash of ['#/nothing', '#/nothing?job=1', '#/constructor'])
+    expect(missingPage(corePages, hash)).toBe(true);
+  for (const hash of ['', '#', '#/', '#main', '#/jobs', '#/jobs/', '#/clusters', '#/?demo=true'])
+    expect(missingPage(corePages, hash)).toBe(false);
+  expect(missingPage([...corePages, 'example-plugin'], '#/example-plugin')).toBe(false);
 });

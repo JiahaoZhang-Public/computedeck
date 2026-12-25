@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
-import { statusKind, statusKindLabel, sourceState } from './labels';
-import { setLocale, t } from './i18n';
+import { statusKind, sourceState } from './labels';
 import { serverDemo } from './test-server';
 it.each([
   ['RUNNING', 'ok'],
@@ -34,13 +33,7 @@ it.each([
   ['warn', 'warn'],
   ['future-state', 'unknown'],
 ])('%s uses the %s shape', (state, kind) => expect(statusKind(state)).toBe(kind));
-it('maps disabled sources and localizes waiting distinctly from unknown', () => {
+it('gives a disabled source the off shape', () => {
   const source = { ...serverDemo().sources[0], enabled: false };
   expect(statusKind(sourceState(source))).toBe('off');
-  for (const locale of ['en', 'zh-CN'] as const) {
-    setLocale(locale);
-    expect(statusKindLabel('PENDING')).toBe(t('display.status.wait'));
-    expect(statusKindLabel('stale')).not.toBe(t('display.status.wait'));
-  }
-  setLocale('en');
 });

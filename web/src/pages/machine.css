@@ -1,0 +1,60 @@
+/* The machine panel: state, the answer, its GPUs, how to connect, facts; buttons stay in reach. */
+.drawer .machine-panel {
+  /* Its bars lay themselves out by the room the panel has, in the reader's text size. */
+  container: machine / inline-size;
+}
+.gpu-list {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.drawer-metrics.gpu-bars {
+  gap: 2px 12px;
+  padding: 0;
+  border: 0;
+}
+/* Every bar in the panel starts and ends at the same two places, whatever its numbers say. */
+.drawer .machine-panel .drawer-metrics {
+  grid-template-columns: 5rem 1fr;
+}
+.machine-panel .meter {
+  display: grid;
+  grid-template-columns: minmax(3rem, 1fr) 8.5rem;
+  justify-items: stretch;
+  text-align: end;
+}
+/* A narrow phone or large text: a label, its bar and its figure each take a line. */
+@container machine (max-width: 17rem) {
+  .drawer .machine-panel .drawer-metrics,
+  .machine-panel .meter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .machine-panel .meter {
+    min-width: 0;
+  }
+  .machine-panel .meter-text {
+    white-space: normal;
+  }
+  .machine-panel .gpu-details,
+  .machine-panel .gpu-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 18em) {
+  .machine-panel .kv > div {
+    flex-wrap: wrap;
+  }
+  .machine-panel .button {
+    height: auto;
+    min-height: var(--control-h);
+  }
+}
+.machine-panel .pane-head .button {
+  margin-block: 4px;
+}
+.drawer-actions > span.meta {
+  flex: 1 1 5rem;
+}
+.machine-details > dl {
+  margin-top: 12px;
+}

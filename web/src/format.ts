@@ -22,6 +22,21 @@ export function saveClock(value: Clock) {
     /* Keep rendering without device storage. */
   }
 }
+/** A name or a date that stays on one line, also between Chinese characters. */
+export const unbroken = (text: string) => [...text].join('\u2060');
+/** A GPU model as people say it: "L4", "RTX 4090"; tools report it with its maker. */
+export function gpuModel(type: string | null | undefined) {
+  return type?.replace(/\bNVIDIA (GeForce )?/gi, '') ?? '';
+}
+
+/** A name as it stands inside a sentence; "CPU memory" and "SSH" keep their capitals. */
+export const midSentence = (text: string) =>
+  text.replace(/^\p{Lu}(?!\p{Lu})/u, (first) => first.toLowerCase());
+
+/** Whether two names mean one model: a cluster's "H100" is a machine's "NVIDIA H100". */
+export const sameModel = (one: string | null | undefined, other: string) =>
+  gpuModel(one).toLowerCase() === gpuModel(other).toLowerCase();
+
 const dates = new Map<string, Intl.DateTimeFormat>();
 const numbers = new Map<string, Intl.NumberFormat>();
 function dateFormatter(options: Intl.DateTimeFormatOptions) {
@@ -31,7 +46,13 @@ function dateFormatter(options: Intl.DateTimeFormatOptions) {
 }
 /** Shared local date/time formatting, including chart ticks and Activity day headings. */
 export function formatDate(value: Date | number, options: Intl.DateTimeFormatOptions) {
-  return dateFormatter({ hour12: currentClock === '12', ...options }).format(value);
+  const hour12 = currentClock === '12';
+  // One spelling everywhere: 02:41, or 2:41 AM.
+  const hour = options.hour && (hour12 ? 'numeric' : '2-digit');
+  // Chinese sets the weekday apart: 12月22日 周二.
+  return dateFormatter({ hour12, ...options, hour })
+    .format(value)
+    .replace(/日(?=周)/, '日 ');
 }
 export function number(value: number, options: Intl.NumberFormatOptions = {}) {
   const key = JSON.stringify([locale(), options]);
@@ -54,18 +75,20 @@ export function relativeTime(value: string | null | undefined, now = Date.now())
   if (minutes < 1440) return t('time.hoursAgo', { count: Math.floor(minutes / 60) });
   return t('time.daysAgo', { count: Math.floor(minutes / 1440) });
 }
+/** A day as people say it, with its year only when that is not this one. */
+const day = (value: Date): Intl.DateTimeFormatOptions => ({
+  year: value.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+  month: 'short',
+  day: 'numeric',
+});
 export function dateTime(value: string | null | undefined) {
-  if (!value) return '—';
-  return Number.isFinite(Date.parse(value))
-    ? dateFormatter({
-        hour12: currentClock === '12',
-        dateStyle: 'short',
-        timeStyle: 'short',
-      }).format(new Date(value))
-    : value;
+  if (!value) return t('status.unknown');
+  if (!Number.isFinite(Date.parse(value))) return value;
+  const date = new Date(value);
+  return formatDate(date, { ...day(date), hour: 'numeric', minute: '2-digit' });
 }
 export function calendarDate(value: Date) {
-  return dateFormatter({ dateStyle: 'short' }).format(value);
+  return dateFormatter(day(value)).format(value);
 }
 export function clockTime(value: number) {
   return dateFormatter({ hour12: currentClock === '12', timeStyle: 'short' }).format(value);
@@ -97,8 +120,19 @@ export function money(value: number | null, currency: string, lowerBound = false
   }
 }
 
+/** Money that is said to be about so much: whole units from ten up. */
+export function roughMoney(value: number, currency: string) {
+  if (value < 10) return money(value, currency);
+  const whole = Math.round(value);
+  try {
+    return number(whole, { style: 'currency', currency, maximumFractionDigits: 0 });
+  } catch {
+    return `${currency} ${number(whole)}`;
+  }
+}
+
 export function duration(seconds: number, style: 'table' | 'prose' = 'prose') {
-  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  if (!Number.isFinite(seconds) || seconds < 0) return t('status.unknown');
   const whole = Math.floor(seconds);
   const hours = Math.floor(whole / 3600);
   const minutes = Math.floor(whole / 60) % 60;
@@ -121,7 +155,7 @@ export function duration(seconds: number, style: 'table' | 'prose' = 'prose') {
 }
 
 export function percentage(value: number | null | undefined) {
-  return value == null ? '—' : `${Math.round(value)}%`;
+  return value == null ? t('status.unknown') : `${Math.round(value)}%`;
 }
 /** Compact elapsed time, rounded down: minutes below an hour, otherwise days and hours. */
 export function runDuration(hours: number) {

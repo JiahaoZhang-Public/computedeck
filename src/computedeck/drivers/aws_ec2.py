@@ -29,6 +29,9 @@ REGION = r"[a-z]{2}(-[a-z]+)+-[0-9]{1,2}"
 # A profile name is a config section name; no leading dash, so it is never an option.
 PROFILE = r"[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,63}"
 INSTANCE_TYPE = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+# The user's own prices, "type=USD an hour" separated by commas; also the form's pattern.
+_PRICE = r"\s*[a-z0-9][a-z0-9.-]*\s*=\s*[0-9]{1,6}(\.[0-9]{1,6})?\s*"
+PRICES = f"{_PRICE}([,，]{_PRICE})*"
 DEFAULT_USER = "ec2-user"
 # DescribeInstanceTypes accepts at most 100 instance types per request.
 # https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html
@@ -74,6 +77,17 @@ def settings(source: dict[str, Any]) -> tuple[str, str | None, str]:
     except ValueError:
         raise SourceError("invalid_option", option="ssh_user") from None
     return region, profile, username
+
+
+def prices(source: dict[str, Any]) -> dict[str, float]:
+    """The hourly price in USD the user gave for each instance type."""
+    text = options(source).get("prices", "")
+    if not text:
+        return {}
+    if not re.fullmatch(PRICES, text):
+        raise SourceError("invalid_option", option="prices")
+    pairs = (part.split("=") for part in re.split("[,，]", text))
+    return {kind.strip(): float(price) for kind, price in pairs}
 
 
 def _failure(returncode: int, stderr: bytes) -> str:
@@ -172,6 +186,7 @@ def parse_instances(
 ) -> list[dict[str, Any]]:
     """Instances whose type has GPUs; a type that was not described stays unknown."""
     region, _, username = settings(source)
+    entered = prices(source)
     result: dict[str, dict[str, Any]] = {}
     observed_at = now()
     for reservation in reservations:
@@ -180,7 +195,8 @@ def parse_instances(
             if not isinstance(raw_id, str):
                 raise SourceError("unexpected_output", command="describe-instances")
             instance_id = validate_alias(raw_id)
-            gpu_count, gpu_type = types.get(str(instance.get("InstanceType")), (None, None))
+            kind = str(instance.get("InstanceType"))
+            gpu_count, gpu_type = types.get(kind, (None, None))
             if gpu_count == 0:
                 continue
             lifecycle = instance.get("State")
@@ -208,8 +224,11 @@ def parse_instances(
                 **endpoint,
                 "ssh_alias": f"computedeck-{source['cluster_id']}-{instance_id}",
                 "identity_file": None,
-                # Prices need the AWS Price List API and depend on purchase option.
-                "hourly_cost": None,
+                "instance_type": kind,
+                # Prices need the AWS Price List API and depend on purchase option, so only
+                # the user's own is known.
+                "hourly_cost": entered.get(kind),
+                **({"price_origin": "user"} if kind in entered else {}),
                 "currency": "USD",
                 "region": region,
                 "observed_at": observed_at,
@@ -224,24 +243,25 @@ class AWSEC2Driver:
     info: ClassVar[DriverInfo] = DriverInfo(
         label={"en": "Amazon EC2", "zh-CN": "Amazon EC2"},
         description={
-            "en": "GPU instances of one region.",
-            "zh-CN": "一个区域的 GPU 实例。",
+            "en": "GPU machines of one region.",
+            "zh-CN": "一个区域的 GPU 机器。",
         },
         details={
             "en": "Runs aws ec2 describe-instances and describe-instance-types on {where} "
             "with the AWS CLI's own configuration and credentials; ComputeDeck stores no "
-            "AWS key. Only instances whose type has GPUs are listed. Prices are not read.",
+            "AWS key. Only instances whose type has GPUs are listed. Prices are not read; "
+            "you can enter your own.",
             "zh-CN": "在{where}上运行 aws ec2 describe-instances 和 describe-instance-types，"
             "使用 AWS CLI 自身的配置和凭据，ComputeDeck 不保存 AWS 密钥。"
-            "只列出实例类型带 GPU 的实例，不读取价格。",
+            "只列出带 GPU 的机型。不读取价格，可以自己填写。",
         },
         fields=[
             DriverField(
                 key="region",
                 label={"en": "Region", "zh-CN": "区域"},
                 hint={
-                    "en": "The AWS Region to list, such as us-east-1. Add one source per Region.",
-                    "zh-CN": "要列出的 AWS 区域，例如 us-east-1。每个区域添加一个来源。",
+                    "en": "The AWS Region to list. Add one connection per Region.",
+                    "zh-CN": "要列出的 AWS 区域。每个区域添加一个连接。",
                 },
                 placeholder="us-east-1",
                 required=True,
@@ -249,11 +269,11 @@ class AWSEC2Driver:
             ),
             DriverField(
                 key="profile",
-                label={"en": "AWS CLI profile", "zh-CN": "AWS CLI profile"},
+                label={"en": "AWS CLI profile", "zh-CN": "AWS CLI 配置名称（profile）"},
                 hint={
                     "en": "A named profile of the AWS CLI on {where}. Leave empty to use the "
                     "CLI's default credentials.",
-                    "zh-CN": "{where} AWS CLI 中的命名 profile。留空则使用 CLI 的默认凭据。",
+                    "zh-CN": "{where}上 AWS CLI 的配置名称（profile）。留空则使用 CLI 的默认凭据。",
                 },
                 placeholder="default",
                 pattern=PROFILE,
@@ -269,12 +289,22 @@ class AWSEC2Driver:
                 default=DEFAULT_USER,
                 pattern="[A-Za-z0-9_][A-Za-z0-9_.@-]*",
             ),
+            DriverField(
+                key="prices",
+                label={"en": "Your prices per hour", "zh-CN": "你的每小时价格"},
+                hint={
+                    "en": "In USD, as type=price, separated by commas. Used from the next check.",
+                    "zh-CN": "单位美元，按“机型=价格”填写，用逗号分隔。下次读取起生效。",
+                },
+                placeholder="g5.xlarge=1.50",
+                pattern=PRICES,
+            ),
         ],
         checks=[
             DriverCheck(
                 capability="instances",
                 command="describe-instances",
-                label={"en": "GPU instances", "zh-CN": "GPU 实例"},
+                label={"en": "GPU machines", "zh-CN": "GPU 机器"},
             ),
             DriverCheck(
                 capability="gpu_types",
@@ -287,6 +317,7 @@ class AWSEC2Driver:
 
     def validate(self, source: dict[str, Any]) -> None:
         settings(source)
+        prices(source)
 
     async def collect(self, source: dict[str, Any]) -> Batch:
         region, profile, _ = settings(source)

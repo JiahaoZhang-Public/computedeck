@@ -201,7 +201,13 @@ def _scope(data: dict[str, Any], *, now: datetime, include_job_ids: bool = False
     )
     rates: dict[str, float] = {}
     priced = 0
-    spend_sources = [s for s in sources if s["kind"] == "cloud" and s.get("driver") != "ssh"]
+    # A machine over SSH costs something only where its user gave a price.
+    rented = {i["source_id"] for i in data["instances"] if i.get("hourly_cost") is not None}
+    spend_sources = [
+        s
+        for s in sources
+        if s["kind"] == "cloud" and (s.get("driver") != "ssh" or s["id"] in rented)
+    ]
     unpriced = [
         _missing(s, "source", _source_reason(s)) for s in spend_sources if not fresh(s, "instances")
     ]
@@ -213,7 +219,9 @@ def _scope(data: dict[str, Any], *, now: datetime, include_job_ids: bool = False
             if (i.get("manual") and i.get("hourly_cost") is not None)
             or (
                 not i.get("manual")
-                and by_id.get(i["source_id"], {}).get("driver") != "ssh"
+                and (
+                    i["source_id"] in rented or by_id.get(i["source_id"], {}).get("driver") != "ssh"
+                )
                 and i["source_id"] not in disabled
                 and (i["source_id"] not in by_id or fresh(by_id[i["source_id"]], "instances"))
             )
@@ -457,21 +465,23 @@ def link_machine_nodes(data: dict[str, Any]) -> None:
         }
 
 
+def instance_group(item: dict[str, Any], source_groups: dict[str, str]) -> str:
+    """The group a machine counts in: its login's, or its platform's where it has none."""
+    group = source_groups.get(item["source_id"])
+    return (
+        group if group is not None else f"platform:{(item.get('platform') or '').strip().lower()}"
+    )
+
+
 def summarize(data: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
     """One set of figures for the fleet, each group and each configured login."""
     now = now or datetime.now(UTC)
     link_machine_nodes(data)
     source_groups = {s["id"]: s["cluster_id"] for s in data["sources"]}
-
-    def instance_group(item: dict[str, Any]) -> str:
-        group = source_groups.get(item["source_id"])
-        return (
-            group
-            if group is not None
-            else f"platform:{(item.get('platform') or '').strip().lower()}"
-        )
-
-    keys = dict.fromkeys([*source_groups.values(), *map(instance_group, data["instances"])])
+    machines: dict[str, list[dict[str, Any]]] = {}
+    for item in data["instances"]:
+        machines.setdefault(instance_group(item, source_groups), []).append(item)
+    keys = dict.fromkeys([*source_groups.values(), *machines])
     groups = {}
     for key in keys:
         groups[key] = _scope(
@@ -480,7 +490,7 @@ def summarize(data: dict[str, Any], *, now: datetime | None = None) -> dict[str,
                 "sources": [s for s in data["sources"] if s["cluster_id"] == key],
                 "jobs": [j for j in data["jobs"] if source_groups.get(j["source_id"]) == key],
                 "nodes": [n for n in data["nodes"] if source_groups.get(n["source_id"]) == key],
-                "instances": [i for i in data["instances"] if instance_group(i) == key],
+                "instances": machines.get(key, []),
             },
             now=now,
         )

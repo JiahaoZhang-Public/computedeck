@@ -20,7 +20,7 @@ for (const [alias, canonical, view, tab] of [
     if (tab === 'market') {
       await expect(
         page.getByRole('tab', {
-          name: locale === 'zh-CN' ? '插件市场' : 'Marketplace',
+          name: locale === 'zh-CN' ? '扩展市场' : 'Marketplace',
           exact: true,
         }),
       ).toHaveAttribute('aria-selected', 'true');
@@ -50,7 +50,7 @@ test('legacy node filter keeps its cluster and survives reload', async ({ page, 
   });
   await expect(page.locator('.cluster-card')).toHaveCount(1);
   await expect(
-    page.getByRole('tab', { name: locale === 'zh-CN' ? /^异常/ : /^Unhealthy/ }),
+    page.getByRole('tab', { name: locale === 'zh-CN' ? /^不可用/ : /^Out of service/ }),
   ).toHaveAttribute('aria-selected', 'true');
   await page.reload();
   await ready(page);

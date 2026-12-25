@@ -1,6 +1,6 @@
-"""Team messages: short notes and small files shared by everyone who can open this service.
+"""The message board: short notes and small files shared by everyone who can open this service.
 
-Channels are "general", each cluster or platform, and each collection machine. Names are
+Channels are "general", each cluster or platform, and each reading machine. Names are
 whatever each viewer enters on their device; they are not accounts. Files are stored in
 the data directory and removed with their message.
 """
@@ -96,7 +96,7 @@ def _row(store: Store, row: tuple[Any, ...]) -> dict[str, Any] | None:
 
 
 def channels(store: Store) -> list[dict[str, str]]:
-    """General, then each cluster or platform with sources, then each collection machine."""
+    """General, then each cluster or platform with sources, then each reading machine."""
     result = [{"id": "general", "label": "general", "kind": "general"}]
     seen = {"general"}
     for source in store.sources():
@@ -309,12 +309,12 @@ def setup(ctx: PluginContext) -> None:
 plugin = Plugin(
     id="chat",
     setup=setup,
-    name={"en": "Team messages", "zh-CN": "团队留言"},
+    name={"en": "Message board", "zh-CN": "留言板"},
     description={
         "en": "Short notes and small files for everyone who opens this ComputeDeck, by "
-        "channel: general, each cluster and each collection machine.",
+        "channel: general, each cluster and each reading machine.",
         "zh-CN": "给所有打开这个 ComputeDeck 的人留言和传小文件，按频道分：综合、每个集群、"
-        "每台采集机器。",
+        "每台远程采集机。",
     },
     default_enabled=False,
     page="chat",
@@ -326,7 +326,7 @@ plugin = Plugin(
         },
         {
             "en": "lets anyone who can open this page post under any name",
-            "zh-CN": "能打开本页面的任何人都可以用任意名字留言",
+            "zh-CN": "让任何能打开 ComputeDeck 的人用任意名字留言",
         },
     ),
     settings=(

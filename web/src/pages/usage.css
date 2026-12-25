@@ -1,0 +1,198 @@
+/* The Cost page: the answer with its bars, what it went on, and how busy the GPUs were. */
+.cost-period {
+  min-width: 0;
+}
+.cost-answer {
+  display: block;
+}
+.cost-when {
+  display: inline-block;
+}
+/* What to look into stands apart from the figures, each line far enough from the next to press;
+   so does the small print from the days above it. */
+.cost-lead > p:is(:has(> .link), :last-child) {
+  margin-top: 8px;
+}
+/* A finger's height, without pushing the words under it away. */
+@media (pointer: coarse) {
+  .cost-lead > p > .link {
+    min-height: 0;
+    margin-block: -10px;
+    padding-block: 10px;
+  }
+}
+/* Twice the text size on a phone still keeps a sum inside its card. */
+.cost-answer .nowrap,
+.cost-answer .muted {
+  margin-inline-end: 4px;
+}
+.answer.cost-answer strong {
+  font-size: min(3.5rem, 20vw);
+  line-height: 1.1;
+}
+.cost-wait {
+  height: 15rem;
+}
+/* One chart per currency, on one scale. */
+.cost-bars {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  container-type: inline-size;
+}
+.spend-list {
+  container-type: inline-size;
+}
+/* Every row has the same columns, so money and bars line up. */
+.spend-row {
+  display: grid;
+  grid-template-columns: 1rem minmax(14rem, 1fr) 6.5rem 9rem minmax(3rem, 22%);
+  align-items: center;
+  gap: 0 1rem;
+  min-height: var(--row-two-h);
+  padding-block: 7px;
+}
+.spend-paid .spend-row {
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+}
+div.spend-row::before {
+  content: '';
+}
+.spend-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.spend-name strong,
+.spend-name small {
+  display: block;
+}
+.spend-money {
+  text-align: end;
+}
+.spend-track i {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--gpu-used);
+}
+.spend-hours {
+  text-align: end;
+}
+.spend-machines {
+  padding: 0 0 8px 2rem;
+}
+/* The sums share one width, so that the middle column starts on one line. */
+.spend-machines .item-open {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 6.5rem;
+}
+/* Large text on a phone: a machine's sum wraps before it can cover the name. */
+@media (max-width: 37.49em) {
+  /* Six periods, three on a line, or two where the text is large. */
+  .cost-period .chips {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(max(5rem, 30%), 1fr));
+  }
+  .cost-period .chips button {
+    padding-inline: 4px;
+    white-space: normal;
+  }
+  /* Each sum has a line of its own, and no word between them. */
+  .answer.cost-answer strong {
+    font-size: min(2.25rem, 10vw);
+  }
+  .cost-answer > span {
+    display: block;
+  }
+  .spend-machines .item-open {
+    grid-template-columns: minmax(min-content, 1fr) auto;
+  }
+  .spend-machines .item-end {
+    white-space: normal;
+  }
+}
+/* Narrow: the hours and their bar go under the name, in columns that keep the bars in line. */
+@container (max-width: 40rem) {
+  .spend-row {
+    grid-template-columns: 1rem minmax(0, 9rem) minmax(0, 1fr) auto;
+    gap: 4px 8px;
+  }
+  .spend-list:not(.spend-paid) .spend-name {
+    grid-column: 2 / 4;
+  }
+  .spend-list:not(.spend-paid) .spend-money {
+    grid-column: 4;
+  }
+  .spend-hours {
+    grid-column: 2;
+    text-align: start;
+  }
+  .spend-track {
+    grid-column: 3 / -1;
+  }
+}
+
+.cost-use {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 32px 48px;
+  /* Both headings on one line, though only one has a switch beside it. */
+  align-items: baseline;
+}
+.cost-use > div > .meta {
+  margin-top: 8px;
+}
+.cost-by h3 {
+  font: var(--type-heading);
+}
+.cost-by .ranked-bars {
+  padding: 0;
+}
+/* Plain lengths, as in the list above. */
+.cost-by .ranked-track {
+  border-radius: 2px;
+  background: none;
+}
+.cost-by .ranked-track i {
+  border-radius: inherit;
+  background: var(--gpu-used);
+}
+/* Saving the figures stands beside their heading, outside what opens and closes. */
+.cost-figures {
+  position: relative;
+}
+.cost-figures summary {
+  align-content: center;
+  min-height: var(--control-h);
+}
+.cost-figures > .button {
+  position: absolute;
+  top: var(--card-pad);
+  right: var(--card-pad);
+}
+.cost-daily tbody tr:last-child td {
+  border-color: var(--border);
+}
+.cost-daily tfoot :is(th, td) {
+  border: 0;
+}
+/* All four columns on a phone: narrower gaps and smaller figures, never a hidden last one. */
+@media (max-width: 37.49em) {
+  .cost-daily .table :is(th, td) {
+    font-size: 0.8125rem;
+  }
+  .cost-daily .table :is(th, td):not(:first-child) {
+    padding-left: 3px;
+  }
+  .cost-daily .table :is(th, td):not(:last-child) {
+    padding-right: 3px;
+  }
+  /* The day has all the width the figures leave. Where that is too little it breaks before or
+     after its weekday, never inside one of the two. */
+  .cost-daily .table th {
+    white-space: normal;
+    word-break: keep-all;
+  }
+  .cost-daily th:first-child {
+    width: 100%;
+  }
+}

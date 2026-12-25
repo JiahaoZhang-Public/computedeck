@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
-import { goKeys, pageTitles } from '../app/nav';
+import { fullName, goKeyOf, menuOrder, pageTitles } from '../app/nav';
 import { t } from '../i18n';
 import { FocusView } from '../layers/Surface';
 import { modKey, useKeyShortcuts } from '../shortcuts';
@@ -56,16 +56,22 @@ export function Shortcuts({ close }: { close: () => void }) {
             <Row keys={['J']}>{t('shortcuts.next')}</Row>
             <Row keys={['K']}>{t('shortcuts.previous')}</Row>
             <Row keys={['↵']}>{t('shortcuts.open')}</Row>
+            <Row keys={[modKey(), '↵']}>{t('shortcuts.openTab', { key: modKey() })}</Row>
           </dl>
         </section>
         <section>
           <h3>{t('shortcuts.go')}</h3>
           <dl>
-            {Object.entries(goKeys).map(([key, page]) => (
-              <Row key={key} keys={['G', '>', key.toUpperCase()]}>
-                {t(pageTitles[page])}
-              </Row>
-            ))}
+            {menuOrder.map((page) => {
+              const key = goKeyOf(page);
+              return (
+                key && (
+                  <Row key={key} keys={['G', '>', key.toUpperCase()]}>
+                    {fullName(page, t(pageTitles[page]))}
+                  </Row>
+                )
+              );
+            })}
           </dl>
         </section>
       </div>

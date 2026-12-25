@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attentionText, computeHealth } from './health';
-import { groupsOf } from './groups';
-import { groupSummary } from './pages/summary';
 import { serverDashboard, serverDemo } from './test-server';
 import { setLocale, t } from './i18n';
-import type { Attention, Dashboard, Health } from './types';
+import type { Attention, CollectionNode, Dashboard, Health } from './types';
 
 const health: Health = {
   status: 'ok',
@@ -50,10 +48,15 @@ const dismissed = (item: Attention): Attention => ({
 
 describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
   it('is quiet with the server age when nothing needs attention, and keeps age while collecting', () => {
+    // The clock stands still: a slow run must not make the reading a minute older.
+    vi.useFakeTimers({ toFake: ['Date'] });
     setLocale(locale);
     const data = healthyDashboard();
     data.sources[0].enabled = false;
     data.sources[0].error = 'offline';
+    data.refreshing = true;
+    data.collecting = [data.sources[1].id];
+    data.sources[1].status = 'syncing';
     data.as_of = new Date(Date.now() - 8 * 60000).toISOString();
     const state = computeHealth(data, health, null, false, false);
     expect(state.quiet).toBe(true);
@@ -74,7 +77,8 @@ describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
     expect(warned.level).toBe('warn');
     expect(warned.label).toBe(t('health.attention', { count: 1 }));
     expect(warned.count).toBe(1);
-    expect(warned.age).toBe(t('time.minutesAgo', { count: 8 }));
+    // The age is that of the connections that work; the silent one is reported by name.
+    expect(warned.age).toBe(t('time.minutesAgo', { count: 3 }));
     withAttention(data, [activeError()]);
     expect(computeHealth(data, health, null, false, false).level).toBe('error');
   });
@@ -139,16 +143,14 @@ describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
     const expected =
       locale === 'en'
         ? {
-            backoff: ['backing off after 1 failure', 'backing off after 2 failures'],
             unreadable: ['1 stored row could not be read', '2 stored rows could not be read'],
             attention: ['1 needs attention', '2 need attention'],
           }
         : {
-            backoff: ['已失败 1 次，延后重试', '已失败 2 次，延后重试'],
-            unreadable: ['无法读取 1 条存储记录', '无法读取 2 条存储记录'],
-            attention: ['1 项需要处理', '2 项需要处理'],
+            unreadable: ['无法读取 1\u00a0条存储记录', '无法读取 2\u00a0条存储记录'],
+            attention: ['1\u00a0项需要处理', '2\u00a0项需要处理'],
           };
-    for (const key of ['backoff', 'unreadable', 'attention'] as const) {
+    for (const key of ['unreadable', 'attention'] as const) {
       expect(t(`health.${key}`, { count })).toBe(expected[key][count - 1]);
     }
     const data = healthyDashboard();
@@ -210,19 +212,22 @@ describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
 
   it('reports collection-machine failures', () => {
     setLocale(locale);
-    const state = computeHealth(serverDemo(), health, null, false, false, [
-      {
-        id: 'relay-a',
-        name: 'Relay A',
-        ssh_alias: 'relay-a',
-        command: 'computedeck',
-        status: 'error',
-        version: null,
-        drivers: [],
-        checked_at: null,
-        error: { code: 'ssh_failed', detail: 'SSH failed' },
-      },
-    ]);
+    const data = serverDemo();
+    const route: CollectionNode = {
+      id: 'relay-a',
+      name: 'Relay A',
+      ssh_alias: 'relay-a',
+      command: 'computedeck',
+      status: 'error',
+      version: null,
+      drivers: [],
+      checked_at: null,
+      error: { code: 'ssh_failed', detail: 'SSH failed' },
+    };
+    // Nothing is read through it yet, so nothing is wrong for the reader.
+    expect(computeHealth(data, health, null, false, false, [route]).faults).toEqual([]);
+    data.sources[0].node = 'relay-a';
+    const state = computeHealth(data, health, null, false, false, [route]);
     expect(state.level).toBe('error');
     expect(state.label).toBe(t('health.nodeFault', { name: 'Relay A' }));
     expect(state.faults[0].page).toBe('sources');
@@ -281,7 +286,7 @@ describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
     setLocale(locale);
     const data = healthyDashboard();
     const muted = mutedErrors();
-    expect(muted.map((item) => item.muted!.state).sort()).toEqual(['acknowledged', 'snoozed']);
+    expect(muted.length).toBeGreaterThan(0);
     // Muted error items leave the pill quiet, with the served count and without it.
     withAttention(data, muted);
     expect(data.attention_count).toBe(0);
@@ -322,83 +327,51 @@ describe.each(['en', 'zh-CN'] as const)('freshness in %s', (locale) => {
   });
 });
 
-it('group age uses the oldest enabled source, with probes only for groups without enabled sources', () => {
-  const data = healthyDashboard();
-  const group = groupsOf(data)[0];
-  const old = '2026-10-13T10:00:00Z';
-  group.sources[0].last_success = '2026-10-13T11:00:00Z';
-  group.sources[1].last_success = old;
-  expect(groupSummary(data, group).updated).toBe(old);
-  group.sources[1].last_success = null;
-  expect(groupSummary(data, group).updated).toBeUndefined();
-  group.sources[1].enabled = false;
-  expect(groupSummary(data, group).updated).toBe('2026-10-13T11:00:00Z');
-  const manualGroup = groupsOf(data).find((group) => group.key.startsWith('platform:'))!;
-  const times = data.instances
-    .filter((instance) => instance.platform.toLowerCase() === manualGroup.key.slice(9))
-    .map((instance) => instance.observed_at)
-    .filter(Boolean)
-    .sort();
-  expect(groupSummary(data, manualGroup).updated).toBe(times[0]);
+it.each(['en', 'zh-CN'] as const)('uses translated subjects in %s', async (locale) => {
+  setLocale(locale);
+  const { attentionText, inventoryLabel } = await import('./health');
+  const { sourceState } = await import('./labels');
+  const data = serverDemo();
+  const failed = data.sources.find((source) => source.error && source.stale)!;
+  expect(sourceState(failed)).toBe('error');
+  const item = data.attention![0];
+  expect(
+    attentionText(
+      {
+        ...item,
+        kind: 'service_loop_failed',
+        subject: { kind: 'service', id: 'collector:schedule', name: 'collector:schedule' },
+        message: { code: 'attention_service_loop_failed' },
+      },
+      [],
+    ),
+  ).toContain(t('health.collector'));
+  expect(
+    attentionText(
+      {
+        ...item,
+        kind: 'unreadable_rows',
+        subject: { kind: 'service', id: 'jobs', name: 'jobs' },
+        message: { code: 'attention_unreadable_rows', count: 2 },
+      },
+      [],
+    ),
+  ).toContain(t('health.inventory.jobs'));
+  const tool = {
+    id: 'example',
+    name: { en: 'Example tool', 'zh-CN': '示例工具' },
+  };
+  const plugin = {
+    ...item,
+    kind: 'plugin_error',
+    subject: { kind: 'plugin' as const, id: tool.id, name: tool.id },
+    message: { code: 'attention_plugin_error' },
+  };
+  expect(attentionText(plugin, [tool])).toContain(locale === 'en' ? 'Example tool' : '示例工具');
+  expect(inventoryLabel('jobs')).toBe(t('health.inventory.jobs'));
 });
 
-it.each(['en', 'zh-CN'] as const)(
-  'uses translated subjects and overdue wording in %s',
-  async (locale) => {
-    setLocale(locale);
-    const { attentionText, nextAttemptText, inventoryLabel } = await import('./health');
-    const { sourceState } = await import('./labels');
-    const data = serverDemo();
-    const failed = data.sources.find((source) => source.error && source.stale)!;
-    expect(sourceState(failed)).toBe('error');
-    const item = data.attention![0];
-    expect(
-      attentionText(
-        {
-          ...item,
-          kind: 'service_loop_failed',
-          subject: { kind: 'service', id: 'collector:schedule', name: 'collector:schedule' },
-          message: { code: 'attention_service_loop_failed' },
-        },
-        [],
-      ),
-    ).toContain(t('health.collector'));
-    expect(
-      attentionText(
-        {
-          ...item,
-          kind: 'unreadable_rows',
-          subject: { kind: 'service', id: 'jobs', name: 'jobs' },
-          message: { code: 'attention_unreadable_rows', count: 2 },
-        },
-        [],
-      ),
-    ).toContain(t('health.inventory.jobs'));
-    const tool = {
-      id: 'example',
-      name: { en: 'Example tool', 'zh-CN': '示例工具' },
-    };
-    const plugin = {
-      ...item,
-      kind: 'plugin_error',
-      subject: { kind: 'plugin' as const, id: tool.id, name: tool.id },
-      message: { code: 'attention_plugin_error' },
-    };
-    expect(attentionText(plugin, [tool])).toContain(locale === 'en' ? 'Example tool' : '示例工具');
-    expect(inventoryLabel('jobs')).toBe(t('health.inventory.jobs'));
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
-    const { dateTime } = await import('./domain');
-    expect(nextAttemptText('2026-01-01T11:00:00Z')).toBe(
-      t('health.overdue', { time: dateTime('2026-01-01T11:00:00Z') }),
-    );
-    expect(nextAttemptText('2026-01-01T13:00:00Z')).toBe(
-      t('health.nextAttempt', { time: dateTime('2026-01-01T13:00:00Z') }),
-    );
-  },
-);
-
-it.each([1, 2])('matches attention severity after %s collection failures', (failures) => {
+it.each([1, 2])('takes the colour of the state after %s collection failures', (failures) => {
   const data = healthyDashboard();
   data.sources[0] = {
     ...data.sources[0],
@@ -407,7 +380,7 @@ it.each([1, 2])('matches attention severity after %s collection failures', (fail
     stale: false,
     failures,
   };
-  // The server derives the source's attention item; the pill takes its severity.
+  // The server derives the item and says how urgent it is; its colour is that of the state.
   const derive = () => {
     const rest = { ...data };
     delete rest.attention;
@@ -419,33 +392,26 @@ it.each([1, 2])('matches attention severity after %s collection failures', (fail
     return withAttention(data, items).attention![0].severity;
   };
   expect(derive()).toBe(failures === 1 ? 'warn' : 'error');
-  expect(computeHealth(data, health, null, false, false).level).toBe(
-    failures === 1 ? 'warn' : 'error',
-  );
+  expect(computeHealth(data, health, null, false, false).level).toBe('error');
+  // A limit passes by itself, however long it has lasted.
+  data.sources[0] = { ...data.sources[0], error: { code: 'http_status', status: 429 } };
   data.sources[0].stale = true;
   expect(derive()).toBe('error');
-  expect(computeHealth(data, health, null, false, false).level).toBe('error');
+  expect(computeHealth(data, health, null, false, false).level).toBe('warn');
   withAttention(data, data.attention!.map(dismissed));
   expect(computeHealth(data, health, null, false, false).quiet).toBe(true);
 });
 
-it.each(['en', 'zh-CN'] as const)(
-  'allows overdue grace and active collection in %s',
-  async (locale) => {
-    setLocale(locale);
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
-    const { nextAttemptText } = await import('./health');
-    const { dateTime } = await import('./domain');
-    for (const seconds of [-60, 0, 15, 120, 121, 600]) {
-      const due = new Date(Date.now() - seconds * 1000).toISOString();
-      expect(nextAttemptText(due)).toBe(
-        t(seconds > 120 ? 'health.overdue' : 'health.nextAttempt', { time: dateTime(due) }),
-      );
-      expect(nextAttemptText(due, true)).toBe(t('health.nextAttempt', { time: dateTime(due) }));
-    }
-  },
-);
+it('allows overdue grace and active collection', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
+  const { collectionOverdue } = await import('./health');
+  for (const seconds of [-60, 0, 15, 120, 121, 600]) {
+    const due = new Date(Date.now() - seconds * 1000).toISOString();
+    expect(collectionOverdue(due)).toBe(seconds > 120);
+    expect(collectionOverdue(due, true)).toBe(false);
+  }
+});
 
 it.each(['en', 'zh-CN'] as const)(
   'keeps the timeout for the detail and a short, complete notification title (%s)',

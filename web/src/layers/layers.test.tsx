@@ -3,6 +3,7 @@ import { act, StrictMode, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { besideMedia } from '../breakpoints';
 import { ContextPanel, FocusView } from './Surface';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useConfirm } from './useConfirm';
@@ -47,6 +48,26 @@ async function key(key: string, options = {}) {
     window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true, ...options })),
   );
 }
+
+it('leaves J and K to a question asked over the pane', async () => {
+  const step = vi.fn();
+  await render(
+    <ContextPanel labelledBy="panel-title" close={() => {}} onStep={step}>
+      <h2 id="panel-title">Job</h2>
+      <ConfirmDialog title="?" outcome="!" close={() => {}} confirm={() => {}} />
+    </ContextPanel>,
+  );
+  const press = (selector: string) =>
+    act(async () =>
+      container
+        .querySelector(selector)!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })),
+    );
+  await press('[data-safe]');
+  expect(step).not.toHaveBeenCalled();
+  await press('#panel-title');
+  expect(step).toHaveBeenCalledOnce();
+});
 
 it.each(['en', 'zh-CN'] as const)(
   'confirmation in %s defaults to Keep, returns a decision once and restores focus',
@@ -124,7 +145,7 @@ it('desktop panels are nonmodal and j/k replaces their subject, ignoring fields 
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...media,
     media: query,
-    matches: query.includes('1200'),
+    matches: query === besideMedia,
   }));
   const step = vi.fn();
   const close = vi.fn();
@@ -141,11 +162,11 @@ it('desktop panels are nonmodal and j/k replaces their subject, ignoring fields 
   await act(async () =>
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })),
   );
-  expect(step).toHaveBeenCalledWith(1);
+  expect(step).toHaveBeenCalledWith(1, panel);
   await act(async () =>
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true })),
   );
-  expect(step).toHaveBeenCalledWith(-1);
+  expect(step).toHaveBeenCalledWith(-1, panel);
   await act(async () =>
     panel
       .querySelector('input')!
@@ -299,7 +320,7 @@ it("keeps a form open when Escape only dismisses a field's suggestions", async (
   expect(close).toHaveBeenCalledOnce();
 });
 
-it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts before the layer', async () => {
+it('Undo pauses on hover and focus, errors persist, Escape belongs to an open layer before toasts', async () => {
   vi.useFakeTimers();
   const undo = vi.fn();
   const close = vi.fn();
@@ -308,12 +329,21 @@ it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts befo
       { id: 1, text: 'Saved', tone: 'ok', action: { label: 'Undo', undo: true, run: undo } },
       { id: 2, text: 'Error', tone: 'error' },
     ]);
+    const [open, setOpen] = useState(true);
     return (
       <>
-        <FocusView labelledBy="title" close={close}>
-          <h2 id="title">Form</h2>
-          <button>Safe</button>
-        </FocusView>
+        {open && (
+          <FocusView
+            labelledBy="title"
+            close={() => {
+              close();
+              setOpen(false);
+            }}
+          >
+            <h2 id="title">Form</h2>
+            <button>Safe</button>
+          </FocusView>
+        )}
         <Toasts
           items={items}
           dismiss={(id) =>
@@ -338,13 +368,14 @@ it('Undo pauses on hover and focus, errors persist, Escape dismisses toasts befo
   expect(undo).toHaveBeenCalledOnce();
   await act(async () => vi.advanceTimersByTime(60000));
   expect(container.querySelector('.toast.error')).not.toBeNull();
-  const focused = document.activeElement;
-  await key('Escape');
-  expect(container.querySelectorAll('.toast')).toHaveLength(0);
-  expect(document.activeElement).toBe(focused);
-  expect(close).not.toHaveBeenCalled();
   await key('Escape');
   expect(close).toHaveBeenCalledOnce();
+  expect(document.querySelectorAll('.toast')).toHaveLength(1);
+  // With nothing else open it dismisses the notification, and the focus stays where it is.
+  const focused = document.activeElement;
+  await key('Escape');
+  expect(document.querySelectorAll('.toast')).toHaveLength(0);
+  expect(document.activeElement).toBe(focused);
 });
 
 it('confirmation never dismisses from its backdrop and cancels on browser Back', async () => {
@@ -408,18 +439,34 @@ it.each([false, true])(
 );
 
 it('returns focus after React restores an outside selection on closing a layer', async () => {
-  await render(
-    <>
-      <MenuButton label="Open menu" items={[{ id: 'Item', label: 'Item', action: () => {} }]} />
-      <button id="outside">Outside</button>
-    </>,
-  );
+  // A panel beside its list stays open while the focus is elsewhere; a menu would have closed.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === besideMedia,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  function Example() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Open panel</button>
+        <button id="outside">Outside</button>
+        {open && (
+          <ContextPanel labelledBy="panel" close={() => setOpen(false)}>
+            <h2 id="panel">Panel</h2>
+          </ContextPanel>
+        )}
+      </>
+    );
+  }
+  await render(<Example />);
   const opener = container.querySelector<HTMLButtonElement>('button')!;
   opener.focus();
   await click('button');
   container.querySelector<HTMLElement>('#outside')!.focus();
+  expect(container.querySelector('#panel')).not.toBeNull();
   await key('Escape');
-  expect(container.querySelector('[role="menu"]')).toBeNull();
+  expect(container.querySelector('#panel')).toBeNull();
   expect(document.activeElement).toBe(opener);
 });
 
@@ -478,6 +525,40 @@ it('owns every modal Tab in DOM order, including from a middle button', async ()
     await press(true);
     expect(document.activeElement?.id).toBe(id);
   }
+});
+
+it('passes by what a closed disclosure holds when Tab goes round a modal', async () => {
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  await render(
+    <FocusView labelledBy="fold-title" close={() => {}}>
+      <h2 id="fold-title">Fold</h2>
+      <details>
+        <summary>More</summary>
+        <button id="folded">Folded</button>
+      </details>
+      <button id="after">After</button>
+    </FocusView>,
+  );
+  container.querySelector<HTMLElement>('summary')!.focus();
+  await key('Tab');
+  expect(document.activeElement?.id).toBe('after');
+  container.querySelector('details')!.open = true;
+  await key('Tab', { shiftKey: true });
+  expect(document.activeElement?.id).toBe('folded');
+});
+
+it('closes a popover once the focus has moved past it, and leaves the focus there', async () => {
+  await render(
+    <>
+      <MenuButton label="Actions" items={[{ id: 'one', label: 'One', action: () => {} }]} />
+      <button id="next">Next</button>
+    </>,
+  );
+  await click('button');
+  expect(container.querySelector('.layer-popover')).not.toBeNull();
+  await act(async () => container.querySelector<HTMLElement>('#next')!.focus());
+  expect(container.querySelector('.layer-popover')).toBeNull();
+  expect(document.activeElement?.id).toBe('next');
 });
 
 it('makes the lower focus view inert until its confirmation closes and returns focus', async () => {
@@ -764,7 +845,8 @@ it.each(['body', 'dialog', 'aside', 'section'])(
       container.append(target);
     }
     await act(async () => container.querySelector<HTMLElement>('#control')!.focus());
-    expect(region.style.top).toBe('12px');
+    // Covered at the top of this window, the notice moves below the control.
+    expect(region.style.top).toBe('808px');
     await act(async () => {
       if (tag === 'body') container.querySelector<HTMLElement>('#control')!.blur();
       else target.focus();
@@ -902,39 +984,6 @@ it.each(['undo', 'dismiss', 'shortcut', 'escape'])(
     expect(undo).toHaveBeenCalledTimes(path === 'undo' || path === 'shortcut' ? 1 : 0);
   },
 );
-it('returns to the next error control, then the page heading, when dismissing error rows', async () => {
-  const { dismissErrorRow } = await import('./focus');
-  function Example() {
-    const [ids, setIds] = useState([1, 2]);
-    return (
-      <main>
-        <h1>Jobs</h1>
-        <section className="layer-errors">
-          {ids.map((id) => (
-            <div key={id}>
-              <button
-                onClick={(e) =>
-                  dismissErrorRow(e.currentTarget, () =>
-                    setIds((rows) => rows.filter((r) => r !== id)),
-                  )
-                }
-              >
-                Dismiss {id}
-              </button>
-            </div>
-          ))}
-        </section>
-      </main>
-    );
-  }
-  await render(<Example />);
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>('button')];
-  buttons[0].focus();
-  await act(async () => buttons[0].click());
-  expect(document.activeElement).toBe(buttons[1]);
-  await act(async () => buttons[1].click());
-  expect(document.activeElement).toBe(container.querySelector('h1'));
-});
 it('supports named icon triggers and checked menu items in keyboard order', async () => {
   await render(
     <MenuButton
@@ -955,27 +1004,29 @@ it('supports named icon triggers and checked menu items in keyboard order', asyn
   expect(items[1].getAttribute('aria-checked')).toBe('false');
   expect(document.activeElement).toBe(items[0]);
 });
-it('steps only within an explicit detail list and clears every competing panel key', async () => {
-  const { stepVisibleDetail, detailKeys } = await import('./routes');
+it('steps only within one detail list, through folded rows in their order', async () => {
+  const { findSteps } = await import('./step');
   await render(
     <main>
       <ul data-detail-list>
         <li data-detail-key="job" data-detail-id="a" />
-        <li data-detail-key="job" data-detail-id="b" />
+        <li data-detail-members='["b","c"]' />
       </ul>
       <ul data-detail-list>
-        <li data-detail-key="instance" data-detail-id="c" />
+        <li data-detail-key="instance" data-detail-id="d" />
       </ul>
     </main>,
   );
-  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-  history.replaceState(null, '', '#/overview?job=a&node=x');
-  stepVisibleDetail(1);
-  expect(window.location.hash).toBe('#/overview?job=b');
-  stepVisibleDetail(1);
-  expect(window.location.hash).toBe('#/overview?job=b');
-  expect(detailKeys).toContain('source');
+  const at = (key: string, id: string) => {
+    const { steps, index } = findSteps({ key, id });
+    return [index, steps.map((step) => step.id)];
+  };
+  expect(at('failure', 'c')).toEqual([2, ['a', 'b', 'c']]);
+  // A job is the same job whether a list calls it current or failed.
+  expect(at('failure', 'a')).toEqual([0, ['a', 'b', 'c']]);
+  expect(at('instance', 'd')).toEqual([0, ['d']]);
+  expect(at('job', 'gone')).toEqual([-1, []]);
+  expect(findSteps({ key: 'job', id: 'x' }, [{ key: 'job', id: 'x' }]).index).toBe(0);
 });
 
 it('preserves Settings sections while closing an SSH overlay alias or form', async () => {

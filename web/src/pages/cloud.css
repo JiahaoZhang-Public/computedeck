@@ -1,0 +1,9 @@
+/* What is free and how many machines there are, then one row a machine: what it is, what it does,
+   what it costs. */
+.cloud-lead {
+  margin-bottom: 12px;
+}
+/* What is said takes the width; what can be done stands at its side, or under it. */
+.cloud-lead > :first-child {
+  flex: 1 1 20rem;
+}

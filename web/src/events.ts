@@ -1,8 +1,9 @@
 import { statusLabel } from './labels';
-import type { DeckEvent, Job } from './types';
+import type { DeckEvent } from './types';
 import { formatMessage, t } from './i18n';
 import type { MessageKey } from './i18n';
-import { dateTime, formatDate } from './format';
+import { dateTime, formatDate, midSentence, money } from './format';
+import { alarm, failureState, stateName } from './standing';
 
 export const OUTCOME_LABELS: Record<string, MessageKey> = {
   completed: 'event.outcome.completed',
@@ -41,12 +42,13 @@ const CHANGE_LABELS: Record<string, Record<string, MessageKey>> = {
     settings: 'event.change.tool.settings',
   },
   'change.import': { imported: 'event.change.import' },
+  'change.token': { on: 'event.change.token.on', off: 'event.change.token.off' },
 };
 
 const FIELD_LABELS: Record<string, MessageKey> = {
   name: 'source.form.name',
   cluster_id: 'source.form.cluster',
-  interval_minutes: 'source.form.interval',
+  interval_minutes: 'event.field.interval',
   enabled: 'source.form.enabled',
   node_id: 'source.form.node',
   ssh_alias: 'source.form.sshAliasLabel',
@@ -58,12 +60,29 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   gpu_count: 'instance.form.gpuCount',
   gpu_type: 'instance.form.gpuType',
   hourly_cost: 'instance.form.price',
+  monitoring: 'event.field.monitoring',
   currency: 'instance.form.currency',
   options: 'event.change.options',
 };
 
 export function changeFieldLabel(field: string): string {
   return FIELD_LABELS[field] ? t(FIELD_LABELS[field]) : field;
+}
+
+/** Whole days from one moment's day to another's, by the local calendar. */
+export const daysBetween = (from: Date, to: Date) =>
+  Math.round(
+    (new Date(to).setHours(0, 0, 0, 0) - new Date(from).setHours(0, 0, 0, 0)) / 86_400_000,
+  );
+
+/** "Today", "Yesterday", else the date; a list of days says the month short. */
+export function dayName(at: Date, month: 'long' | 'short' = 'long') {
+  const days = daysBetween(at, new Date());
+  return days === 0
+    ? t('history.today')
+    : days === 1
+      ? t('history.yesterday')
+      : formatDate(at, { weekday: 'short', month, day: 'numeric' });
 }
 
 export type EventTone = 'green' | 'amber' | 'red' | 'gray';
@@ -121,12 +140,14 @@ export function activityJob(event: DeckEvent) {
 export function eventText(event: DeckEvent, detail = false): string {
   if (event.type.startsWith('change.')) {
     const key = CHANGE_LABELS[event.type]?.[event.data.action ?? ''];
-    return t(key ?? 'event.change.unknown', {
+    const said = t(key ?? 'event.change.unknown', {
       name: event.data.name ?? event.data.subject_id ?? '',
       sources: event.data.counts?.sources ?? '—',
       nodes: event.data.counts?.nodes ?? '—',
       instances: event.data.counts?.instances ?? '—',
     });
+    // A Chinese name stands against the Chinese before it; a Latin one is set apart.
+    return said.replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1');
   }
   if (event.group) {
     const names = event.group.names
@@ -188,20 +209,33 @@ export function eventText(event: DeckEvent, detail = false): string {
     }
     case 'job.ended':
       return t('event.jobEnded', { job: name });
-    case 'job.failed':
+    case 'job.failed': {
+      const said = { job: name, state: statusLabel(job?.state ?? '') };
+      if (!detail) return t('event.short.jobFailed', said);
+      // A zero beside "failed" reads as success: the scheduler ended the job itself.
+      const code = job?.exit_code;
+      return code && !/^0(:0)?$/.test(code)
+        ? t('event.jobFailed', { ...said, code })
+        : t('event.jobFailedNoCode', said);
+    }
+    case 'source.failed': {
+      // The state stands inside a sentence here.
+      const state = midSentence(stateName(failureState(event.data.error)));
       return detail
-        ? t('event.jobFailed', {
-            job: name,
-            state: statusLabel(job?.state ?? ''),
-            code: job?.exit_code ?? '—',
-          })
-        : t('event.short.jobFailed', { job: name, state: statusLabel(job?.state ?? '') });
-    case 'source.failed':
-      return detail
-        ? t('event.sourceFailed', { source, error: formatMessage(event.data.error) })
-        : t('event.short.sourceFailed', { source });
+        ? t('event.sourceFailed', { source, state, error: formatMessage(event.data.error) })
+        : t('event.short.sourceFailed', { source, state });
+    }
     case 'source.recovered':
       return t('event.sourceRecovered', { source });
+    case 'cluster.down':
+      return t('event.clusterDown', { source });
+    case 'cost.limit': {
+      const currency = event.data.currency ?? '';
+      const limit = money(event.data.limit ?? null, currency);
+      return detail
+        ? t('event.costLimitDetail', { amount: money(event.data.amount ?? null, currency), limit })
+        : t('event.costLimit', { limit });
+    }
     default:
       return event.type;
   }
@@ -226,7 +260,8 @@ export function eventTone(event: DeckEvent): EventTone {
     if (event.data.outcome === 'cancelled' || event.data.outcome === 'unknown') return 'gray';
     return 'red';
   }
-  if (event.type === 'job.failed' || event.type === 'source.failed') return 'red';
+  if (event.type === 'source.failed') return alarm(failureState(event.data.error)) ?? 'red';
+  if (['job.failed', 'cluster.down'].includes(event.type)) return 'red';
   if (event.type === 'job.started' || event.type === 'source.recovered') return 'green';
   return 'gray';
 }
@@ -283,66 +318,33 @@ function groupTime(event: DeckEvent, format = eventClock, compact = false): stri
     : text;
 }
 
+/** A batch with an end or start nobody saw: only the period it happened in can be said. */
+export const periodOnly = ({ group }: DeckEvent): boolean =>
+  !!group && (!!group.since || group.events.some((child) => !ownTime(child) && !!child.data.since));
+
 export function eventTimeText(event: DeckEvent): string | null {
   if (event.group) return groupTime(event);
   const own = ownTime(event);
-  if (own && event.type === 'job.finished') return t('event.endedAt', { time: eventClock(own) });
-  if (!own && event.data.since)
-    return timeRange(event.data.since, event.data.observed_at ?? event.at);
-  if (!own)
-    return t('event.observedShort', { time: eventClock(event.data.observed_at ?? event.at) });
-  return null;
+  if (!own) return seenTime(event);
+  return event.type === 'job.finished' ? t('event.endedAt', { time: eventClock(own) }) : null;
+}
+
+/** When something was noticed whose own time nobody reported. */
+function seenTime({ at, data }: DeckEvent, format = eventClock): string {
+  const seen = data.observed_at ?? at;
+  return data.since
+    ? timeRange(data.since, seen, format)
+    : t('event.observedShort', { time: format(seen) });
 }
 
 // Use the same clock in every row. Keep the observation qualifier when the
 // scheduler did not report an exact time and preserve the full range for batches.
-export function activityTime(event: DeckEvent): string {
-  if (event.group) return groupTime(event, eventClock, true);
+export function activityTime(event: DeckEvent, format = eventClock): string {
+  if (event.group) return groupTime(event, format, true);
   const at = ownTime(event);
-  return at ? eventClock(at) : (eventTimeText(event) ?? eventClock(event.at));
+  return at ? format(at) : seenTime(event, format);
 }
 
-/** An immutable event snapshot, with missing fields kept unknown. */
-export function eventJob(event: DeckEvent): Job | null {
-  const row = event.data.job;
-  if (!row?.id || !['job.started', 'job.finished', 'job.failed', 'job.ended'].includes(event.type))
-    return null;
-  const job: Job = {
-    source_id: event.source_id ?? '',
-    cluster_id: event.data.cluster_id ?? '',
-    name: row.id,
-    user: event.data.username ?? '',
-    account: '',
-    partition: null,
-    qos: null,
-    state: 'unknown',
-    gpu_count: null,
-    gpu_type: null,
-    cpu_count: null,
-    node: null,
-    elapsed: '',
-    reason: null,
-    gpu_utilization: null,
-    cpu_utilization: null,
-    memory_utilization: null,
-    observed_at: null,
-    ...row,
-    id: row.id,
-  };
-  if (event.type === 'job.finished') {
-    job.state =
-      event.data.state ?? (event.data.outcome === 'unknown' ? 'unknown' : (row.state ?? 'unknown'));
-    job.exit_code = event.data.exit_code === undefined ? row.exit_code : event.data.exit_code;
-    job.ended_at = event.data.ended_at;
-    if (event.data.outcome === 'unknown') {
-      job.end = null;
-      job.reason = null;
-    }
-  }
-  if (event.type === 'job.ended') {
-    job.state = 'unknown';
-    job.end = null;
-    job.ended_at = null;
-  }
-  return job;
-}
+/** The time of day alone, for rows that already stand under their day. */
+export const clockTime = (at: string) =>
+  formatDate(new Date(at), { hour: '2-digit', minute: '2-digit' });

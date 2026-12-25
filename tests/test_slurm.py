@@ -4,6 +4,7 @@ All sample outputs are hand-written from the documented formats and use fictiona
 """
 
 import asyncio
+import json
 import subprocess
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, timezone
@@ -264,6 +265,23 @@ def test_nodes_preserve_unknown_allocation_and_deduplicate() -> None:
     assert by_name["node-04"]["gpu_allocated"] == 0
 
 
+def test_node_memory_is_what_the_scheduler_can_give_and_has_given() -> None:
+    lines = (
+        "NodeName=m1 State=MIXED RealMemory=515000 AllocMem=65536 FreeMem=1200\n"
+        "NodeName=m2 State=IDLE RealMemory=515000 AllocMem=0 FreeMem=498000\n"
+        # RealMemory is 1 where nobody set it; some output leaves the field out.
+        "NodeName=m3 State=IDLE RealMemory=1 AllocMem=0\n"
+        "NodeName=m4 State=IDLE\n"
+    )
+    nodes = slurm.parse_nodes(lines, SOURCE)
+    assert [(node["memory_mb"], node["memory_allocated_mb"]) for node in nodes] == [
+        (515000, 65536),
+        (515000, 0),
+        (None, None),
+        (None, None),
+    ]
+
+
 def test_node_capacity_falls_back_to_gres_when_tres_lacks_gpus() -> None:
     line = "NodeName=node-09 CPUTot=64 State=IDLE CfgTRES=cpu=64,mem=500G Gres=gpu:4\n"
     assert slurm.parse_nodes(line, SOURCE)[0]["gpu_count"] == 4
@@ -394,6 +412,48 @@ def test_validate_requires_connection_settings() -> None:
             driver.validate({**SOURCE, **changes})
     with pytest.raises(SourceError, match="invalid_ssh_alias"):
         driver.validate({**SOURCE, "ssh_alias": "-oProxyCommand"})
+
+
+@pytest.mark.parametrize(
+    ("qos", "used", "wall"),
+    [
+        ("normal", set(), None),  # gpu and long both accept it and differ.
+        ("normal", {"gpu"}, "1-00:00:00"),  # This login's jobs in it are all in one.
+        ("normal", {"gpu", "long"}, None),
+        ("normal", {"gone"}, None),
+        ("big", set(), "UNLIMITED"),
+        ("debug", set(), "1-00:00:00"),  # long denies it, and big takes only its own.
+    ],
+)
+def test_partitions_say_how_long_a_qos_without_a_limit_runs(
+    qos: str, used: set[str], wall: str | None
+) -> None:
+    partitions = (
+        "PartitionName=gpu AllowQos=ALL MaxTime=1-00:00:00 State=UP\n"
+        "PartitionName=long DenyQos=debug,big MaxTime=7-00:00:00 State=UP\n"
+        "PartitionName=big AllowQos=big MaxTime=UNLIMITED State=UP\n"
+    )
+    if qos == "big":
+        partitions = partitions.replace("AllowQos=ALL", "AllowQos=normal,debug")
+    assert slurm.partition_wall(partitions, qos, used) == wall
+
+
+async def test_a_qos_keeps_its_own_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = fake_cluster([])
+
+    async def run(destination: str, command: str, options: list[str] | None = None) -> str:
+        if command == "scontrol show partition -o":
+            return "PartitionName=gpu AllowQos=ALL MaxTime=3-00:00:00 State=UP\n"
+        if command == "scontrol show assoc_mgr flags=qos":
+            return "QOS=normal(1)\n    MaxWallPJ=2880\nQOS=long(2)\n    MaxWallPJ=N\n"
+        return await fake(destination, command, options)
+
+    monkeypatch.setattr(ssh, "run", run)
+    batch = await slurm.SlurmDriver().collect(SOURCE)
+    assert batch.qos is not None
+    limits = {qos["name"]: qos["limits"].get("MaxWallPJ") for qos in batch.qos}
+    assert limits["normal"] == "2880"
+    assert limits["long"] == "3-00:00:00"
 
 
 def fake_cluster(
@@ -668,6 +728,31 @@ def test_repeated_gres_and_untracked_gpu_allocation() -> None:
     )
     assert nodes[0]["gpu_count"] == nodes[0]["gpu_allocated"] == 8
     assert nodes[1]["gpu_allocated"] is None
+
+
+def test_node_reason_is_kept_without_who_set_it() -> None:
+    rows = slurm.parse_nodes(
+        "NodeName=g1 State=DOWN* Partitions=gpu Reason=Not responding "
+        "[slurm@2026-01-05T09:30:00]\n"
+        "NodeName=g2 State=IDLE+DRAIN Partitions=gpu Reason=GPU [3]\x1b fell off the bus "
+        "[carol@example.org@2026-01-04T18:00:00]        see ticket 12 Comment=spare\n"
+        "NodeName=g3 State=DOWN Partitions=gpu Reason=" + "x" * 300 + " [root@Unknown]\n"
+        "NodeName=g4 State=MIXED Partitions=gpu Reason=old note [root@2026-01-01T00:00:00]\n"
+        "NodeName=g5 State=DOWN Partitions=gpu\n",
+        SOURCE,
+        zone=timezone(timedelta(hours=2)),
+    )
+    silent, broken, long, working, unexplained = rows
+    assert (silent["reason"], silent["reason_at"]) == (
+        "Not responding",
+        "2026-01-05T09:30:00+02:00",
+    )
+    assert broken["reason"] == "GPU [3] fell off the bus see ticket 12"
+    assert broken["reason_at"] == "2026-01-04T18:00:00+02:00"
+    assert long["reason"] == "x" * 200 and "reason_at" not in long
+    # A node that takes work keeps no reason, and one without a reason gets none made up.
+    assert "reason" not in working and "reason" not in unexplained
+    assert "carol" not in json.dumps(rows) and "slurm@" not in json.dumps(rows)
 
 
 def test_node_reason_cannot_override_scheduler_fields() -> None:

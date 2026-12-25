@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { checkFinished, checklist } from './sourceCheck';
+import { checkFinished, checkRows } from './sourceCheck';
+import type { Diagnostic } from './ConnectionChecks';
 import { qosGpuLimit } from './domain';
 import { driverInfo, fieldValue, primaryField, sortDrivers } from './drivers';
 import type { DriverInfo, Source } from './types';
@@ -61,10 +62,14 @@ describe('first collection check', () => {
     expect(checkFinished(source({ last_attempt: '2026-01-01T00:00:00Z', status: 'syncing' }))).toBe(
       false,
     );
-    expect(checklist(source({}), SLURM).every((row) => row.state === 'pending')).toBe(true);
+    // Until it has, the reading is one step that still runs.
+    expect(checkRows([], undefined, SLURM).map((row) => [row.id, row.state])).toEqual([
+      ['read', 'checking'],
+    ]);
   });
   it('marks optional capabilities that the cluster did not allow', () => {
-    const rows = checklist(
+    const rows = checkRows(
+      [],
       source({
         last_attempt: '2026-01-01T00:00:00Z',
         last_success: '2026-01-01T00:00:01Z',
@@ -73,21 +78,56 @@ describe('first collection check', () => {
       }),
       SLURM,
     );
-    expect(rows.map((row) => row.state)).toEqual(['ok', 'ok', 'ok', 'missing', 'missing']);
-    expect(rows[4].detail).toBe('Failure history unavailable: sacct: disabled');
+    expect(rows.map((row) => row.state)).toEqual(['ok', 'ok', 'missing', 'missing']);
+    expect(rows[3].detail).toBe('Failure history unavailable: sacct: disabled');
   });
-  it('reports a failed connection and skips the remaining checks', () => {
-    const rows = checklist(
-      source({
-        status: 'error',
-        last_attempt: '2026-01-01T00:00:00Z',
-        error: { code: 'ssh_failed', detail: 'Host key verification failed.' },
-      }),
-      SLURM,
-    );
-    expect(rows[0]).toMatchObject({ state: 'failed' });
-    expect(rows[0].detail).toContain('Host key verification failed.');
-    expect(rows.slice(1).every((row) => row.state === 'skipped')).toBe(true);
+  const unreachable = source({
+    status: 'error',
+    last_attempt: '2026-01-01T00:00:00Z',
+    error: { code: 'ssh_timeout', detail: 'Connection timed out' },
+  });
+  const step = (id: string, state: 'ok' | 'failed'): Diagnostic => ({
+    id,
+    state,
+    label: { en: id },
+    detail: (state === 'ok' ? {} : { en: 'What the check advises.' }) as Diagnostic['detail'],
+    ...(state === 'failed' ? { command: 'ssh -o BatchMode=yes -- cluster-a true' } : {}),
+  });
+
+  it('names the first step that failed once, with one advice, and tries nothing after it', () => {
+    const rows = checkRows([step('ssh', 'ok'), step('reach', 'failed')], unreachable, SLURM);
+    expect(rows.filter((row) => row.state === 'failed').map((row) => row.id)).toEqual(['reach']);
+    expect(rows[1].step?.command).toBe('ssh alice@cluster-a');
+    // The recorded failure's words and command stand in place of the check's own.
+    expect(rows[1].command).toBeUndefined();
+    expect(rows[1].detail).not.toBe('What the check advises.');
+    expect(rows.slice(2).map((row) => row.state)).toEqual([
+      'skipped',
+      'skipped',
+      'skipped',
+      'skipped',
+    ]);
+  });
+  it('says that reading failed where every step before it passed', () => {
+    const rows = checkRows([step('ssh', 'ok'), step('reach', 'ok')], unreachable, SLURM);
+    expect(rows[2]).toMatchObject({ id: 'read', state: 'failed' });
+    // The cause leads; what ssh said stays beside it.
+    expect(rows[2].raw).toContain('Connection timed out');
+    expect(rows.slice(3).every((row) => row.state === 'skipped')).toBe(true);
+  });
+  it('keeps one row for what is read, and none for a kind with no step to check', () => {
+    const found = [step('jobs', 'ok'), step('connection', 'failed')];
+    const read = source({
+      last_attempt: '2026-01-01T00:00:00Z',
+      last_success: '2026-01-01T00:00:01Z',
+      capabilities: ['jobs'],
+    });
+    expect(checkRows(found, read, SLURM).map((row) => row.id)).toEqual([
+      'jobs',
+      'nodes',
+      'qos_limits',
+      'history',
+    ]);
   });
 });
 

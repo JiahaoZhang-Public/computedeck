@@ -1,6 +1,6 @@
 import { expect, ready, test } from './fixtures';
 
-test('cluster capacity and personal GPU counts align even when a reading is missing', async ({
+test('free GPUs, squares and own use align, and a silent cluster claims no figure', async ({
   page,
 }) => {
   const name = 'Research computing cluster with a long display name';
@@ -14,28 +14,31 @@ test('cluster capacity and personal GPU counts align even when a reading is miss
   await ready(page);
   const cards = page.locator('.cluster-card');
   await expect(cards).toHaveCount(4);
-  await expect(cards.first().locator('header')).toContainText(name);
+  await expect(page.getByRole('heading', { name })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
-  const missing = page.getByRole('region', { name: 'Cluster C' });
-  const down = page.getByRole('region', { name: 'Cluster D' });
-  await expect(missing.locator('.cluster-hero')).toHaveText('—');
-  await expect(missing.locator('.capacity-bar')).toHaveCount(0);
-  await expect(down.locator('.cluster-hero')).toHaveText('0');
-  const rows = await cards.evaluateAll((items) =>
+  // A cluster that did not answer, or is down, says so in a line: no figure and no squares.
+  for (const silent of ['Cluster C', 'Cluster D']) {
+    const row = page.getByRole('region', { name: silent });
+    await expect(row.getByRole('heading')).toContainText(silent);
+    await expect(row.locator('.figure, .cells')).toHaveCount(0);
+  }
+  // Where two cards stand side by side, their figures and squares do too.
+  const rows = await cards.filter({ has: page.locator('.figure') }).evaluateAll((items) =>
     items.map((item) => {
-      const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
+      const top = (selector: string) => item.querySelector(selector)!.getBoundingClientRect().top;
       return {
         top: item.getBoundingClientRect().top,
-        free: box('.cluster-hero').top,
-        usage: box('footer').top,
+        free: top('.figure'),
+        cells: top('.cells'),
         overflow: item.scrollWidth - item.clientWidth,
       };
     }),
   );
+  expect(rows).toHaveLength(2);
   for (const row of rows) {
     expect(row.overflow).toBeLessThanOrEqual(1);
     const first = rows.find((item) => item.top === row.top)!;
     expect(row.free).toBeCloseTo(first.free, 0);
-    expect(row.usage).toBeCloseTo(first.usage, 0);
+    expect(row.cells).toBeCloseTo(first.cells, 0);
   }
 });

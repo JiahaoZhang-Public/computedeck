@@ -4,7 +4,7 @@ ComputeDeck can be extended without changing it. A plugin is an ordinary Python 
 that the service finds through entry points. It can add:
 
 - **tools**: API routes, background work, settings and reactions to events, listed in the
-  Toolbox where their owner switches them on or off;
+  Add-ons page where their owner switches them on or off;
 - **drivers**: new kinds of data source (schedulers, clouds, machines);
 - **notification channels** for the Notifications tool;
 - **web pages**: a prebuilt bundle the web app loads at run time.
@@ -52,6 +52,11 @@ testing a new core version. The viewer flag does not grant or revoke API access.
 Pending Slurm jobs can include an optional `expected_start_at` estimate. Plugins
 should allow for older rows that omit the field. The plugin API version stays the same.
 
+ComputeDeck 4.0 keeps `PLUGIN_API = 1`, `WEB_API = 1` and the database schema. A plugin whose
+upper bound is below 4.0, such as `requires=">=0.3,<4"`, does not load on 4.0 until the bound
+is widened (for example to `<5`, with the matching pip dependency and marketplace entry), after
+testing against 4.0. A channel kind can say with `available` whether this computer can send it.
+
 The 0.7 additions are optional per-GPU readings, run-start and spend fields,
 [usage rollups](#observed-usage-rollups-07),
 [low-use hints and settings](#low-gpu-use-additions-07), Slurm queue estimates,
@@ -79,7 +84,7 @@ still produce legacy `job.failed` events while a pod is running or when it later
 these describe a failed container run, separately from the pod's terminal outcome.
 If a departure reuses the same failure already reported while the job was present,
 `job.finished` carries `data.failure_announced: true`. Its failure outcome remains
-visible in Activity, but API-1 handlers receive `job.ended` for this departure and
+visible in History, but API-1 handlers receive `job.ended` for this departure and
 Notify rules with outcome filters do not match the failure again. Rules matching all
 outcomes can still receive the departure. A different failure end time is a new failure.
 Mapped Slurm, PBS and LSF legacy events keep scheduler-local naive `data.job.end`, while
@@ -100,7 +105,7 @@ uv run computedeck plugin validate .
 ```
 
 Try it against your own ComputeDeck by installing it into the same environment
-(`uv pip install -e .`), restarting the service and switching it on in the Toolbox.
+(`uv pip install -e .`), restarting the service and switching it on in Add-ons.
 
 ## The plugin object
 
@@ -131,13 +136,13 @@ Register it in `pyproject.toml`:
 lab-alerts = "computedeck_lab_alerts:plugin"
 ```
 
-`name`, `description` and `permissions` are shown in the Toolbox before anyone switches the
+`name`, `description` and `permissions` are shown in Add-ons before anyone switches the
 plugin on, in English and, when given, Chinese. Write permissions as what the plugin will
 do ("reads job logs over SSH", "posts to the webhook you set"); they inform people, they
 are not enforced.
 
 A plugin that needs a newer plugin API or another ComputeDeck version is listed in the
-Toolbox with the reason and not set up. The service's `policy.toml` can block plugins.
+Add-ons with the reason and not set up. The service's `policy.toml` can block plugins.
 
 The entry-point name must equal `Plugin.id`. Before importing code, policy checks the
 entry-point name, the distribution package name and, for a plugin installed from a
@@ -155,14 +160,14 @@ what follows. Nothing it registers runs or resolves until the plugin is switched
 | | |
 |---|---|
 | `ctx.router` | A FastAPI router served at `/api/plugins/<id>/…`. Requests need the access token like every API call, and the routes answer 404 while the plugin is off. |
-| `ctx.settings()` | The declared settings with saved values. Kinds: `text`, `textarea`, `number`, `boolean`, `select`, `credential` (a reference such as `env:NAME`, never a secret). |
+| `ctx.settings()` | The declared settings with saved values. Kinds: `text`, `textarea`, `number`, `boolean`, `select`, `credential` (a reference such as `env:NAME`, never a secret; what a reader pastes goes to the system keychain first). |
 | `ctx.validate_settings(fn)` | Check settings beyond their kinds; raise `ValueError("message_code")`. |
 | `ctx.on_event(handler, types)` | Receive events while on (see below). |
 | `ctx.background(loop)` | A coroutine run while the plugin is on; restarted after a crash, stopped when switched off. |
 | `ctx.on_startup(fn)`, `ctx.on_shutdown(fn)` | Prepare and release resources, e.g. tables in `ctx.store.db`. Startup runs once, when the plugin is first on (at service start or when switched on); shutdown runs at service stop if startup ran. |
-| `ctx.health` | A function returning a small dict, shown in the Toolbox and `/api/health` while the plugin is on. Also called synchronously on every `/api/dashboard` request, so it must be cheap. Exceptions and non-dict results are reported as plugin health errors. |
+| `ctx.health` | A function returning a small dict, shown in Add-ons and `/api/health` while the plugin is on. Also called synchronously on every `/api/dashboard` request, so it must be cheap. Exceptions and non-dict results are reported as plugin health errors. |
 | `ctx.credential_scheme(name, resolver)` | Add a credential reference scheme, e.g. `vault:path`. While the plugin is off, its references fail with a message saying so. |
-| `ctx.runtime.cluster_lock(id)`, `ctx.runtime.semaphore` | Share the collector's connection budget when you reach clusters. |
+| `ctx.runtime.cluster_lock(id)`, `ctx.runtime.semaphore` | Share the collector's connection budget when you reach clusters: take the cluster's lock first, then the semaphore. The other order can hold a place while waiting for a slow cluster, or deadlock with a collection. |
 | `ctx.data_dir` | Private files in `plugins/<id>/` below the service data directory (mode 700). |
 | `ctx.get_state(key, default)`, `ctx.set_state(key, value)` | Persistent JSON values scoped to this plugin. |
 | `ctx.database()` | A context manager for a standard SQLite transaction in this plugin's database. |
@@ -186,6 +191,9 @@ receives the backlog of an earlier installation.
 | `source.recovered` | a failing source was collected again | |
 | `source.gap` | a job source was not observed long enough to risk missing history | `unobserved_from`, `unobserved_to`, `failures_checked_from` (or null) |
 | `service.gap` | more than five minutes between service heartbeats | `from`, `to` |
+| `machine.idle` | a machine with an hourly price begins to sit idle, or has run for a day while its GPU use cannot be read | `subject_id`, `name`, `hourly_cost`, `currency`, `idle_minutes` (null in the second case, which has `running_minutes`), `observed_at` |
+| `cluster.down` | no GPU node of a cluster can take work | `observed_at` |
+| `cost.limit` | today's spending in one currency passes the limit set for a day | `amount`, `limit`, `currency`, `partial`, `name`, `hourly_cost`, `observed_at` |
 
 Every event has `id`, `type`, `at`, `source_id` and `data`. Collection source events include
 `source_name`, `cluster_id`, `username` and `driver` in `data`; `service.gap` has no
@@ -201,7 +209,7 @@ by name, and are not Notify rule types. `Store.recent_events()` excludes them by
 `GET /api/events` returns them only with `include=changes`, including grouped and ID
 lookups; filtering happens before `limit`. Changes remain individual rows under `group=1`.
 
-Each source, collection-machine, hand-added-machine or Toolbox save/removal that changes data
+Each source, collection-machine, hand-added-machine or add-on save/removal that changes data
 records one event after saving. `data` contains `subject_id`, the subject's display `name`,
 `action`, and `fields`: top-level field names only, never old/new values, credentials,
 connection details or nested option keys. Adds list only explicitly supplied, non-null fields;
@@ -210,7 +218,7 @@ saving unchanged data records nothing. A source enable/disable takes precedence
 over edited when one save changes both. Tool settings always have an empty field list and
 are recorded only when the saved settings differ; when a save also switches the tool on/off,
 that switch is the action. Stored tool names use the plugin's English display name, falling
-back to its ID; Activity uses the current localized name while the tool is installed.
+back to its ID; History uses the current localized name while the tool is installed.
 Other changes have `source_id` null;
 `change.source` retains its source ID after removal. These rows do not carry the collection
 source context described above.
@@ -252,7 +260,26 @@ map to one `job.failed`, and all other outcomes to one `job.ended`. A handler th
 legacy rows remain readable and deliverable; cursors still use event IDs. `PLUGIN_API`
 and `WEB_API` remain 1.
 
-The new types `job.finished`, `service.gap` and `source.gap` are outside `sdk.EVENT_TYPES`.
+`machine.idle` and `cluster.down` say that a state has begun. Notify records them while it
+is on, looking once a minute, and records each again only after the state has ended. What was
+already so when it was switched on, or when it first saw the machine or cluster, is not
+recorded. Idle is measured as on the Overview ([low GPU use](configuration.md#low-gpu-use-hints));
+a cluster is down when the Overview says so, and a login that does not answer, or old data,
+neither begins nor ends that. `cluster.down` carries `source_name` (the cluster's name),
+`cluster_id`, `username` and `driver`; `machine.idle` also has `source_name`, `cluster_id` and
+`username`, and a null `source_id` for a hand-added machine. History lists `cluster.down`.
+`machine.idle` appears in no list of events; `GET /api/events?id=` still returns it.
+
+Notify records `cost.limit` only while the setting `cost_limits` has a limit and an enabled rule
+asks for it: once a day for each currency, and again that day only when a raised limit is passed too (see
+[a day that costs more than your limit](configuration.md#a-day-that-costs-more-than-your-limit)).
+`amount` is what Cost shows for Today, and `partial` is true when prices or readings are missing,
+so the real amount may be higher. `name` and `hourly_cost` are those of the running machine that
+costs the most an hour in that currency, or null when none with a price runs. `source_id` is
+null. History lists it.
+
+The new types `job.finished`, `service.gap`, `source.gap`, `machine.idle`, `cluster.down` and
+`cost.limit` are outside `sdk.EVENT_TYPES`.
 Subscribe to new types by name. Wildcard handlers do not receive gap events, and
 Notify refuses `service.gap` and `source.gap` as rule types. Gap events use the
 observation time at the end of the gap for `at`.
@@ -330,22 +357,25 @@ newest ID first within each class. `count`, `ids`, names and outcome counts cove
 whole group. `observed_time` is true when any child lacks its own start/end time;
 `since` is the collection-gap start for such children, or null. These fields cover
 omitted children too, so the time label and failure indicator remain accurate.
-The group row's `at` is `last_at`, so Activity sorts it by its latest child time.
-`limit` counts display rows. The Activity panel expands groups in place and shows
+The group row's `at` is `last_at`, so History sorts it by its latest child time.
+`limit` counts display rows. The History panel expands groups in place and shows
 “and N more” when children are omitted. No event types, database columns or contract
 versions were added.
 
-### Activity filters
+### History filters
 
 `GET /api/events` accepts optional `before_id` and `after_id` (exclusive ID cursors),
 repeatable `type`, `source_id`, `cluster_id`, `job` (the full stored job ID),
 `range=24h|7d|30d`, ISO `since`, and `q` (up to 64 characters). Types must be one of
-`TYPES`, `GAP_TYPES` or `CHANGE_TYPES`. Change rows still require `include=changes`,
+`TYPES`, `GAP_TYPES`, `CHANGE_TYPES` or `STANDING_TYPES`. Change rows still require `include=changes`,
 even with a type filter. All reads exclude silent rows. `limit` remains 1–200 and the
 response remains a plain list. The exact `id` lookup takes precedence over filters.
 
-`category=failed|jobs|sources|gaps|changes|plugins` supplies the page's type filters.
-Failed includes `job.failed`, `source.failed` and the failure outcomes of `job.finished`.
+`category=failed|jobs|sources|gaps|changes|plugins` supplies the page's type filters;
+`outcome=failed|completed|started` keeps only the job events that went that way; a failure
+already reported by `job.failed` is not repeated by its `job.finished`.
+Failed includes `job.failed`, `source.failed`, `cluster.down` and the failure outcomes of
+`job.finished`.
 Sources includes collection failures and recoveries; gaps has its own category.
 Plugins currently selects `change.tool` (tool switches and settings), and also requires
 `include=changes`; it does not introduce plugin-emitted event types.
@@ -364,7 +394,7 @@ rows, so paging through interleaved collections loses no rows. A collection exte
 the previous read can reappear with a newer display ID; clients should refresh it rather
 than append a second copy. Stored events and plugin/Notify reads are unchanged.
 
-Known limit: grouped reads scan the event history, so large histories can slow Activity
+Known limit: grouped reads scan the event history, so large histories can slow History
 polls.
 
 ## Drivers
@@ -494,6 +524,8 @@ class ExampleCloud(CloudDriver):
     label = {"en": "Example Cloud", "zh-CN": "示例云"}
     base_url = "https://api.example.com"
     key_env = "EXAMPLE_CLOUD_API_KEY"  # the form suggests env:EXAMPLE_CLOUD_API_KEY
+    # Shown under the key field: where the reader finds it, and the least it must allow.
+    key_hint = {"en": "In the console: Account → API keys. Read-only is enough."}
     auth_scheme = "Bearer"  # "" sends the key alone
 
     async def instances(self, api, source):
@@ -549,7 +581,8 @@ stored states are unchanged until the next collection. `PLUGIN_API` and `WEB_API
 
 ## Notification channels
 
-The Notifications tool sends to email and webhooks. A plugin can add a channel kind:
+The Notifications tool sends to this computer, email and webhooks. A plugin can add a channel
+kind:
 
 ```python
 from computedeck.sdk import ChannelKind, Message, SettingField, register_channel
@@ -576,8 +609,8 @@ on its own: a slow or failing channel holds up no other channel, rule or event. 
 to `send` gets 30 seconds in all, from connecting to the end of the answer; after that it
 is cancelled and counts as a failure. Do not retry or wait inside `send`. A failure is
 tried again after 20 and then 90 seconds, also after a restart, except a `SourceError`
-with the code `credential_unavailable`, `webhook_url_invalid` or `channel_kind_unknown`,
-or any other exception, which fail at once. Blocking work belongs in a thread that
+with the code `credential_unavailable`, `webhook_url_invalid`, `channel_kind_unknown` or
+`desktop_unavailable`, or any other exception, which fail at once. Blocking work belongs in a thread that
 cancellation can stop, or the thread keeps running after the attempt is given up.
 
 ## Web pages
@@ -661,9 +694,10 @@ released. Provider allocation fields are not overwritten by an SSH check.
 Hand-added rows carry `gpu_allocated` (GPUs with visible compute processes or significant
 GPU memory use, or null when processes are unreadable or memory is missing without visible
 processes) and `probe_warnings`, such as `{"code": "gpu_processes_unavailable", "detail": "rocm-smi"}`.
+Their `gpus` say of each GPU whether it is taken, never by which process or user (`processes: null`).
 Their dashboard `state` is `running` while a successful check is less than twenty
 minutes old, otherwise `unknown`. Use `summary` for totals: typed-in GPU inventory
-is not evidence of use, and hand-added machines with monitoring off are excluded.
+is not evidence of use, and hand-added machines with automatic reading off (`monitoring: false`) are excluded.
 
 ## Dashboard summaries
 
@@ -678,7 +712,7 @@ hand-added machines) and `sources[source_id]`:
 - `unmeasured` and `queued_unmeasured` name missing allocation and queue evidence as
   `{subject: {kind: "source" | "instance", id, name}, reason: {code}}`. Reason codes
   have English and Chinese translations. `unmonitored` counts excluded hand-added
-  machines with monitoring off.
+  machines with automatic reading off.
 - `utilization` is GPU-weighted, with `covered` measured GPUs. `cpu_utilization` and
   `memory_utilization` are means of available samples. Provider allocation and SSH
   sample freshness are independent.
@@ -859,7 +893,7 @@ The aggregate row still shows all recorded outcomes across its members.
 
 Only retained, linked log records contribute. An absent/empty list means no retained
 outcome is known, not that nothing was sent. Test messages and records without an event
-ID do not attach to Activity. Example mode uses fictional outcomes only. No subjects,
+ID do not attach to History. Example mode uses fictional outcomes only. No subjects,
 message bodies, channel settings or error details are added to the event response.
 No table, schema version or plugin API version changes are needed.
 
@@ -908,7 +942,7 @@ Installing shows where the plugin comes from, how it will be installed and what 
 will do, and asks before going on. It installs into the environment ComputeDeck runs in
 (with uv when available, otherwise pip), takes wheels only from PyPI, and checks hashes.
 It never installs or uninstalls ComputeDeck, a package it depends on, or a package that
-was installed some other way. Restart ComputeDeck afterwards. The web app's Toolbox lists marketplaces and their plugins
+was installed some other way. Restart ComputeDeck afterwards. The web app's Add-ons page lists marketplaces and their plugins
 but does not install anything: anyone who can open the page could otherwise run code on
 the machine.
 
@@ -1023,7 +1057,7 @@ when the targeted sources leave `collecting`; unrelated collections do not prolo
 source-specific follow-up. Probe and manual-add responses complete before one reload.
 The paired visibility and focus events on return trigger only one refresh. Health, toolbox and
 collection-machine status keep their normal ten/thirty-second cadence; `/api/health` checks
-only the managed SSH include prefix, without building a dashboard. Activity
+only the managed SSH include prefix, without building a dashboard. History
 polls every fifteen seconds and when the dashboard token changes. Core relative-age
 labels continue to advance on the shared minute clock even when the dashboard is unchanged,
 without rerendering their parent rows. The host no longer rerenders plugin pages or slots
@@ -1033,7 +1067,7 @@ updates and clean up their timers on unmount. The existing chart window has its 
 
 `GET /api/health`, `/api/toolbox` and `/api/nodes` also accept `since`. All four
 poll endpoints return `X-ComputeDeck-Since`; the dashboard and health objects also
-include `token`. Toolbox and collection-node full replies remain arrays. A matching
+include `token`. Add-on and collection-node full replies remain arrays. A matching
 request returns the same small `{unchanged, token}` object as the dashboard. Do not
 send a token for one path or example/live mode to another. Ordinary requests without
 `since` retain their complete response. The browser remembers tokens only from accepted
@@ -1060,13 +1094,13 @@ temporary workaround, not a standard Content-Encoding value; a content-type excl
 for NDJSON is a follow-up. API versions and the public Request signature
 are unchanged.
 
-仪表盘、健康、工具箱与采集节点的正常轮询周期为精细指针 10 秒（含 macOS 原生应用）、
+仪表盘、健康、扩展与采集节点的正常轮询周期为精细指针 10 秒（含 macOS 原生应用）、
 粗略指针 30 秒；页面隐藏时暂停，重新可见或获得焦点时刷新。
 用户发起采集后的每秒跟进仍保留，
 辅助接口仍使用正常周期。四个接口都支持 `since` 并返回 `X-ComputeDeck-Since` 响应头；
-仪表盘和健康对象另有 `token` 字段。工具箱与采集节点的完整响应仍是数组，内容未变时
+仪表盘和健康对象另有 `token` 字段。扩展与采集节点的完整响应仍是数组，内容未变时
 返回 `{unchanged, token}`。不传 `since` 时始终返回完整内容。令牌按接口和示例模式区分，
-过期请求不会覆盖新数据或令牌。现有 Activity、Chat、Notify 的专用轮询周期不变。
+过期请求不会覆盖新数据或令牌。现有 History、Chat、Notify 的专用轮询周期不变。
 切换示例模式时清空仪表盘与采集节点列表，但新仪表盘加载期间保留工具与健康信息，
 使已启用的插件页面及导航保持挂载。下一次轮询请求新模式的完整响应。
 
@@ -1097,7 +1131,7 @@ timestamp semantics. No API or schema version changes.
 ### Observed usage rollups (0.7)
 
 `GET /api/history?hours=24&rollup=1` adds `rollups` alongside the unchanged `hours`
-and `points` response. `hours` now accepts 1–720. Without `rollup=1`, the response
+and `points` response. `hours` accepts 1–1512, enough for a calendar month and the one before. Without `rollup=1`, the response
 shape stays unchanged. Dashboard history and its content token omit per-group data.
 No schema, plugin API or web API version changes are required.
 
@@ -1106,7 +1140,8 @@ New stored history points add `by_group`, keyed exactly as `summary.groups`:
 spend_unknown}`. `spend_unknown` is the count of unpriced subjects in that group.
 Groups without an enabled source are omitted from new samples, even if cloud instances
 are retained; hand-added platform groups remain included.
-Raw history retention is 30 days; older rows without this field are not backfilled.
+Raw history is kept for 32 days, then one point in ten minutes up to 63 days; older rows
+without this field are not backfilled.
 
 `rollups` contains `start`, `end` and hourly `buckets`. Each bucket has `at`, `end`,
 `observed_seconds` (time with a post-upgrade breakdown) and `groups`. Each group has
@@ -1127,6 +1162,11 @@ preceding-observation lookback uses the same 1800-second cap. Hourly
 buckets are UTC; daily displays use local dates and prorate boundary buckets.
 These are estimates over observed time, not billing records.
 
+`rollups` also counts a running machine with a price for the time that was not read, from the
+first bucket with observed time on: it was billed then too. The buckets it adds to have
+`spend_partial` true. A listing that is no longer current counts only up to its source's last
+answer. `points` and `breakdowns` are unchanged.
+
 ### Usage by login and account (additive)
 
 `GET /api/history?breakdown=1` adds `breakdowns` to the response; without it, `hours`,
@@ -1139,19 +1179,30 @@ machines that belong to no source. In `account`, it is keyed `<cluster_id>/<acco
 (split at the first `/`; a cluster id never contains one) and `spend` is always empty.
 `observed_seconds` there counts only time recorded with that breakdown.
 
+`breakdowns.machine` has the same shape too, keyed by machine id, with GPU-hours and `spend`.
+Beside it, `machines` says which machine an id
+was, also after it has ended and left the provider's list:
+`{id: {name, group, gpu_type, gpu_count, last}}`, where `group` is its `rollups` group key
+and `last` the time of the last point that has it.
+
 New stored history points add `by_login`, with the entries of `by_group` for each enabled
 source (scheduler logins with one cluster and username share the first one's entry), and
 `by_account`, `{cluster_id: {account: GPUs}}` for the running jobs of each cluster with an
-enabled login. Both are omitted from `points` and the dashboard, like `by_group`. Older
-rows have neither and are read as before; nothing is backfilled, and `SCHEMA_VERSION`,
+enabled login. They also add `by_machine`,
+`{id: {name, group, gpu_type, gpu_count, gpus, rate, currency}}` for each held machine that
+adds GPU-hours or money: `gpus` is what it adds to its group (null if nothing), and `rate` and
+`currency` are null where no price is known. All three are omitted from `points` and the dashboard, like
+`by_group`. Older rows have none of them and are read as before; nothing is backfilled, and `SCHEMA_VERSION`,
 `PLUGIN_API` and `WEB_API` are unchanged. See
-[metrics](metrics.md#usage--cost-now-and-over-range) for what the figures cover.
+[metrics](metrics.md#cost) for what the figures cover.
 
 中文：`/api/history?breakdown=1` 在响应中增加 `breakdowns`，不带该参数时响应与原来完全相同。
 `breakdowns.login` 与 `breakdowns.account` 的结构与 `rollups` 相同，范围和终点也一致；
 `login` 的 `groups` 以来源 ID（无来源的机器用 `platform:<名称>`）为键，`account` 以
-`<cluster_id>/<账户>` 为键且不含费用。新历史点增加 `by_login` 与 `by_account`，旧记录
-没有这两项，仍按原样读取，不回填，各接口与数据版本不变。
+`<cluster_id>/<账户>` 为键且不含费用。`breakdowns.machine` 以机器 ID 为键，含卡时和费用（价格
+未知的机器没有费用），并附带 `machines`（名称、分组、GPU 型号和数量、最后一次出现的时间），机器结束后仍能知道
+它是哪一台。新历史点增加 `by_login`、`by_account` 与 `by_machine`，旧记录没有这几项，仍按
+原样读取，不回填，各接口与数据版本不变。
 
 ### Low GPU use additions (0.7)
 
@@ -1239,7 +1290,7 @@ still excluded on supported drivers. An unreadable accounting capability remains
 Older dashboards may omit `wait_history`.
 
 `unknown_gpu_samples` 是新增的可选字段：按集群/登录统计同一 30 天窗口内时间有效但
-GPU 数量未知的作业尝试，不填成零 GPU，也不进入百分位分组。同账号重复登录共享去重
+GPU 数量未知的任务尝试，不填成零 GPU，也不进入百分位分组。同账号重复登录共享去重
 计数；任一登录提供已知数量即可消除该尝试的不确定性。GPU 数量未知且开始等于结束的
 记录可能是未分配资源的取消，不计入。不支持的驱动返回零，旧服务可以省略此字段。
 
@@ -1324,8 +1375,7 @@ All 19 original names remain supported, plus `--accent-hover` and the previously
 modules outside `web/src`, such as build-time plugins loaded through
 `COMPUTEDECK_WEB_PLUGINS`. Core source is excluded. Runtime plugin bundles built with their
 own Vite config do not pass through this warning, and production builds do not warn.
-Prefer semantic tokens in new code. `--p-*` values
-are private primitives: components and plugins should not read them directly.
+Prefer semantic tokens in new code.
 
 `web/src/theme/compat.css` keeps these classes: `panel`, `panel-header`, `panel-note`,
 `button`, `primary-button`, `secondary-button`, `primary` (with `button`), `form-error`,
@@ -1376,7 +1426,7 @@ an empty-overview fixture and a page-only fixture. The test-only build flag
 核心 Vite 开发服务器只对 `web/src` 之外的 CSS/TSX/JSX 模块提示旧颜色变量，
 例如通过 `COMPUTEDECK_WEB_PLUGINS` 加载的构建时插件；核心源码不提示。
 使用独立 Vite 配置构建的运行时插件包不会经过该检查，生产构建也不提示。
-新代码应采用语义变量；`--p-*` 是内部实现。
+新代码应采用语义变量。
 插槽使用无标题、无边框、无内边距的 `div.plugin-slot`，空插槽隐藏，插件的 Panel
 自行提供标题。`status green|amber|red` 仅在没有 `<i>` 或 `<svg>` 图标时添加 CSS
 掩码形状；无颜色及 `.wait` 标签不添加形状，已有图标保留原意。
@@ -1470,10 +1520,28 @@ the pointer can hover.
 `--bg-selected`。按钮使用细边框和浮起的表面色，输入框和下拉框保留较深的边框。在 `Chips` 中，左、
 右、Home、End 键会移到另一个标签并选中它；DOM 与角色不变。行的悬停样式只在指针可悬停时生效。
 
+### Text size and touch in 4.0
+
+Sizes of text, rows and controls are now in `rem`, so the shared classes follow the
+browser's text size. The pixel sizes on this page hold at its default. On a touch screen
+the root size is 8/7 of the browser's, which makes body text 16 px and a `rem` there about
+18.3 px. A plugin that sizes its text in `rem` follows both; one that uses pixels keeps the
+size it had. Media queries for the width are best written in `em`: the frame changes at
+37.5em (phone tabs), 54em (sidebar with names) and 64em (details beside the list).
+`--accent-fill` is a blue in both themes, and so is `.button.primary`; `--fg-on-accent`
+stays readable on it. The panel headings, classes, tokens and exported components are the
+same.
+
+中文：文字、行高和控件尺寸改用 `rem`，公共样式类会跟随浏览器字号；本页的像素尺寸为默认字号下的
+数值。触屏上根字号为浏览器字号的 8/7，正文为 16 px，此时 1 rem 约为 18.3 px。插件用 `rem`
+设置字号会一同变化，用像素则保持原样。宽度媒体查询建议使用 `em`：框架在 37.5em（手机标签栏）、
+54em（带名称的侧栏）和 64em（详情与列表并排）处变化。两种主题下 `--accent-fill` 与主按钮均为蓝色，
+文字使用 `--fg-on-accent`。样式类、令牌和导出组件不变。
+
 ### Core layers in 0.8
 
 Core uses native modal dialogs for sheets, forms and confirmations, and a
-non-modal beside panel from 1200 px. Installed tool panels use
+non-modal beside panel from 1024 px (1200 px before 4.0). Installed tool panels use
 `#/toolbox?plugin=<tool-id>`; marketplace panels use
 `#/toolbox?tab=market&plugin=<name>@<marketplace>` (URL-encode the value).
 Back closes an opened panel; a cold link closes to the filtered list.
@@ -1482,12 +1550,12 @@ frozen compatibility classes are unchanged. Core notifications now share one
 polite region and appear inside the active modal. No default network call or
 plugin permission was added.
 
-中文：核心浮层在 1200 px 起使用非模态旁侧面板，较窄时以及表单/确认使用原生模态框。
+中文：核心浮层在 1024 px 起（4.0 之前为 1200 px）使用非模态旁侧面板，较窄时以及表单/确认使用原生模态框。
 工具与市场插件面板使用上面的 `plugin` 地址，返回关闭面板，直接链接关闭到筛选列表。
 `layers/*` 为内部实现；WEB_API 1、导出组件 DOM、令牌别名和兼容样式类均保持不变。
 通知共用一个礼貌播报区域并移入活动模态框，未增加默认网络请求或插件权限。
 
-### Chart history and Activity windows (0.8)
+### Chart history and History windows (0.8)
 
 The internal `chart/` kit replaces the core trend chart; it is not added to
 `window.ComputeDeck.components`. WEB_API, PLUGIN_API, SCHEMA_VERSION, exported
@@ -1500,14 +1568,14 @@ collection intervals). Older records remain readable with unknown coverage.
 
 `/api/events` accepts an optional `until` timestamp (exclusive), alongside the existing
 inclusive `since`. Both bounds apply before grouping and pagination, including in
-example mode. `#/activity?from=<ISO>&to=<ISO>` uses these bounds; ordinary Activity
+example mode. `#/activity?from=<ISO>&to=<ISO>` uses these bounds; ordinary History
 range links retain their meaning.
 
 内部 `chart/` 替代核心趋势图，不扩展 `window.ComputeDeck.components`。各 API 版本、
 导出组件 DOM、兼容样式及旧 URL 含义不变。`/api/history?chart=1` 增加服务端分桶和摘要，
 `end` 只翻阅图表，不改变旧 `points`、`rollups`。新历史记录保存 `chart_coverage`
 （覆盖源数和周期），旧记录缺失部分按未知处理。`/api/events` 新增 `until`（不含），
-与原有 `since`（含）均在分组分页前应用，示例模式相同。动态链接的 `from`/`to` 映射
+与原有 `since`（含）均在分组分页前应用，示例模式相同。历史链接的 `from`/`to` 映射
 到这两个边界；普通范围链接不变。
 
 Checkpoint compatibility checks pin all eight public component trees to 0.7 markup.

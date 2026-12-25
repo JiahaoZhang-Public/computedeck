@@ -1,7 +1,7 @@
 {
   "name": "computedeck-web",
   "private": true,
-  "version": "3.0.0rc1",
+  "version": "4.0.0rc1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",

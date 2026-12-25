@@ -116,6 +116,7 @@ Only nodes with GPUs are shown: nodes whose capacity or allocatable resources li
 - `gpu_count` is the allocatable GPUs. A node whose device plugin is not running reports `0`.
 - `gpu_allocated` is the sum of effective GPU requests of unfinished pods bound to the node, across all namespaces. One unreadable request makes it unknown.
 - `cpu_count` and `cpu_allocated` are allocatable cores and the requested cores.
+- `memory_mb` and `memory_allocated_mb` are allocatable memory and the requested memory, in MB.
 - `state` joins the Kubernetes words with the word the dashboard colours by: `ready`, `ready+idle` (no GPU allocated), `ready+cordoned+drain` (`spec.unschedulable`), `not_ready+down` (`Ready` is `False`) and `unknown` (`Ready` is `Unknown` or missing).
 - `partitions` holds the node pool label, if any.
 

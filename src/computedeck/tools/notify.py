@@ -4,6 +4,10 @@ A rule picks events (for example ``job.failed`` on one cluster) and channels. It
 comes from a template, or an AI model writes it from the event's facts and the owner's
 instructions. A rule can attach the last lines of the job's log, read over SSH.
 
+Three events are made here and not by a collection, because they are about how things stand:
+a paid machine that has begun to sit idle, a cluster that has gone down and a day that has
+cost more than the limit.
+
 Each (rule, channel) delivery is stored before its first attempt. A failure that may pass
 is retried from that queue later, so a slow or failing channel holds up no other rule,
 channel or event, and a restart loses nothing.
@@ -16,39 +20,38 @@ import logging
 import math
 import re
 import secrets
-import shlex
 import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import routes
-from ..drivers import ssh
+from .. import attention
+from ..demo import dashboard as example_dashboard
+from ..demo import notifications as example_notifications
+from ..drivers.cloud import instance_lifecycle
 from ..errors import SourceError, message
-from ..events import FAILURE_OUTCOMES, OUTCOMES
+from ..events import FAILURE_OUTCOMES, OUTCOMES, STANDING_TYPES
+from ..evidence import job_log
+from ..history import day_spend, machine_history
 from ..plugins import Plugin, PluginContext, SettingField
-from ..ssh_config import validate_alias
-from ..store import Store, now
-from ..toolbox import _coerce
-from . import channels
+from ..store import Store, now, timestamp
+from ..summary import fresh, instance_group
+from ..toolbox import SettingsError, _coerce
+from . import channels, watches
 from .channels import Message
 
-NOTIFY_TYPES = ("job.started", "job.finished", "source.failed", "source.recovered")
+NOTIFY_TYPES = ("job.started", "job.finished", "source.failed", "source.recovered", *STANDING_TYPES)
 
 logger = logging.getLogger("computedeck")
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_AI_BASE_URL = "https://api.anthropic.com"
 DEFAULT_MAX_PER_HOUR = 20
-LOG_LINES = 60
-# A log written with carriage returns (progress bars) can be one huge "line": the remote
-# command reads at most this many bytes from the end before counting lines.
-LOG_BYTES = 65536
-LOG_CHARS = 8000
 # The AI request, from connecting to the end of the answer; when it runs out the
 # template text is sent.
 AI_TIMEOUT = 90
@@ -57,6 +60,10 @@ SEND_TIMEOUT = 30
 # Waits before the second and the third attempt at a delivery that failed.
 RETRY_DELAYS = (20, 90)
 RETRY_POLL = 5
+# How often to look for machines gone idle, clusters gone down and a day's cost.
+STANDING_POLL = 60
+# A paid machine whose GPU use cannot be read is told of once it has run this long.
+LONG_RUN = timedelta(hours=24)
 # How long handling an event waits for its first attempts. They go on after that,
 # so a slow channel holds up the following events this long at most.
 FIRST_WAIT = 5
@@ -64,7 +71,12 @@ FIRST_WAIT = 5
 # dropped rather than sent that late.
 QUEUE_EXPIRY = 86400
 # A missing secret, a bad address or an unknown kind will not fix itself by waiting.
-PERMANENT_ERRORS = ("credential_unavailable", "webhook_url_invalid", "channel_kind_unknown")
+PERMANENT_ERRORS = (
+    "credential_unavailable",
+    "webhook_url_invalid",
+    "channel_kind_unknown",
+    "desktop_unavailable",
+)
 
 # ---- Messages ----
 
@@ -91,8 +103,37 @@ DEFAULTS: dict[str, dict[str, tuple[str, str]]] = {
             "{job} ({job_id}) is no longer in the queue of {cluster}. Last seen as {state} "
             "after {elapsed}.",
         ),
-        "source.failed": ("{source} could not be collected", "{source}: {error}"),
-        "source.recovered": ("{source} is collected again", "{source} is collected again."),
+        "source.failed": ("{source} could not be read", "{source}: {error}"),
+        "source.recovered": ("{source} is read again", "{source} is read again."),
+        "machine.idle": (
+            "{machine} has been idle for {idle} at {price} an hour",
+            "GPU use on {machine} has stayed low for {idle}. It still costs {price} an hour.",
+        ),
+        "machine.idle.unread": (
+            "{machine} has been running for {running}",
+            "{machine} costs {price} an hour, and ComputeDeck cannot read how busy its GPUs are. "
+            "Check that you still need it.",
+        ),
+        "machine.idle.unpriced": (
+            "{machine} has been running for {running}",
+            "ComputeDeck cannot read how busy the GPUs of {machine} are, nor what it costs. "
+            "Check that you still need it.",
+        ),
+        "cluster.down": (
+            "{cluster} is down",
+            "None of the GPU nodes of {cluster} can take work, though its login still answers. "
+            "Only its administrator can fix it.",
+        ),
+        "cost.limit": (
+            "Today's cost is over {limit}",
+            "About {amount} so far today, over your limit of {limit}; {machine} costs the most "
+            "now, at {price} an hour.",
+        ),
+        "cost.limit.quiet": (
+            "Today's cost is over {limit}",
+            "About {amount} so far today, over your limit of {limit}; nothing with a price is "
+            "running now.",
+        ),
     },
     "zh-CN": {
         "job.finished": (
@@ -113,8 +154,32 @@ DEFAULTS: dict[str, dict[str, tuple[str, str]]] = {
             "{job} 已离开 {cluster} 的队列",
             "{job}（{job_id}）已不在 {cluster} 的队列中。最后状态 {state}，运行了 {elapsed}。",
         ),
-        "source.failed": ("{source} 采集失败", "{source}：{error}"),
-        "source.recovered": ("{source} 已恢复采集", "{source} 已恢复采集。"),
+        "source.failed": ("{source} 读取失败", "{source}：{error}"),
+        "source.recovered": ("{source} 已恢复读取", "{source} 已恢复读取。"),
+        "machine.idle": (
+            "{machine} 已闲置 {idle}，仍按每小时 {price} 计费",
+            "{machine} 的 GPU 利用率已持续 {idle} 偏低，仍按每小时 {price} 计费。",
+        ),
+        "machine.idle.unread": (
+            "{machine} 已运行 {running}",
+            "{machine} 每小时 {price}，ComputeDeck 读不到它的 GPU 利用率。请确认是否还需要它。",
+        ),
+        "machine.idle.unpriced": (
+            "{machine} 已运行 {running}",
+            "ComputeDeck 读不到 {machine} 的 GPU 利用率和价格。请确认是否还需要它。",
+        ),
+        "cluster.down": (
+            "{cluster} 停机",
+            "{cluster} 的 GPU 节点都无法运行任务，登录账号仍能连上。需要集群管理员处理。",
+        ),
+        "cost.limit": (
+            "今天的费用超过 {limit}",
+            "今天至今约 {amount}，超过了上限 {limit}；目前最花钱的是 {machine}，每小时 {price}。",
+        ),
+        "cost.limit.quiet": (
+            "今天的费用超过 {limit}",
+            "今天至今约 {amount}，超过了上限 {limit}；现在没有正在计费的机器。",
+        ),
     },
 }
 OUTCOME_TEXT = {
@@ -161,11 +226,47 @@ PLACEHOLDERS = (
     "elapsed",
     "end",
     "error",
+    "machine",
+    "idle",
+    "running",
+    "price",
+    "amount",
+    "limit",
     "time",
 )
+# An hourly price as the web app writes it: "€0.40", or "CHF 0.40" for the others.
+SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "CNY": "¥"}
 
 
-def facts(event: dict[str, Any]) -> dict[str, str]:
+def price(cost: float | None, currency: str | None) -> str | None:
+    if cost is None:
+        return None
+    amount = f"{cost:.2f}"
+    symbol = SYMBOLS.get(currency or "")
+    return f"{symbol}{amount}" if symbol else f"{currency or ''} {amount}".lstrip()
+
+
+def span(minutes: int | None, language: str) -> str | None:
+    """How long, as the web app writes it: "1 h", "1 h 30 min" or "2 d 3 h"."""
+    if minutes is None:
+        return None
+    units = ("天", "小时", "分钟") if language == "zh-CN" else ("d", "h", "min")
+    days, hours = minutes // 1440, minutes // 60 % 24
+    counts = [days, hours, 0 if days else minutes % 60]
+    parts = [f"{count} {unit}" for count, unit in zip(counts, units, strict=True) if count]
+    return " ".join(parts) or f"0 {units[2]}"
+
+
+def moment(value: Any) -> Any:
+    """A time as a person reads it, on this computer's clock; a cluster's own words stay."""
+    try:
+        at = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value
+    return (at.astimezone() if at.tzinfo else at).strftime("%Y-%m-%d %H:%M")
+
+
+def facts(event: dict[str, Any], language: str = "en") -> dict[str, str]:
     """The flat values templates may use. Missing values read as "—"."""
     data = event.get("data") or {}
     job = data.get("job") or {}
@@ -188,16 +289,24 @@ def facts(event: dict[str, Any]) -> dict[str, str]:
         "qos": job.get("qos"),
         "gpus": job.get("gpu_count"),
         "elapsed": job.get("elapsed"),
-        "end": job.get("end"),
+        "end": moment(job.get("end")),
         "error": error,
-        "time": event.get("at"),
+        "machine": data.get("name"),
+        "idle": span(data.get("idle_minutes"), language),
+        "running": span(data.get("running_minutes"), language),
+        "price": price(data.get("hourly_cost"), data.get("currency")),
+        "amount": price(data.get("amount"), data.get("currency")),
+        "limit": price(data.get("limit"), data.get("currency")),
+        "time": moment(event.get("at")),
     }
     if event.get("type") == "job.finished":
         values.update(
             state=data.get("state"),
             exit_code=data.get("exit_code"),
-            end=data.get("ended_at")
-            or (job.get("end") if data.get("outcome") != "unknown" else None),
+            end=moment(
+                data.get("ended_at")
+                or (job.get("end") if data.get("outcome") != "unknown" else None)
+            ),
         )
     return {key: "—" if value in (None, "") else str(value) for key, value in values.items()}
 
@@ -239,10 +348,23 @@ def _prepare(store: Store) -> None:
         store.db.executescript("""
             CREATE TABLE IF NOT EXISTS notify_channels (id TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS notify_rules (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            -- Whether each machine sat idle and each cluster was down at the last look, so
+            -- that each beginning is told once, also across a restart.
+            CREATE TABLE IF NOT EXISTS notify_standing (
+                subject TEXT PRIMARY KEY,
+                holds INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS notify_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 at TEXT NOT NULL,
                 data TEXT NOT NULL
+            );
+            -- What each limit on a day's cost has seen of its day (see passed()).
+            CREATE TABLE IF NOT EXISTS notify_spend (
+                currency TEXT NOT NULL,
+                day TEXT NOT NULL,
+                told REAL,
+                seen REAL NOT NULL
             );
             -- Deliveries not yet sent or given up: the composed message for one channel.
             -- "due" and "created" are Unix times.
@@ -398,11 +520,11 @@ def check_channel(body: ChannelInput) -> dict[str, Any]:
     for field in kind.fields:
         value = _coerce(field, body.config.get(field.key, field.default))
         if field.required and value in (None, ""):
-            raise ValueError("setting_required")
+            raise SettingsError("setting_required", setting=field.key)
         config[field.key] = value
     unknown = set(body.config) - {field.key for field in kind.fields}
     if unknown:
-        raise ValueError("setting_unknown")
+        raise SettingsError("setting_unknown", setting=min(unknown))
     if body.kind == "email":
         config["port"] = channels.email_port(config)
     if kind.validate:
@@ -438,6 +560,8 @@ def matches(rule: dict[str, Any], event: dict[str, Any]) -> bool:
         event = {**event, "type": "job.finished", "data": {**data, "outcome": outcome}}
     if not rule.get("enabled", True) or event["type"] not in rule.get("events", []):
         return False
+    if rule.get("job") and not watches.covers(rule, event):
+        return False
     data = event.get("data") or {}
     job = data.get("job") or {}
     if (
@@ -454,6 +578,232 @@ def matches(rule: dict[str, Any], event: dict[str, Any]) -> bool:
     if pattern and not fnmatch.fnmatch(str(job.get("name") or "").lower(), pattern.lower()):
         return False
     return True
+
+
+# ---- What is so: paid machines sitting idle, clusters that are down ----
+
+# By subject, whether it is so and the event that says it has begun. True: it is so. False:
+# it is not, or no longer. None: too few readings to call a machine idle, which ends nothing.
+# A subject that nothing current is known about is left out, so that a login that stopped
+# answering neither takes a cluster down nor brings it back.
+Standing = dict[str, tuple[bool | None, dict[str, Any]]]
+
+
+def _begun(kind: str, subject: str, at: str, source_id: str | None, data: dict) -> dict:
+    return {
+        "key": f"{kind}:{subject}:{at}",
+        "type": kind,
+        "at": at,
+        "source_id": source_id,
+        "data": {**data, "observed_at": at},
+    }
+
+
+def machines_idle(dashboard: dict[str, Any], now: datetime) -> Standing:
+    """Machines that cost money, measured as the Overview measures them (low_use.py)."""
+    sources = {source["id"]: source for source in dashboard["sources"]}
+    groups = {key: source["cluster_id"] for key, source in sources.items()}
+    result: Standing = {}
+    for item in dashboard["instances"]:
+        source = sources.get(item.get("source_id"), {})
+        if (
+            item.get("same_node")
+            or not source.get("enabled", True)
+            or (item.get("manual") and not item.get("monitoring"))
+        ):
+            continue
+        usage = item.get("low_use") or {}
+        paid = (item.get("hourly_cost") or 0) > 0
+        holds: bool | None
+        # Only a stop that was seen ends it: a check that failed leaves the state unknown.
+        if usage.get("state") == "busy" or instance_lifecycle(item.get("state")) == "not_held":
+            holds = False
+        elif paid and usage.get("state") == "low":
+            holds = True
+        elif paid and usage.get("reason") == "coverage":
+            holds = None
+        else:
+            continue
+        idle = int(usage.get("covered_minutes") or 0)
+        event = machine_event(item, source, groups, now, idle_minutes=idle)
+        result[f"machine:{item['id']}"] = (holds, event)
+    return result
+
+
+def machine_event(
+    item: dict[str, Any],
+    source: dict[str, Any],
+    groups: dict[str, str],
+    now: datetime,
+    **minutes: int | None,
+) -> dict[str, Any]:
+    data = {
+        "subject_id": item["id"],
+        "name": item["name"],
+        "source_name": source.get("name") or item.get("platform"),
+        "cluster_id": instance_group(item, groups),
+        "username": source.get("username"),
+        "hourly_cost": item.get("hourly_cost"),
+        "currency": item.get("currency"),
+        **minutes,
+    }
+    source_id = None if item.get("manual") else item.get("source_id")
+    return _begun("machine.idle", item["id"], now.isoformat(), source_id, data)
+
+
+def unwatched_machines(dashboard: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
+    """Running machines that cost money and of which machines_idle can tell nothing: their GPU
+    use is not known. A cloud machine without a price costs something too."""
+
+    def paid(item: dict[str, Any]) -> bool:
+        price = item.get("hourly_cost")
+        rented = not item.get("manual") and item.get("metrics_scope") != "host_visible"
+        return rented if price is None else price > 0
+
+    sources = {source["id"]: source for source in dashboard["sources"]}
+    watched = machines_idle(dashboard, now)
+    return [
+        item
+        for item in dashboard["instances"]
+        if paid(item)
+        and instance_lifecycle(item.get("state")) == "held"
+        and item.get("gpu_count") != 0
+        and item.get("gpu_utilization") is None
+        and not item.get("same_node")
+        and sources.get(item.get("source_id"), {}).get("enabled", True)
+        and f"machine:{item['id']}" not in watched
+    ]
+
+
+def machines_long(dashboard: dict[str, Any], now: datetime) -> Standing:
+    """The machines of which nobody can say that they sit idle, once they have run for a day."""
+    sources = {source["id"]: source for source in dashboard["sources"]}
+    groups = {key: source["cluster_id"] for key, source in sources.items()}
+    result: Standing = {}
+    for item in unwatched_machines(dashboard, now):
+        source = sources.get(item.get("source_id"), {})
+        since = timestamp(item.get("started_at")) or timestamp(item.get("seen_running_since"))
+        # An old list does not say that the machine still runs.
+        if not since or (not item.get("manual") and not fresh(source, "instances")):
+            continue
+        ran = now - datetime.fromisoformat(since)
+        minutes = int(ran.total_seconds() // 60)
+        event = machine_event(item, source, groups, now, idle_minutes=None, running_minutes=minutes)
+        result[f"run:{item['id']}"] = (ran >= LONG_RUN, event)
+    return result
+
+
+def clusters_down(dashboard: dict[str, Any], now: datetime) -> Standing:
+    """The fact behind the Overview's "Cluster D is down" (attention.py): no GPU node can
+    take work, as read by a login that answers now."""
+    sources = {source["id"]: source for source in dashboard["sources"]}
+    names: dict[str, str] = {}
+    for source in sources.values():
+        names.setdefault(source["cluster_id"], source["name"])
+    up = {
+        source["cluster_id"]: source
+        for source in sources.values()
+        if source["enabled"]
+        and not (source.get("error") or source.get("status") == "error" or source.get("stale"))
+        and source.get("last_success")
+        and "nodes" in source.get("capabilities", [])
+        and source.get("cluster_state") in ("available", "degraded")
+    }
+    down = {
+        sources[item["subject"]["id"]]["cluster_id"]: sources[item["subject"]["id"]]
+        for item in attention.derive(dashboard, [], now=now)
+        if item["kind"] == "cluster_unavailable"
+    }
+    result: Standing = {}
+    for cluster, source in {**up, **down}.items():
+        data = {
+            "source_name": names[cluster],
+            "cluster_id": cluster,
+            "username": source.get("username"),
+            "driver": source.get("driver"),
+        }
+        event = _begun("cluster.down", cluster, source["last_success"], source["id"], data)
+        result[f"cluster:{cluster}"] = (cluster in down, event)
+    return result
+
+
+def began(
+    told: dict[str, bool], standing: Standing
+) -> tuple[list[dict[str, Any]], dict[str, bool]]:
+    """The events for what has begun since it was told, and what to remember now.
+
+    A subject seen for the first time is remembered as it is and not announced: what was
+    already so when the tool was switched on is not news.
+    """
+    events, changed = [], {}
+    for subject, (holds, event) in standing.items():
+        was = told.get(subject)
+        holds = bool(was) if holds is None else holds
+        if holds and was is False:
+            events.append(event)
+        if holds != was:
+            changed[subject] = holds
+    return events, changed
+
+
+# ---- What is so: a day that has cost more than a limit ----
+
+# The currency of a limit, the day, the limit that day has been told of or had already
+# passed when the watch began, and the day's amount at the last look.
+Watched = tuple[str, str, float | None, float]
+
+
+def passed(
+    before: Watched | None, currency: str, day: str, amount: float, limit: float
+) -> tuple[bool, Watched]:
+    """Whether the day has now passed the limit, and what to remember. Once a day, and again
+    only when a higher limit is passed too."""
+    if before is None:
+        # Already over when the watch began is not news.
+        return False, (currency, day, limit if amount > limit else None, amount)
+    told, seen = before[2:] if before[1] == day else (None, 0.0)
+    send = amount > limit and (told is None or (limit > told and seen <= limit))
+    return send, (currency, day, limit if send else told, amount)
+
+
+def cost_events(
+    store: Store,
+    dashboard: dict[str, Any],
+    limits: dict[str, float],
+    before: dict[str, Watched],
+    now: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, Watched]]:
+    """The day's amounts as the Cost page has them for Today, and an event for each that passes
+    its limit."""
+    day = now.astimezone().date()
+    midnight = datetime.combine(day, datetime.min.time()).astimezone()
+    # As far back as the page reads for Today, so that both find the same.
+    hours = max(24, math.ceil((now - midnight).total_seconds() / 3600) + 1)
+    spend, partial = day_spend(store.history_rollups(hours, now, dashboard), midnight)
+    events, watched = [], {}
+    for currency, limit in limits.items():
+        amount = round(spend.get(currency, 0), 2)
+        send, watched[currency] = passed(
+            before.get(currency), currency, day.isoformat(), amount, limit
+        )
+        if not send:
+            continue
+        running = [
+            machine
+            for machine in machine_history(dashboard).values()
+            if machine["currency"] == currency
+        ]
+        most = max(running, key=lambda machine: machine["rate"], default={})
+        data = {
+            "name": most.get("name"),
+            "hourly_cost": most.get("rate"),
+            "currency": currency,
+            "amount": amount,
+            "limit": limit,
+            "partial": partial,
+        }
+        events.append(_begun("cost.limit", currency, now.isoformat(), None, data))
+    return events, watched
 
 
 # ---- Settings ----
@@ -487,6 +837,20 @@ def check_ai_base_url(value: Any) -> str:
     return str(value).rstrip("/")
 
 
+def check_web_address(value: Any) -> None:
+    """An http(s) address of the web app, without anything that belongs to a page or login."""
+    parsed = urlsplit(str(value))
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.query
+        or parsed.fragment
+        or any(char.isspace() for char in str(value))
+    ):
+        raise ValueError("setting_invalid")
+
+
 def check_settings(saved: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The settings as used, and the stored values that are not valid.
 
@@ -518,58 +882,7 @@ def check_settings(saved: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any
     return values, invalid
 
 
-# ---- Job logs and AI summaries ----
-
-_PATH = re.compile(r"/[^\x00-\x1f]{1,1000}")
-
-
-def _as_shown(text: str) -> str:
-    """Each line as a terminal leaves it: a progress bar's carriage returns overwrite it."""
-    return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
-
-
-async def job_log(store: Store, event: dict[str, Any]) -> str | None:
-    """The last lines of a Slurm job's output, read over the source's SSH alias."""
-    source = store.source(event.get("source_id") or "")
-    job = (event.get("data") or {}).get("job") or {}
-    if not source or source.get("driver") != "slurm" or not job.get("id"):
-        return None
-    job_id = str(job["id"]).rsplit(":", 1)[-1]
-    if not re.fullmatch(r"\d+(_\d+)?", job_id):
-        return None
-    # A source collected through an SSH jump host is read through it as well.
-    jump = routes.jump_alias(store.node(source.get("node") or ""))
-    try:
-        alias = validate_alias(source.get("ssh_alias") or "")
-        if jump is not None:
-            validate_alias(jump)
-    except ValueError:
-        return None
-    with ssh.through(jump):
-        # Slurm keeps a finished job in scontrol for a few minutes (MinJobAge). OSError covers
-        # a timeout and an ssh that cannot be started; the message is then sent without a log.
-        try:
-            details = await ssh.run(alias, f"scontrol show job {job_id} 2>/dev/null || true")
-        except (ssh.SSHError, OSError):
-            return None
-        # scontrol prints these fields on dedicated indented lines. Never interpret
-        # key-looking text embedded in JobName, Comment or another field as a path.
-        paths = []
-        for line in details.splitlines():
-            line = line.strip()
-            if line.startswith(("StdOut=", "StdErr=")):
-                path = line.split("=", 1)[1]
-                if _PATH.fullmatch(path):
-                    paths.append(path)
-        for path in dict.fromkeys(paths):
-            command = f"tail -c {LOG_BYTES} -- {shlex.quote(path)} | tail -n {LOG_LINES}"
-            try:
-                text = await ssh.run(alias, command)
-            except (ssh.SSHError, OSError):
-                continue
-            if text.strip():
-                return _as_shown(text[-LOG_BYTES:])[-LOG_CHARS:]
-    return None
+# ---- AI summaries ----
 
 
 async def agent_text(
@@ -593,7 +906,8 @@ async def agent_text(
     parts = [
         "Event facts (JSON):",
         json.dumps(
-            {**facts(event), "job": (event.get("data") or {}).get("job")}, ensure_ascii=False
+            {**facts(event, language), "job": (event.get("data") or {}).get("job")},
+            ensure_ascii=False,
         ),
     ]
     if event.get("digest"):
@@ -603,7 +917,7 @@ async def agent_text(
                 {
                     "count": len(event["digest"]) + 1,
                     "summary": digest_tail(event, language),
-                    "sample": [facts(sibling) for sibling in event["digest"][:20]],
+                    "sample": [facts(sibling, language) for sibling in event["digest"][:20]],
                 },
                 ensure_ascii=False,
             ),
@@ -623,7 +937,8 @@ async def agent_text(
                     headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
                     json={
                         "model": settings.get("ai_model") or DEFAULT_MODEL,
-                        "max_tokens": 800,
+                        # The model's thinking counts too: a low limit leaves no text.
+                        "max_tokens": 16000,
                         "system": system,
                         "messages": [{"role": "user", "content": "\n\n".join(parts)}],
                     },
@@ -635,8 +950,10 @@ async def agent_text(
     if response.status_code != 200:
         raise SourceError("http_status", status=response.status_code)
     try:
-        blocks = response.json()["content"]
-        if not isinstance(blocks, list):
+        reply = response.json()
+        blocks = reply["content"]
+        # A declined or cut-off reply can still hold some text; the template says more.
+        if not isinstance(blocks, list) or reply.get("stop_reason") in {"refusal", "max_tokens"}:
             raise ValueError
         text = "".join(block["text"] for block in blocks if block.get("type") == "text")
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -701,6 +1018,69 @@ def digest_tail(event: dict[str, Any], language: str) -> str:
     )
 
 
+def array_text(
+    store: Store, event: dict[str, Any], values: dict[str, str], language: str
+) -> tuple[str, str]:
+    """What became of a whole array, for the watch that followed it."""
+    words = OUTCOME_TEXT.get(language, OUTCOME_TEXT["en"])
+    counts = watches.array_outcomes(store, event).most_common()
+    comma = "，" if language == "zh-CN" else ", "
+    result = comma.join(f"{count} {words.get(outcome, outcome)}" for outcome, count in counts)
+    name, array, cluster = values["job"], event["data"]["job"]["array_id"], values["cluster"]
+    # Elements that ended before ComputeDeck listed them are not counted, so say what is.
+    if language == "zh-CN":
+        return f"{name}：数组已结束（{cluster}）", f"{name}（{array}）。已观测到的结果：{result}。"
+    return f"{name}: array ended on {cluster}", f"{name} ({array}). Seen to end: {result}."
+
+
+def about(rule: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """What a message is about, so that the web app can name it in the reader's language."""
+    data = event.get("data") or {}
+    if event["type"].startswith("source."):
+        return {"type": event["type"], "source": str(data.get("source_name") or "—")}
+    if event["type"] == "machine.idle":
+        kind = "machine.running" if data.get("idle_minutes") is None else event["type"]
+        return {"type": kind, "machine": str(data.get("name") or "—")}
+    if event["type"] == "cluster.down":
+        return {"type": event["type"], "cluster": str(data.get("source_name") or "—")}
+    if event["type"] == "cost.limit":
+        return {"type": event["type"], "limit": data.get("limit"), "currency": data.get("currency")}
+    job = data.get("job") or {}
+    result: dict[str, Any] = {
+        "type": "array" if rule.get("job") and job.get("array_id") else event["type"],
+        "job": str(job.get("name") or job.get("id") or "—"),
+        "cluster": str(data.get("source_name") or data.get("cluster_id") or "—"),
+    }
+    if data.get("outcome"):
+        result["outcome"] = data["outcome"]
+    # A digest of one array that all ended alike is one thing to say.
+    rows = [event, *(event.get("digest") or [])]
+    kinds = {
+        ((row["data"].get("job") or {}).get("array_id"), row["data"].get("outcome")) for row in rows
+    }
+    if len(rows) > 1 and len(kinds) == 1 and job.get("array_id"):
+        result["tasks"] = len(rows)
+    return result
+
+
+def event_link(settings: dict[str, Any], event: dict[str, Any]) -> str | None:
+    """The event in the web app, when the owner has said where they open it."""
+    address = str(settings.get("web_address") or "").rstrip("/")
+    if not address or not event.get("id"):
+        return None
+    # History has no panel for what is not a job, so these open the thing itself.
+    data = event.get("data") or {}
+    if event["type"].startswith("source.") and event.get("source_id"):
+        return f"{address}/#/sources?source={quote(event['source_id'], safe='')}"
+    if event["type"] == "machine.idle":
+        return f"{address}/#/cloud?instance={quote(str(data.get('subject_id')), safe='')}"
+    if event["type"] == "cluster.down":
+        return f"{address}/#/resources?group={quote(str(data.get('cluster_id')), safe='')}"
+    if event["type"] == "cost.limit":
+        return f"{address}/#/usage?range=24h"
+    return f"{address}/#/activity?event={event['id']}"
+
+
 async def compose(
     store: Store,
     settings: dict[str, Any],
@@ -711,8 +1091,14 @@ async def compose(
 ) -> tuple[Message, list[str]]:
     """The message for one event under one rule, and notes about anything left out."""
     language = store.settings().get("language") or "en"
-    defaults = DEFAULTS.get(language, DEFAULTS["en"]).get(event["type"], ("{event}", "{event}"))
-    values = facts(event)
+    kind = event["type"]
+    if kind == "cost.limit" and not (event.get("data") or {}).get("name"):
+        kind = "cost.limit.quiet"
+    if kind == "machine.idle" and event["data"].get("idle_minutes") is None:
+        priced = event["data"].get("hourly_cost") is not None
+        kind = f"machine.idle.{'unread' if priced else 'unpriced'}"
+    defaults = DEFAULTS.get(language, DEFAULTS["en"]).get(kind, ("{event}", "{event}"))
+    values = facts(event, language)
     outcome = (event.get("data") or {}).get("outcome")
     if outcome:
         values["outcome"] = OUTCOME_TEXT.get(language, OUTCOME_TEXT["en"]).get(outcome, outcome)
@@ -720,7 +1106,7 @@ async def compose(
             reasons = {
                 "outcomes_unavailable": (
                     "this connection cannot read job accounting",
-                    "此连接无法读取作业记账信息",
+                    "此连接无法读取任务记账信息",
                 ),
                 "outside_lookback": (
                     "accounting could not cover the full unobserved period",
@@ -735,6 +1121,8 @@ async def compose(
             values["outcome"] += f" ({reason})"
     subject = render(rule.get("subject") or defaults[0], values)
     body = render(rule.get("body") or defaults[1], values)
+    if rule.get("job") and event["data"]["job"].get("array_id"):
+        subject, body = array_text(store, event, values, language)
     notes: list[str] = []
     log = await job_log(store, event) if rule.get("include_log") else None
     if rule.get("include_log") and log is None:
@@ -746,18 +1134,27 @@ async def compose(
             notes.append(f"agent_failed:{error.code}")
     since = (event.get("data") or {}).get("since")
     if since:
-        observed = event["data"].get("observed_at") or event["at"]
-        since = datetime.fromisoformat(since).isoformat(sep=" ", timespec="seconds")
-        observed = datetime.fromisoformat(observed).isoformat(sep=" ", timespec="seconds")
+        since = moment(since)
+        observed = moment(event["data"].get("observed_at") or event["at"])
         window = (
-            f"采集窗口：{since} 至 {observed}"
+            f"发生在 {since} 至 {observed} 之间，这段时间 ComputeDeck 没有刷新。"
             if language == "zh-CN"
-            else f"Collection window: between {since} and {observed}"
+            else f"Happened between {since} and {observed}; ComputeDeck did not read in that time."
         )
         body += f"\n\n{window}"
-    tail = digest_tail(event, language)
+    if event["type"] == "cost.limit" and event["data"].get("partial"):
+        missing = (
+            "有些价格或读数缺失，实际金额可能更高。"
+            if language == "zh-CN"
+            else "Some prices or readings are missing, so the real amount may be higher."
+        )
+        body += f"\n\n{missing}"
+    # The message about a watched array already counts all of its elements.
+    tail = "" if rule.get("job") else digest_tail(event, language)
     if tail:
         body += f"\n\n{tail}"
+    if link := event_link(settings, event):
+        body += f"\n\n{link}"
     if limit_reached:
         notice = (
             "已达到通知上限；后续事件列在动态中。"
@@ -766,7 +1163,7 @@ async def compose(
         )
         body += f"\n\n{notice}"
     if log:
-        heading = "作业日志最后几行" if language == "zh-CN" else "Last lines of the job log"
+        heading = "任务日志最后几行" if language == "zh-CN" else "Last lines of the job log"
         body = f"{body}\n\n--- {heading} ---\n{log}"
     # Siblings are only needed while composing. Keep queue rows and JSON webhooks lean.
     message_event = {key: value for key, value in event.items() if key != "digest"}
@@ -838,6 +1235,13 @@ class Notifier:
         ]
 
     def rules(self) -> list[dict[str, Any]]:
+        return [rule for rule in self.all_rules() if not rule.get("job")]
+
+    def watches(self) -> list[dict[str, Any]]:
+        """Rules that follow one job (see watches.py)."""
+        return [rule for rule in self.all_rules() if rule.get("job")]
+
+    def all_rules(self) -> list[dict[str, Any]]:
         return [migrate_rule(rule) for rule in _rows(self.store, "notify_rules")]
 
     def queued(self) -> int:
@@ -855,8 +1259,26 @@ class Notifier:
             if key[1] == source and key[3] == observed
         }
         await asyncio.gather(
-            *(self.deliver(rule, event) for rule in self.rules() if matches(rule, event))
+            *(
+                self.watch(rule, event) if rule.get("job") else self.deliver(rule, event)
+                for rule in self.all_rules()
+                if matches(rule, event)
+            )
         )
+
+    async def watch(self, rule: dict[str, Any], event: dict[str, Any]) -> None:
+        """One message at the end of the job, or of the last element of an array.
+
+        A job that was still queued when it was asked for gets one at its start, too.
+        """
+        if event["type"] == "job.started":
+            await self.deliver(rule, event)
+            _save(self.store, "notify_rules", {**rule, "events": ["job.finished"]})
+            return
+        if watches.live(self.store, event.get("source_id") or "", rule["job"]):
+            return
+        await self.deliver(rule, event)
+        _delete(self.store, "notify_rules", rule["id"])
 
     def _allowed(self, rule: dict[str, Any]) -> bool:
         limit = self.settings()["max_per_hour"]
@@ -965,6 +1387,10 @@ class Notifier:
                 limit_reached=len(self.sent[rule["id"]]) == self.settings()["max_per_hour"],
             )
             entry["subject"] = mail.subject
+            summary = about(rule, event)
+            # A rule's own subject is shown as written; an array watch always uses ours.
+            if not rule.get("subject") or summary["type"] == "array":
+                entry["about"] = summary
             await self._first_attempts(self._queue(rule, event, mail, notes, entry))
         except asyncio.CancelledError:
             # Re-enabling keeps this Notifier. An interrupted event must still be
@@ -1146,14 +1572,98 @@ class Notifier:
                 started.append(task)
         return started
 
+    def close_lost_watches(self) -> None:
+        """End each watch whose job's ending can no longer arrive: it was not delivered
+        (see the silent events in events.py) or its source is gone."""
+        # An ending that is stored and not yet handled is still on its way.
+        if (self.store.plugin_cursor(self.ctx.id) or 0) < self.store.last_event_id():
+            return
+        language = self.store.settings().get("language") or "en"
+        for rule in self.watches():
+            source_id = rule.get("source_id")
+            if not source_id:
+                continue
+            source = self.store.source(source_id)
+            entry = {"rule": rule["id"], "rule_name": rule.get("name")}
+            if source is None:
+                if source_id in self.store.unreadable.get("sources", ()):
+                    continue
+                error = message("source_not_found")
+                _log(self.store, {**entry, "status": "dropped", "error": error})
+            elif source["enabled"] and watches.gone(self.store, rule):
+                subject, body = watches.lost_text(rule, str(source.get("name")), language)
+                entry.update(event=0, event_type="job.finished", subject=subject)
+                entry["about"] = {
+                    "type": "lost",
+                    "job": str(rule.get("name")),
+                    "cluster": str(source.get("name")),
+                }
+                self._queue(rule, {"id": 0}, Message(subject=subject, body=body), [], entry)
+            else:
+                continue
+            _delete(self.store, "notify_rules", rule["id"])
+
     async def retry_loop(self) -> None:
         """Retry queued deliveries when due, including those a stop or restart left."""
         try:
             while True:
+                self.close_lost_watches()
                 self.start_due()
                 await asyncio.sleep(RETRY_POLL)
         except asyncio.CancelledError:
             await self.stop()
+            raise
+
+    def note_standing(self, current: datetime | None = None) -> None:
+        """Record an event for each machine newly idle or running for a day, cluster newly down
+        and day newly over its limit; rules hear of it as of any other event."""
+        rows = self.store.db.execute("SELECT subject, holds FROM notify_standing")
+        told = {subject: bool(holds) for subject, holds in rows}
+        dashboard, current = self.store.dashboard(), current or datetime.now(UTC)
+        events, changed = began(
+            told,
+            {
+                **machines_idle(dashboard, current),
+                **machines_long(dashboard, current),
+                **clusters_down(dashboard, current),
+            },
+        )
+        # The cost is watched while there is a limit and a rule that asks to hear of it.
+        limits = self.store.settings()["cost_limits"]
+        asked = any(
+            rule.get("enabled", True) and "cost.limit" in rule.get("events", [])
+            for rule in self.rules()
+        )
+        before = {row[0]: tuple(row) for row in self.store.db.execute("SELECT * FROM notify_spend")}
+        cost, watched = (
+            cost_events(self.store, dashboard, limits, before, current)
+            if limits and asked
+            else ([], {})
+        )
+        if not changed and watched == before:
+            return
+        # Together or not at all: an event recorded twice would be sent twice.
+        with self.store.transaction():
+            self.store.add_events([*events, *cost])
+            self.store.db.executemany(
+                "INSERT OR REPLACE INTO notify_standing VALUES (?, ?)", changed.items()
+            )
+            self.store.db.execute("DELETE FROM notify_spend")
+            self.store.db.executemany(
+                "INSERT INTO notify_spend VALUES (?, ?, ?, ?)", watched.values()
+            )
+
+    async def standing_loop(self) -> None:
+        try:
+            while True:
+                self.note_standing()
+                await asyncio.sleep(STANDING_POLL)
+        except asyncio.CancelledError:
+            # Switched off: what is so by the time it is on again is not news.
+            if not self.ctx.enabled:
+                with self.store.db:
+                    self.store.db.execute("DELETE FROM notify_standing")
+                    self.store.db.execute("DELETE FROM notify_spend")
             raise
 
     async def stop(self) -> None:
@@ -1185,6 +1695,14 @@ async def send_once(channel: dict[str, Any], mail: Message) -> tuple[dict[str, A
 
 def sample_event(kind: str = "job.finished", outcome: str = "failed") -> dict[str, Any]:
     """An example used by "Send test" and previews when no real event matches."""
+    if kind in STANDING_TYPES:
+        machine = {"name": "gpu-box", "hourly_cost": 0.4, "currency": "USD"}
+        samples: dict[str, dict[str, Any]] = {
+            "machine.idle": {**machine, "idle_minutes": 60},
+            "cluster.down": {"source_name": "Cluster A", "cluster_id": "cluster-a"},
+            "cost.limit": {**machine, "amount": 31.2, "limit": 30},
+        }
+        return {"id": 0, "type": kind, "at": now(), "source_id": None, "data": samples[kind]}
     return {
         "id": 0,
         "type": kind,
@@ -1225,12 +1743,15 @@ def setup(ctx: PluginContext) -> None:
     ctx.on_startup(lambda: _prepare(ctx.store))
     ctx.on_event(notifier.on_event, types=(*NOTIFY_TYPES, "job.failed", "job.ended"))
     ctx.background(notifier.retry_loop)
+    ctx.background(notifier.standing_loop)
 
     def validate_settings(values: dict[str, Any]) -> dict[str, Any]:
         if not _whole(values.get("max_per_hour", DEFAULT_MAX_PER_HOUR), 0, 100000):
             raise ValueError("setting_invalid")
         if values.get("ai_base_url"):
             check_ai_base_url(values["ai_base_url"])
+        if values.get("web_address"):
+            check_web_address(values["web_address"])
         return values
 
     ctx.validator = validate_settings
@@ -1273,14 +1794,34 @@ def setup(ctx: PluginContext) -> None:
 
     ctx.health = health
 
+    def public(watch: dict[str, Any]) -> dict[str, Any]:
+        shown = {key: watch.get(key) for key in ("id", "name", "job", "channels")}
+        return {**shown, "starts": "job.started" in watch["events"]}
+
     def bad_request(error: ValueError) -> HTTPException:
-        return HTTPException(422, message(str(error) or "setting_invalid"))
+        # The parameters say which field the form marks.
+        params = getattr(error, "params", {})
+        return HTTPException(422, message(str(error) or "setting_invalid", **params))
 
     @ctx.router.get("")
-    async def overview() -> dict[str, Any]:
+    async def overview(demo: bool = False) -> dict[str, Any]:
+        # Example data never shows the real rules, whose buttons would change them.
+        shown = (
+            example_notifications()
+            if demo
+            else {
+                "channels": list(notifier.channels().values()),
+                "rules": notifier.rules(),
+                "watches": [public(rule) for rule in notifier.watches()],
+                "log": _recent_log(ctx.store),
+            }
+        )
+        dashboard = example_dashboard() if demo else ctx.store.dashboard()
         return {
-            "channels": list(notifier.channels().values()),
-            "rules": notifier.rules(),
+            **shown,
+            "unwatched": [
+                item["name"] for item in unwatched_machines(dashboard, datetime.now(UTC))
+            ],
             "kinds": [
                 {
                     "kind": kind.kind,
@@ -1288,10 +1829,10 @@ def setup(ctx: PluginContext) -> None:
                     "fields": [field.model_dump() for field in kind.fields],
                 }
                 for kind in channels.kinds()
+                if kind.available()
             ],
             "event_types": list(NOTIFY_TYPES),
             "placeholders": list(PLACEHOLDERS),
-            "log": _recent_log(ctx.store),
             "ai_ready": bool(ctx.settings().get("ai_key")),
         }
 
@@ -1301,7 +1842,10 @@ def setup(ctx: PluginContext) -> None:
             config = check_channel(body)
         except ValueError as error:
             raise bad_request(error) from None
-        row = {"id": _new_id(body.name), "name": body.name, "kind": body.kind, "config": config}
+        # "This computer" keeps the one name that rules and watches look for.
+        first = body.kind == "desktop" and "desktop" not in notifier.channels()
+        channel_id = "desktop" if first else _new_id(body.name)
+        row = {"id": channel_id, "name": body.name, "kind": body.kind, "config": config}
         _save(ctx.store, "notify_channels", row)
         return row
 
@@ -1318,11 +1862,22 @@ def setup(ctx: PluginContext) -> None:
         return row
 
     @ctx.router.delete("/channels/{channel_id}")
-    async def delete_channel(channel_id: str) -> dict[str, bool]:
-        if any(channel_id in rule.get("channels", []) for rule in notifier.rules()):
+    async def delete_channel(channel_id: str, detach: bool = False) -> dict[str, bool]:
+        """Remove a channel. With ``detach`` also take it out of the rules and watches that
+        use it; one that sent only there is removed with it."""
+        using = [rule for rule in notifier.all_rules() if channel_id in rule.get("channels", [])]
+        if using and not detach:
             raise HTTPException(409, message("channel_in_use"))
         if not _delete(ctx.store, "notify_channels", channel_id):
             raise HTTPException(404, message("channel_not_found"))
+        for rule in using:
+            rest = [item for item in rule["channels"] if item != channel_id]
+            if rest:
+                _save(ctx.store, "notify_rules", {**rule, "channels": rest})
+            else:
+                _delete(ctx.store, "notify_rules", rule["id"])
+        with ctx.store.db:
+            ctx.store.db.execute("DELETE FROM notify_queue WHERE channel=?", (channel_id,))
         return {"deleted": True}
 
     @ctx.router.post("/channels/{channel_id}/test")
@@ -1330,6 +1885,10 @@ def setup(ctx: PluginContext) -> None:
         channel = notifier.channels().get(channel_id)
         if channel is None:
             raise HTTPException(404, message("channel_not_found"))
+        await send_test(channel)
+        return {"sent": True}
+
+    async def send_test(channel: dict[str, Any]) -> None:
         language = ctx.store.settings().get("language") or "en"
         mail = Message(
             subject="ComputeDeck test" if language != "zh-CN" else "ComputeDeck 测试消息",
@@ -1343,7 +1902,7 @@ def setup(ctx: PluginContext) -> None:
         _log(
             ctx.store,
             {
-                "channel": channel_id,
+                "channel": channel["id"],
                 "channel_name": channel.get("name"),
                 "status": "failed" if error else "sent",
                 "error": error,
@@ -1353,7 +1912,6 @@ def setup(ctx: PluginContext) -> None:
         )
         if error:
             raise HTTPException(502, error)
-        return {"sent": True}
 
     def rule_row(rule_id: str, body: RuleInput) -> dict[str, Any]:
         try:
@@ -1367,6 +1925,8 @@ def setup(ctx: PluginContext) -> None:
 
     @ctx.router.post("/rules", status_code=201)
     async def add_rule(body: RuleInput) -> dict[str, Any]:
+        if "desktop" in body.channels:
+            await add_desktop()
         row = rule_row(_new_id(body.name), body)
         _save(ctx.store, "notify_rules", row)
         return row
@@ -1375,15 +1935,64 @@ def setup(ctx: PluginContext) -> None:
     async def update_rule(rule_id: str, body: RuleInput) -> dict[str, Any]:
         if not any(rule["id"] == rule_id for rule in notifier.rules()):
             raise HTTPException(404, message("rule_not_found"))
+        if "desktop" in body.channels:
+            await add_desktop()
         row = rule_row(rule_id, body)
         _save(ctx.store, "notify_rules", row)
         return row
 
     @ctx.router.delete("/rules/{rule_id}")
+    @ctx.router.delete("/watches/{rule_id}")
     async def delete_rule(rule_id: str) -> dict[str, bool]:
         if not _delete(ctx.store, "notify_rules", rule_id):
             raise HTTPException(404, message("rule_not_found"))
         return {"deleted": True}
+
+    @ctx.router.get("/watches")
+    async def list_watches() -> dict[str, Any]:
+        """The jobs being followed, and where a message about another one can go."""
+        return {
+            "watches": [public(rule) for rule in notifier.watches()],
+            "channels": [
+                {key: channel.get(key) for key in ("id", "name", "kind")}
+                for channel in notifier.channels().values()
+            ],
+            "desktop": channels.get("desktop").available(),
+            "failing": [row["channel"] for row in notifier.delivery_failures()],
+        }
+
+    @ctx.router.post("/watches", status_code=201)
+    async def add_watch(body: watches.WatchInput) -> dict[str, Any]:
+        """Follow one job or array until it ends; a job that still waits, from its start."""
+        followed = watches.live(ctx.store, body.source_id, body.job)
+        if not followed:
+            raise HTTPException(409, message("job_not_listed"))
+        if not body.channels:
+            await add_desktop()
+        name = str(followed[0].get("name") or body.job)[:80]
+        starts = ["job.started"] if watches.waits(followed, body.job) else []
+        rule = RuleInput(
+            name=name,
+            events=[*starts, "job.finished"],
+            outcomes=[],
+            channels=body.channels or ["desktop"],
+        )
+        same = next((row["id"] for row in notifier.watches() if row["job"] == body.job), None)
+        row = {**rule_row(same or _new_id(name), rule), "job": body.job}
+        row["source_id"] = body.source_id
+        _save(ctx.store, "notify_rules", row)
+        return public(row)
+
+    async def add_desktop() -> None:
+        if "desktop" in notifier.channels():
+            return
+        if not channels.get("desktop").available():
+            raise HTTPException(409, message("desktop_unavailable"))
+        chinese = ctx.store.settings().get("language") == "zh-CN"
+        name = "这台电脑" if chinese else "This computer"
+        row = {"id": "desktop", "name": name, "kind": "desktop", "config": {}}
+        # Nothing is sent here: a test goes out only when the user asks for one.
+        _save(ctx.store, "notify_channels", row)
 
     @ctx.router.post("/rules/preview")
     async def preview(body: RuleInput) -> dict[str, Any]:
@@ -1395,7 +2004,7 @@ def setup(ctx: PluginContext) -> None:
         event = next(
             (
                 row
-                for row in ctx.store.recent_events(200)
+                for row in ctx.store.recent_events(200, listed_only=False)
                 if matches({**rule, "enabled": True}, row)
             ),
             None,
@@ -1417,24 +2026,29 @@ def setup(ctx: PluginContext) -> None:
 plugin = Plugin(
     id="notify",
     setup=setup,
-    name={"en": "Notifications", "zh-CN": "任务提醒"},
+    name={"en": "Notifications", "zh-CN": "提醒"},
     description={
-        "en": "Email or webhook messages when jobs fail, start or end, or a source stops "
-        "working. Rules choose the events; an AI model can write the message.",
-        "zh-CN": "作业失败、开始或结束，以及来源采集出错时，发邮件或 Webhook 消息。"
-        "规则决定哪些事件要提醒；也可以让 AI 模型撰写提醒内容。",
+        "en": "A desktop notification, email or webhook message when jobs fail, start or end, "
+        "a connection stops working, a machine sits idle, a cluster goes down or a day costs "
+        "more than you set. Rules choose the events; an AI model can write the message.",
+        "zh-CN": "任务失败、开始或结束，读取连接出错，机器闲置，集群停机或一天花费超过上限时，"
+        "发桌面通知、邮件或 Webhook 消息。规则决定哪些事件要提醒；也可以让 AI 模型撰写提醒内容。",
     },
     default_enabled=False,
     page="notify",
     icon="bell",
     permissions=(
         {
+            "en": "shows notifications on the computer that runs ComputeDeck",
+            "zh-CN": "在运行 ComputeDeck 的电脑上显示通知",
+        },
+        {
             "en": "sends email through the SMTP server you set, and posts to the webhooks you set",
             "zh-CN": "通过你设置的 SMTP 服务器发邮件，并向你设置的 Webhook 发送消息",
         },
         {
             "en": "reads the last lines of a job's log over SSH, when a rule asks for it",
-            "zh-CN": "在规则要求时，通过 SSH 读取作业日志的最后几行",
+            "zh-CN": "在规则要求时，通过 SSH 读取任务日志的最后几行",
         },
         {
             "en": "sends the event, and the log lines if included, to the AI provider when a "
@@ -1455,8 +2069,18 @@ plugin = Plugin(
             },
         ),
         SettingField(
+            key="web_address",
+            label={"en": "Address of this page", "zh-CN": "本页面的地址"},
+            placeholder="http://127.0.0.1:8710",
+            hint={
+                "en": "Adds a link to the job to each message. Use the address that works "
+                "where you read them.",
+                "zh-CN": "在每条消息中附上指向任务的链接。请填写你阅读消息时能打开的地址。",
+            },
+        ),
+        SettingField(
             key="ai_key",
-            label={"en": "AI API key reference", "zh-CN": "AI API Key 引用"},
+            label={"en": "AI API key", "zh-CN": "AI API 密钥"},
             kind="credential",
             placeholder="env:ANTHROPIC_API_KEY",
             hint={
